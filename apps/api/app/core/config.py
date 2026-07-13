@@ -46,6 +46,12 @@ class Settings(BaseSettings):
     gmail_sync_max_messages: int = 100
     gmail_token_refresh_skew_seconds: int = 120
     gmail_initial_query: str = "newer_than:30d"
+    google_calendar_live_readonly_enabled: bool = False
+    google_calendar_readonly_scope: str = "https://www.googleapis.com/auth/calendar.readonly"
+    google_calendar_api_base_url: str = "https://www.googleapis.com/calendar/v3"
+    google_calendar_sync_page_size: int = 250
+    google_calendar_initial_lookback_days: int = 30
+    google_calendar_sync_max_pages: int = 20
     brain_storage_backend: Literal["local", "s3"] = "local"
     brain_storage_root: str = "./data/company_brain"
     brain_s3_endpoint_url: str = ""
@@ -113,6 +119,24 @@ class Settings(BaseSettings):
                     raise ValueError("Gmail OAuth redirect URIs must use HTTPS in staging and production")
         if self.gmail_sync_max_messages < 1 or self.gmail_sync_max_messages > 500:
             raise ValueError("GMAIL_SYNC_MAX_MESSAGES must be between 1 and 500")
+        if self.google_calendar_live_readonly_enabled:
+            if not self.gmail_oauth_client_id or not self.gmail_oauth_client_secret:
+                raise ValueError("Google Calendar live read-only mode requires the approved Google OAuth client credentials")
+            if not self.gmail_oauth_redirect_uris:
+                raise ValueError("Google Calendar OAuth requires at least one allowed redirect URI")
+            if self.app_env in {"staging", "production"}:
+                insecure = [
+                    uri for uri in self.gmail_oauth_redirect_uris
+                    if not uri.startswith("https://")
+                ]
+                if insecure:
+                    raise ValueError("Google Calendar OAuth redirect URIs must use HTTPS in staging and production")
+        if self.google_calendar_sync_page_size < 1 or self.google_calendar_sync_page_size > 2500:
+            raise ValueError("GOOGLE_CALENDAR_SYNC_PAGE_SIZE must be between 1 and 2500")
+        if self.google_calendar_initial_lookback_days < 0 or self.google_calendar_initial_lookback_days > 3650:
+            raise ValueError("GOOGLE_CALENDAR_INITIAL_LOOKBACK_DAYS must be between 0 and 3650")
+        if self.google_calendar_sync_max_pages < 1 or self.google_calendar_sync_max_pages > 100:
+            raise ValueError("GOOGLE_CALENDAR_SYNC_MAX_PAGES must be between 1 and 100")
         if self.app_env in {"staging", "production"} and self.brain_malware_scanner == "disabled":
             raise ValueError("Company Brain malware scanning cannot be disabled in staging or production")
         if self.app_env in {"staging", "production"} and not self.brain_malware_fail_closed:
