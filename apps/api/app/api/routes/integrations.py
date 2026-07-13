@@ -58,6 +58,10 @@ from app.schemas.integrations import (
 )
 from app.services.audit import record_audit_event
 from app.services.gmail_connector import build_gmail_authorization_url, exchange_authorization_code
+from app.services.google_calendar_connector import (
+    build_google_calendar_authorization_url,
+    exchange_google_calendar_authorization_code,
+)
 from app.services.job_runtime import append_job_event
 from app.services.integration_security import (
     create_pkce_pair,
@@ -178,6 +182,16 @@ def overview(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_p
     )
 
 
+@router.get("/live-readonly-status", response_model=dict[str, bool])
+def live_readonly_status(access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.view"))]) -> dict[str, bool]:
+    del access
+    config = get_settings()
+    return {
+        "gmail": config.gmail_live_readonly_enabled,
+        "google_calendar": config.google_calendar_live_readonly_enabled,
+    }
+
+
 @router.get("/providers", response_model=list[ProviderRead])
 def list_providers(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.view"))]) -> list[ProviderRead]:
     ensure_provider_catalog(db)
@@ -205,11 +219,18 @@ def create_connection(payload: ConnectionCreate, db: DbSession, access: Annotate
         raise not_found("Provider")
     config = get_settings()
     environment = payload.environment
-    if environment == "staging" and (provider.provider_key != "gmail" or not config.gmail_live_readonly_enabled):
-        raise conflict("Staging Gmail connections require the live read-only connector to be enabled")
+    live_provider_enabled = (
+        provider.provider_key == "gmail" and config.gmail_live_readonly_enabled
+    ) or (
+        provider.provider_key == "google_calendar" and config.google_calendar_live_readonly_enabled
+    )
+    if environment == "staging" and not live_provider_enabled:
+        raise conflict("Staging live read-only connections are not enabled for this provider")
     scopes = payload.scopes or list(provider.default_scopes or [])
     if provider.provider_key == "gmail":
         scopes = [config.gmail_readonly_scope]
+    elif provider.provider_key == "google_calendar":
+        scopes = [config.google_calendar_readonly_scope]
     item = IntegrationConnection(
         tenant_id=tenant, provider_id=provider.id, connection_key=payload.connection_key,
         display_name=payload.display_name, environment=environment, mode="read_only",
@@ -223,7 +244,7 @@ def create_connection(payload: ConnectionCreate, db: DbSession, access: Annotate
     except IntegrityError as exc:
         db.rollback()
         raise conflict("A connection with this key already exists") from exc
-    record_audit_event(db, action="integration.connection.created", resource_type="integration_connection", tenant_id=tenant, actor_user_id=access.user.id, resource_id=item.id, metadata={"provider": provider.provider_key, "mode": "read_only", "environment": "sandbox"})
+    record_audit_event(db, action="integration.connection.created", resource_type="integration_connection", tenant_id=tenant, actor_user_id=access.user.id, resource_id=item.id, metadata={"provider": provider.provider_key, "mode": "read_only", "environment": environment})
     db.commit()
     return serialize_connection(db, item)
 
@@ -275,58 +296,180 @@ def oauth_start(connection_id: str, payload: OAuthStartRequest, db: DbSession, a
     provider = db.get(IntegrationProvider, connection.provider_id)
     if provider is None or provider.auth_type != "oauth2_pkce":
         raise conflict("This provider does not use OAuth PKCE")
+
+    config = get_settings()
+    provider_key = provider.provider_key
+    live = connection.environment == "staging" and (
+        (provider_key == "gmail" and config.gmail_live_readonly_enabled)
+        or (provider_key == "google_calendar" and config.google_calendar_live_readonly_enabled)
+    )
+    if connection.environment == "staging" and not live:
+        raise conflict("Live read-only OAuth is not enabled for this provider")
+    if live and payload.redirect_uri not in config.gmail_oauth_redirect_uris:
+        raise HTTPException(status_code=400, detail="OAuth redirect URI is not allowed")
+
+    if provider_key == "gmail":
+        scopes = [config.gmail_readonly_scope]
+    elif provider_key == "google_calendar":
+        scopes = [config.google_calendar_readonly_scope]
+    else:
+        scopes = payload.scopes or list(provider.default_scopes or [])
+
     state_value = secrets.token_urlsafe(32)
     verifier, challenge = create_pkce_pair()
     expires = datetime.now(UTC) + timedelta(minutes=10)
-    item = IntegrationOAuthSession(tenant_id=tenant, connection_id=connection.id, state_hash=token_hash(state_value), verifier_hash=token_hash(verifier), code_challenge=challenge, redirect_uri=payload.redirect_uri, scopes=payload.scopes or list(provider.default_scopes or []), expires_at=expires)
+    item = IntegrationOAuthSession(
+        tenant_id=tenant,
+        connection_id=connection.id,
+        state_hash=token_hash(state_value),
+        verifier_hash=token_hash(verifier),
+        code_challenge=challenge,
+        redirect_uri=payload.redirect_uri,
+        scopes=scopes,
+        expires_at=expires,
+    )
     db.add(item)
     db.flush()
-    config = get_settings()
-    live = provider.provider_key == "gmail" and connection.environment == "staging" and config.gmail_live_readonly_enabled
-    if live and payload.redirect_uri not in config.gmail_oauth_redirect_uris:
-        raise HTTPException(status_code=400, detail="OAuth redirect URI is not allowed")
-    record_audit_event(db, action="integration.oauth.started", resource_type="integration_oauth_session", tenant_id=tenant, actor_user_id=access.user.id, resource_id=item.id, metadata={"connection_id": connection.id, "pkce": True, "sandbox": not live, "read_only": True})
+
+    if live and provider_key == "gmail":
+        url = build_gmail_authorization_url(
+            state=state_value,
+            code_challenge=challenge,
+            redirect_uri=payload.redirect_uri,
+            settings=config,
+        )
+    elif live and provider_key == "google_calendar":
+        url = build_google_calendar_authorization_url(
+            state=state_value,
+            code_challenge=challenge,
+            redirect_uri=payload.redirect_uri,
+            settings=config,
+        )
+    else:
+        url = f"https://sandbox.invalid/oauth/authorize?state={state_value}&code_challenge={challenge}&code_challenge_method=S256"
+
+    record_audit_event(
+        db,
+        action="integration.oauth.started",
+        resource_type="integration_oauth_session",
+        tenant_id=tenant,
+        actor_user_id=access.user.id,
+        resource_id=item.id,
+        metadata={
+            "connection_id": connection.id,
+            "provider": provider_key,
+            "pkce": True,
+            "sandbox": not live,
+            "read_only": True,
+            "scopes": scopes,
+        },
+    )
     db.commit()
-    url = build_gmail_authorization_url(state=state_value, code_challenge=challenge, redirect_uri=payload.redirect_uri, settings=config) if live else f"https://sandbox.invalid/oauth/authorize?state={state_value}&code_challenge={challenge}&code_challenge_method=S256"
-    return OAuthStartRead(session_id=item.id, state=state_value, code_verifier=verifier, code_challenge=challenge, authorization_url=url, expires_at=expires, sandbox_only=not live, live_readonly_available=live)
+    return OAuthStartRead(
+        session_id=item.id,
+        state=state_value,
+        code_verifier=verifier,
+        code_challenge=challenge,
+        authorization_url=url,
+        expires_at=expires,
+        sandbox_only=not live,
+        live_readonly_available=live,
+    )
 
 
 @router.post("/connections/{connection_id}/oauth/callback", response_model=ConnectionRead)
 def oauth_callback(connection_id: str, payload: OAuthCallbackRequest, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.manage"))]) -> ConnectionRead:
     tenant = tenant_id(access)
     connection = get_connection(db, tenant, connection_id)
-    session = db.scalar(select(IntegrationOAuthSession).where(IntegrationOAuthSession.connection_id == connection.id, IntegrationOAuthSession.tenant_id == tenant, IntegrationOAuthSession.state_hash == token_hash(payload.state)))
+    session = db.scalar(select(IntegrationOAuthSession).where(
+        IntegrationOAuthSession.connection_id == connection.id,
+        IntegrationOAuthSession.tenant_id == tenant,
+        IntegrationOAuthSession.state_hash == token_hash(payload.state),
+    ))
     if session is None or session.used_at is not None or aware(session.expires_at) < datetime.now(UTC):
         raise conflict("OAuth session is invalid, expired or already used")
     if session.verifier_hash != token_hash(payload.code_verifier):
         raise HTTPException(status_code=400, detail="PKCE verifier mismatch")
-    session.used_at = datetime.now(UTC)
+
     provider = db.get(IntegrationProvider, connection.provider_id)
     config = get_settings()
-    live = provider is not None and provider.provider_key == "gmail" and connection.environment == "staging" and config.gmail_live_readonly_enabled
+    provider_key = provider.provider_key if provider is not None else ""
+    live = connection.environment == "staging" and (
+        (provider_key == "gmail" and config.gmail_live_readonly_enabled)
+        or (provider_key == "google_calendar" and config.google_calendar_live_readonly_enabled)
+    )
+    if connection.environment == "staging" and not live:
+        raise conflict("Live read-only OAuth is not enabled for this provider")
+
+    if provider_key == "gmail":
+        expected_scope = config.gmail_readonly_scope
+    elif provider_key == "google_calendar":
+        expected_scope = config.google_calendar_readonly_scope
+    else:
+        expected_scope = ""
+
+    if live and expected_scope not in (session.scopes or []):
+        raise HTTPException(status_code=400, detail="OAuth session does not contain the approved read-only scope")
+
+    session.used_at = datetime.now(UTC)
     if live:
         try:
-            token_payload = exchange_authorization_code(
-                authorization_code=payload.authorization_code,
-                code_verifier=payload.code_verifier,
-                redirect_uri=session.redirect_uri,
-                settings=config,
-            )
+            if provider_key == "gmail":
+                token_payload = exchange_authorization_code(
+                    authorization_code=payload.authorization_code,
+                    code_verifier=payload.code_verifier,
+                    redirect_uri=session.redirect_uri,
+                    settings=config,
+                )
+            else:
+                token_payload = exchange_google_calendar_authorization_code(
+                    authorization_code=payload.authorization_code,
+                    code_verifier=payload.code_verifier,
+                    redirect_uri=session.redirect_uri,
+                    settings=config,
+                )
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"Google OAuth token exchange failed: {exc}") from exc
+
         if not token_payload.get("refresh_token"):
             raise HTTPException(status_code=400, detail="Google did not return a refresh token; reconnect with consent prompt")
+
+        granted_scope_value = str(token_payload.get("scope") or expected_scope)
+        granted_scopes = set(granted_scope_value.split())
+        if expected_scope not in granted_scopes:
+            raise HTTPException(status_code=400, detail="Google did not grant the approved read-only scope")
+
         expires_at = datetime.now(UTC) + timedelta(seconds=max(60, int(token_payload.get("expires_in") or 3600)))
         secret_payload = {
             "access_token": token_payload.get("access_token"),
             "refresh_token": token_payload.get("refresh_token"),
             "token_type": token_payload.get("token_type", "Bearer"),
-            "scope": token_payload.get("scope", config.gmail_readonly_scope),
+            "scope": granted_scope_value,
         }
         encrypted, fingerprint = encrypt_secret(secret_payload)
-        credential = db.scalar(select(IntegrationCredential).where(IntegrationCredential.tenant_id == tenant, IntegrationCredential.connection_id == connection.id, IntegrationCredential.secret_kind == "oauth_token"))
+        credential = db.scalar(select(IntegrationCredential).where(
+            IntegrationCredential.tenant_id == tenant,
+            IntegrationCredential.connection_id == connection.id,
+            IntegrationCredential.secret_kind == "oauth_token",
+        ))
+        credential_metadata = {
+            "provider": provider_key,
+            "read_only": True,
+            "outbound_enabled": False,
+            "calendar_writes": False if provider_key == "google_calendar" else None,
+        }
+        credential_metadata = {key: value for key, value in credential_metadata.items() if value is not None}
         if credential is None:
-            credential = IntegrationCredential(tenant_id=tenant, connection_id=connection.id, credential_key=f"gmail-oauth-{connection.id[:8]}", secret_kind="oauth_token", encrypted_payload=encrypted, secret_fingerprint=fingerprint, expires_at=expires_at, credential_metadata={"provider": "gmail", "read_only": True, "outbound_enabled": False})
+            credential = IntegrationCredential(
+                tenant_id=tenant,
+                connection_id=connection.id,
+                credential_key=f"{provider_key.replace('_', '-')}-oauth-{connection.id[:8]}",
+                secret_kind="oauth_token",
+                encrypted_payload=encrypted,
+                secret_fingerprint=fingerprint,
+                expires_at=expires_at,
+                credential_metadata=credential_metadata,
+            )
             db.add(credential)
         else:
             credential.encrypted_payload = encrypted
@@ -334,14 +477,44 @@ def oauth_callback(connection_id: str, payload: OAuthCallbackRequest, db: DbSess
             credential.expires_at = expires_at
             credential.rotated_at = datetime.now(UTC)
             credential.rotation_count += 1
-        connection.connection_metadata = {**dict(connection.connection_metadata or {}), "oauth_pkce_verified": True, "token_exchange": "google-live-readonly", "outbound_enabled": False}
+            credential.credential_metadata = credential_metadata
+
+        connection.connection_metadata = {
+            **dict(connection.connection_metadata or {}),
+            "provider": provider_key,
+            "oauth_pkce_verified": True,
+            "token_exchange": "google-live-readonly",
+            "outbound_enabled": False,
+            "calendar_writes": False if provider_key == "google_calendar" else None,
+        }
+        connection.connection_metadata = {key: value for key, value in connection.connection_metadata.items() if value is not None}
         external_token_stored = True
     else:
         connection.external_account_id = f"sandbox-oauth:{hashlib.sha256(payload.authorization_code.encode()).hexdigest()[:16]}"
-        connection.connection_metadata = {**dict(connection.connection_metadata or {}), "oauth_pkce_verified": True, "token_exchange": "sandbox-only", "outbound_enabled": False}
+        connection.connection_metadata = {
+            **dict(connection.connection_metadata or {}),
+            "oauth_pkce_verified": True,
+            "token_exchange": "sandbox-only",
+            "outbound_enabled": False,
+        }
         external_token_stored = False
+
     connection.status = "connected"
-    record_audit_event(db, action="integration.oauth.completed", resource_type="integration_connection", tenant_id=tenant, actor_user_id=access.user.id, resource_id=connection.id, metadata={"pkce_verified": True, "external_token_stored": external_token_stored, "read_only": True, "outbound_enabled": False})
+    record_audit_event(
+        db,
+        action="integration.oauth.completed",
+        resource_type="integration_connection",
+        tenant_id=tenant,
+        actor_user_id=access.user.id,
+        resource_id=connection.id,
+        metadata={
+            "provider": provider_key,
+            "pkce_verified": True,
+            "external_token_stored": external_token_stored,
+            "read_only": True,
+            "outbound_enabled": False,
+        },
+    )
     db.commit()
     return serialize_connection(db, connection)
 
@@ -405,6 +578,36 @@ def gmail_status(connection_id: str, db: DbSession, access: Annotated[WorkspaceA
     attachment_count = db.scalar(select(func.count(IntegrationAttachmentMetadata.id)).where(IntegrationAttachmentMetadata.tenant_id == tenant, IntegrationAttachmentMetadata.connection_id == connection.id)) or 0
     config = get_settings()
     return GmailConnectionStatus(connection_id=connection.id, live_readonly_enabled=config.gmail_live_readonly_enabled, connection_environment=connection.environment, connection_mode=connection.mode, approved_scope=config.gmail_readonly_scope in (connection.scopes or []), oauth_token_configured=credential is not None, token_expires_at=credential.expires_at if credential else None, token_rotation_count=credential.rotation_count if credential else 0, sync_cursor=connection.sync_cursor, last_sync_at=connection.last_sync_at, attachment_metadata_count=int(attachment_count))
+
+
+@router.get("/connections/{connection_id}/calendar/status")
+def calendar_status(connection_id: str, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.view"))]) -> dict[str, Any]:
+    tenant = tenant_id(access)
+    connection = get_connection(db, tenant, connection_id)
+    provider = db.get(IntegrationProvider, connection.provider_id)
+    if provider is None or provider.provider_key != "google_calendar":
+        raise conflict("Connection is not a Google Calendar connector")
+    credential = db.scalar(select(IntegrationCredential).where(
+        IntegrationCredential.tenant_id == tenant,
+        IntegrationCredential.connection_id == connection.id,
+        IntegrationCredential.secret_kind == "oauth_token",
+        IntegrationCredential.status == "active",
+    ).order_by(IntegrationCredential.updated_at.desc()))
+    config = get_settings()
+    return {
+        "connection_id": connection.id,
+        "live_readonly_enabled": config.google_calendar_live_readonly_enabled,
+        "connection_environment": connection.environment,
+        "connection_mode": connection.mode,
+        "approved_scope": config.google_calendar_readonly_scope in (connection.scopes or []),
+        "oauth_token_configured": credential is not None,
+        "token_expires_at": credential.expires_at if credential else None,
+        "token_rotation_count": credential.rotation_count if credential else 0,
+        "sync_cursor": connection.sync_cursor,
+        "last_sync_at": connection.last_sync_at,
+        "calendar_writes": False,
+        "outbound_enabled": False,
+    }
 
 
 @router.post("/connections/{connection_id}/gmail/sync", response_model=GmailSyncJobRead, status_code=status.HTTP_202_ACCEPTED)
@@ -500,9 +703,27 @@ def list_calendar_events(db: DbSession, access: Annotated[WorkspaceAccess, Depen
 
 @router.post("/connections/{connection_id}/calendar/sync", response_model=GmailSyncJobRead, status_code=status.HTTP_201_CREATED)
 def queue_calendar_sync(connection_id: str, payload: CalendarSyncRequest, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.manage"))]) -> GmailSyncJobRead:
-    connection = get_connection(db, tenant_id(access), connection_id)
+    tenant = tenant_id(access)
+    connection = get_connection(db, tenant, connection_id)
     provider = db.get(IntegrationProvider, connection.provider_id)
-    if provider is None or provider.provider_key != "google_calendar": raise conflict("Connection is not Google Calendar")
+    if provider is None or provider.provider_key != "google_calendar":
+        raise conflict("Connection is not Google Calendar")
+    if connection.environment == "staging":
+        config = get_settings()
+        if not config.google_calendar_live_readonly_enabled:
+            raise conflict("Live Google Calendar read-only sync is not enabled")
+        if config.google_calendar_readonly_scope not in (connection.scopes or []):
+            raise conflict("Google Calendar read-only scope is not approved")
+        credential = db.scalar(select(IntegrationCredential).where(
+            IntegrationCredential.tenant_id == tenant,
+            IntegrationCredential.connection_id == connection.id,
+            IntegrationCredential.secret_kind == "oauth_token",
+            IntegrationCredential.status == "active",
+        ))
+        if credential is None:
+            raise conflict("Google Calendar OAuth token is not configured")
+    elif connection.environment != "sandbox":
+        raise conflict("Unsupported Google Calendar connection environment")
     idem = payload.idempotency_key or f"calendar:{connection.id}:{int(datetime.now(UTC).timestamp())}"
     job = JobRun(tenant_id=tenant_id(access), job_key=f"calendar-sync-{connection.id[:8]}-{int(datetime.now(UTC).timestamp())}", handler_key="integration.google_calendar_sync", name=f"Read-only Calendar sync: {connection.display_name}", status="queued", queue_name="default", idempotency_key=idem, requires_approval=False, max_attempts=3, run_metadata={"connection_id": connection.id, "read_only": True, "outbound_enabled": False})
     db.add(job); db.flush(); append_job_event(db, job, event_type="queued", message="Google Calendar read-only sync queued.", evidence={"connection_id": connection.id, "outbound_enabled": False}); db.commit()
