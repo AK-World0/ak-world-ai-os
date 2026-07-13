@@ -61,6 +61,34 @@ function responseTime(seconds: number | null): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+function readableMessageBody(value: string) {
+  if (!value || !/[<>]|&(?:nbsp|amp|lt|gt|quot|apos|#39|#\d+);/i.test(value)) {
+    return value;
+  }
+
+  return value
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<(br|\/p|\/div|\/tr|\/li|\/h[1-6])\b[^>]*>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "• ")
+    .replace(/<(td|th)\b[^>]*>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_match: string, code: string) =>
+      String.fromCharCode(Number(code)),
+    )
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 export default function UnifiedInboxPage() {
   const params = useParams<{ workspace: string }>();
   const workspace = params.workspace ?? "ak-world";
@@ -257,7 +285,7 @@ export default function UnifiedInboxPage() {
 
               <div className="flex-1 space-y-5 bg-[var(--surface-muted)]/50 p-5">
                 <div className="mx-auto max-w-3xl rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 text-center text-xs text-[var(--text-secondary)]">Persistent internal conversation record · No connector delivery</div>
-                {messageLoading ? <div className="space-y-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className={`h-24 ${index % 2 ? "ml-auto w-3/4" : "w-3/4"}`} />)}</div> : messages.length ? messages.map((message) => { const customerSide = message.direction === "inbound"; const aiSide = message.sender_type === "agent"; return <div key={message.id} className={`flex ${customerSide ? "justify-start" : "justify-end"}`}><div className={`max-w-[84%] rounded-[var(--radius-lg)] border p-4 ${customerSide ? "border-[var(--border-subtle)] bg-[var(--surface-card)]" : aiSide ? "border-[var(--ak-brand-100)] bg-[var(--ak-brand-50)] text-[var(--ak-brand-700)]" : "border-transparent bg-[var(--ak-brand-600)] text-white"}`}><div className="flex items-center justify-between gap-4"><p className="text-xs font-semibold">{message.sender_name || label(message.sender_type)}</p><span className={`text-[10px] ${!customerSide && !aiSide ? "text-white/70" : "text-[var(--text-tertiary)]"}`}>{formatRelativeTime(message.created_at)}</span></div><p className="mt-2 text-sm leading-6">{message.body_text}</p><div className="mt-3 flex flex-wrap gap-2"><Badge tone={message.external_action ? "danger" : "neutral"}>{message.status}</Badge>{message.direction === "outbound" ? <Badge tone="warning">Not sent</Badge> : null}</div></div></div>; }) : <EmptyState icon={<EnvelopeSimple size={32} />} title="No messages" description="Record an inbound message or save an internal draft." />}
+                {messageLoading ? <div className="space-y-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className={`h-24 ${index % 2 ? "ml-auto w-3/4" : "w-3/4"}`} />)}</div> : messages.length ? messages.map((message) => { const customerSide = message.direction === "inbound"; const aiSide = message.sender_type === "agent"; return <div key={message.id} className={`flex ${customerSide ? "justify-start" : "justify-end"}`}><div className={`max-w-[84%] rounded-[var(--radius-lg)] border p-4 ${customerSide ? "border-[var(--border-subtle)] bg-[var(--surface-card)]" : aiSide ? "border-[var(--ak-brand-100)] bg-[var(--ak-brand-50)] text-[var(--ak-brand-700)]" : "border-transparent bg-[var(--ak-brand-600)] text-white"}`}><div className="flex items-center justify-between gap-4"><p className="text-xs font-semibold">{message.sender_name || label(message.sender_type)}</p><span className={`text-[10px] ${!customerSide && !aiSide ? "text-white/70" : "text-[var(--text-tertiary)]"}`}>{formatRelativeTime(message.created_at)}</span></div><p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6">{readableMessageBody(message.body_text)}</p><div className="mt-3 flex flex-wrap gap-2"><Badge tone={message.external_action ? "danger" : "neutral"}>{message.status}</Badge>{message.direction === "outbound" ? <Badge tone="warning">Not sent</Badge> : null}</div></div></div>; }) : <EmptyState icon={<EnvelopeSimple size={32} />} title="No messages" description="Record an inbound message or save an internal draft." />}
                 <div className="mx-auto max-w-3xl rounded-[var(--radius-md)] border border-[var(--success-border)] bg-[var(--success-bg)] p-3 text-xs text-[var(--success-text)]"><div className="flex items-center justify-center gap-2"><CheckCircle size={15} /> All records remain inside the governed workspace. External action is false.</div></div>
               </div>
 
