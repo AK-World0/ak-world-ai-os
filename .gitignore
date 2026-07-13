@@ -1,0 +1,21 @@
+node_modules/
+.next/
+out/
+.env
+.env.*
+!.env.example
+!.env.staging.example
+!apps/api/.env.staging.example
+.DS_Store
+*.log
+coverage/
+# Python / FastAPI
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.db
+*.sqlite
+*.sqlite3
+apps/api/data/

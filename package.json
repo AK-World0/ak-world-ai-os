@@ -1,0 +1,40 @@
+{
+  "name": "ak-world-ai-os",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm --workspace @ak-world/web run dev",
+    "build": "npm run quality && npm --workspace @ak-world/web run build",
+    "lint": "node scripts/lint-frontend.mjs",
+    "typecheck": "npm --workspace @ak-world/web run typecheck",
+    "validate:frontend": "node scripts/validate-frontend.mjs",
+    "qa": "npm run build",
+    "smoke:routes": "node scripts/smoke-routes.mjs",
+    "quality": "npm run validate:frontend && npm run lint && npm run typecheck",
+    "api:dev": "cd apps/api && uvicorn app.main:app --reload --port 8000",
+    "api:test": "cd apps/api && python -m pytest",
+    "api:migrate": "cd apps/api && alembic upgrade head",
+    "api:seed": "cd apps/api && python scripts/seed_tenant_001.py",
+    "api:quality": "cd apps/api && python -m compileall -q app scripts && python -m pytest",
+    "dev:web": "npm --workspace @ak-world/web run dev",
+    "worker:dev": "PYTHONPATH=apps/api python apps/worker/run.py",
+    "runtime:dev": "docker compose -f infra/docker-compose.dev.yml up -d postgres redis",
+    "api:openapi": "cd apps/api && python scripts/export_openapi.py",
+    "api:validate:gmail-staging": "cd apps/api && python scripts/validate_gmail_staging.py",
+    "staging:validate": "python scripts/validate_staging_env.py .env.staging",
+    "staging:config": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml config",
+    "staging:build": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml build",
+    "staging:up": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml up -d --build",
+    "staging:down": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml down",
+    "staging:logs": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml logs -f --tail=200",
+    "staging:smoke": "python scripts/smoke_staging.py",
+    "staging:backup": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml --profile maintenance run --rm backup"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

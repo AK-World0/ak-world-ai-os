@@ -1,0 +1,37 @@
+from fastapi import APIRouter
+
+from app.api.routes import (
+    ai,
+    agents,
+    approvals,
+    audit,
+    auth,
+    brain,
+    command_center,
+    customer_experience,
+    health,
+    integrations,
+    jobs,
+    projects,
+    revenue,
+    workforce,
+    workspaces,
+)
+
+api_router = APIRouter()
+api_router.include_router(health.router)
+api_router.include_router(auth.router)
+api_router.include_router(workspaces.router)
+api_router.include_router(command_center.router)
+api_router.include_router(approvals.router)
+api_router.include_router(audit.router)
+api_router.include_router(jobs.router)
+api_router.include_router(agents.router)
+api_router.include_router(projects.router)
+api_router.include_router(revenue.router)
+api_router.include_router(customer_experience.router)
+api_router.include_router(integrations.router)
+api_router.include_router(integrations.public_router)
+api_router.include_router(brain.router)
+api_router.include_router(workforce.router)
+api_router.include_router(ai.router)

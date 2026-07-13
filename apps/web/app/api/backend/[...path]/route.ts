@@ -1,0 +1,62 @@
+import { cookies } from "next/headers";
+import { NextRequest, NextResponse } from "next/server";
+import { SESSION_COOKIE_NAME } from "../../../../lib/auth/constants";
+import { hasTrustedMutationOrigin } from "../../../../lib/auth/origin";
+
+const API_BASE_URL = process.env.AK_API_URL ?? "http://127.0.0.1:8000";
+
+async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return NextResponse.json({ detail: "Not authenticated" }, { status: 401 });
+
+  const { path } = await context.params;
+  if (!path.length || path.some((segment) => segment === ".." || segment.includes("/"))) {
+    return NextResponse.json({ detail: "Invalid API path" }, { status: 400 });
+  }
+
+  const upstreamUrl = new URL(`${API_BASE_URL}/${path.map(encodeURIComponent).join("/")}`);
+  request.nextUrl.searchParams.forEach((value, key) => upstreamUrl.searchParams.append(key, value));
+
+  const headers = new Headers();
+  headers.set("Authorization", `Bearer ${token}`);
+  const contentType = request.headers.get("content-type");
+  if (contentType) headers.set("Content-Type", contentType);
+
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    if (!hasTrustedMutationOrigin(request)) {
+      return NextResponse.json({ detail: "Cross-origin API mutation rejected" }, { status: 403 });
+    }
+  }
+  const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
+
+  try {
+    const response = await fetch(upstreamUrl, {
+      method,
+      headers,
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000)
+    });
+    const payload = await response.arrayBuffer();
+    const responseHeaders = new Headers();
+    const responseContentType = response.headers.get("content-type");
+    if (responseContentType) responseHeaders.set("Content-Type", responseContentType);
+    responseHeaders.set("Cache-Control", "no-store");
+
+    if (response.status === 401) {
+      cookieStore.set(SESSION_COOKIE_NAME, "", { path: "/", maxAge: 0 });
+    }
+
+    return new NextResponse(payload, { status: response.status, headers: responseHeaders });
+  } catch {
+    return NextResponse.json({ detail: "Backend API is unavailable" }, { status: 503 });
+  }
+}
+
+export const GET = proxy;
+export const POST = proxy;
+export const PUT = proxy;
+export const PATCH = proxy;
+export const DELETE = proxy;

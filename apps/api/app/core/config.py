@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Annotated, Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    app_name: str = "AK World AI Business OS API"
+    expose_api_docs: bool = False
+    log_level: str = "INFO"
+    log_json: bool = True
+    app_env: Literal["development", "test", "staging", "production"] = "development"
+    api_v1_prefix: str = "/api/v1"
+    database_url: str = "sqlite:///./data/ak_world_os.db"
+    redis_url: str = "redis://localhost:6379/0"
+    queue_prefix: str = "ak-world-ai-os"
+    default_queue: str = "default"
+    worker_poll_seconds: float = 1.0
+    worker_heartbeat_seconds: int = 10
+    worker_stale_seconds: int = 45
+    scheduler_poll_seconds: int = 5
+    ai_gateway_timeout_seconds: int = 20
+    ai_max_input_chars: int = 12000
+    ai_external_providers_enabled: bool = False
+    integration_secret_key: str = "dev-integration-secret-change-me"
+    integration_webhook_replay_window_seconds: int = 300
+    gmail_live_readonly_enabled: bool = False
+    gmail_oauth_client_id: str = ""
+    gmail_oauth_client_secret: str = ""
+    gmail_oauth_redirect_uris: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000/integrations/callback"])
+    gmail_oauth_authorization_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    gmail_oauth_token_url: str = "https://oauth2.googleapis.com/token"
+    gmail_api_base_url: str = "https://gmail.googleapis.com/gmail/v1"
+    gmail_readonly_scope: str = "https://www.googleapis.com/auth/gmail.readonly"
+    gmail_request_timeout_seconds: float = 20.0
+    gmail_sync_max_messages: int = 100
+    gmail_token_refresh_skew_seconds: int = 120
+    gmail_initial_query: str = "newer_than:30d"
+    brain_storage_backend: Literal["local", "s3"] = "local"
+    brain_storage_root: str = "./data/company_brain"
+    brain_s3_endpoint_url: str = ""
+    brain_s3_region: str = ""
+    brain_s3_bucket: str = ""
+    brain_s3_access_key: str = ""
+    brain_s3_secret_key: str = ""
+    brain_s3_force_path_style: bool = True
+    brain_malware_scanner: Literal["signature", "clamav", "disabled"] = "signature"
+    brain_malware_fail_closed: bool = False
+    brain_clamav_host: str = "localhost"
+    brain_clamav_port: int = 3310
+    brain_clamav_timeout_seconds: float = 5.0
+    brain_max_upload_bytes: int = 5_242_880
+    brain_chunk_size_chars: int = 1200
+    brain_chunk_overlap_chars: int = 180
+    brain_retrieval_default_limit: int = 5
+    brain_retrieval_max_limit: int = 10
+    brain_retrieval_candidate_limit: int = 5000
+    brain_retrieval_method: Literal["lexical_v2_bm25"] = "lexical_v2_bm25"
+    brain_embeddings_enabled: bool = False
+    brain_embedding_provider: str = "disabled"
+    brain_embedding_model: str = ""
+    jwt_secret: str = "dev-only-not-for-production"
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "ak-world-ai-os"
+    jwt_audience: str = "ak-world-ai-os-web"
+    access_token_minutes: int = 60
+    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000"])
+    trusted_hosts: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["localhost", "127.0.0.1", "testserver"])
+
+    @field_validator("cors_origins", "gmail_oauth_redirect_uris", "trusted_hosts", mode="before")
+    @classmethod
+    def parse_cors_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @model_validator(mode="after")
+    def reject_insecure_production_secret(self) -> "Settings":
+        if self.app_env in {"staging", "production"}:
+            if self.jwt_secret == "dev-only-not-for-production" or len(self.jwt_secret) < 32:
+                raise ValueError("JWT_SECRET must be a strong secret in staging and production")
+            if self.integration_secret_key == "dev-integration-secret-change-me" or len(self.integration_secret_key) < 32:
+                raise ValueError("INTEGRATION_SECRET_KEY must be a strong secret in staging and production")
+            if self.integration_secret_key == self.jwt_secret:
+                raise ValueError("JWT_SECRET and INTEGRATION_SECRET_KEY must be different")
+            if not self.database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+                raise ValueError("Staging and production require PostgreSQL")
+            if not self.redis_url.startswith(("redis://", "rediss://")):
+                raise ValueError("Staging and production require a Redis URL")
+            insecure_origins = [origin for origin in self.cors_origins if not origin.startswith("https://")]
+            if insecure_origins:
+                raise ValueError("CORS origins must use HTTPS in staging and production")
+            if not self.trusted_hosts:
+                raise ValueError("TRUSTED_HOSTS must contain at least one host")
+        if self.gmail_live_readonly_enabled:
+            if not self.gmail_oauth_client_id or not self.gmail_oauth_client_secret:
+                raise ValueError("Gmail live read-only mode requires GMAIL_OAUTH_CLIENT_ID and GMAIL_OAUTH_CLIENT_SECRET")
+            if not self.gmail_oauth_redirect_uris:
+                raise ValueError("GMAIL_OAUTH_REDIRECT_URIS must contain at least one allowed redirect URI")
+            if self.app_env in {"staging", "production"}:
+                insecure = [uri for uri in self.gmail_oauth_redirect_uris if not uri.startswith("https://")]
+                if insecure:
+                    raise ValueError("Gmail OAuth redirect URIs must use HTTPS in staging and production")
+        if self.gmail_sync_max_messages < 1 or self.gmail_sync_max_messages > 500:
+            raise ValueError("GMAIL_SYNC_MAX_MESSAGES must be between 1 and 500")
+        if self.app_env in {"staging", "production"} and self.brain_malware_scanner == "disabled":
+            raise ValueError("Company Brain malware scanning cannot be disabled in staging or production")
+        if self.app_env in {"staging", "production"} and not self.brain_malware_fail_closed:
+            raise ValueError("Company Brain malware scanning must fail closed in staging and production")
+        if self.brain_storage_backend == "s3" and not self.brain_s3_bucket:
+            raise ValueError("BRAIN_S3_BUCKET is required for the S3 Company Brain storage backend")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

@@ -1,0 +1,44 @@
+{
+  email {$CADDY_EMAIL}
+  admin off
+}
+
+{$AK_STAGING_HOST} {
+  encode zstd gzip
+
+  @api_live path /_health/api/live
+  handle @api_live {
+    rewrite * /api/v1/health/live
+    reverse_proxy api:8000
+  }
+
+  @api_ready path /_health/api
+  handle @api_ready {
+    rewrite * /api/v1/health/ready
+    reverse_proxy api:8000
+  }
+
+  @web_ready path /_health/web
+  handle @web_ready {
+    rewrite * /api/health
+    reverse_proxy web:3000
+  }
+
+  handle {
+    reverse_proxy web:3000
+  }
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    X-Frame-Options "DENY"
+    Referrer-Policy "strict-origin-when-cross-origin"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+    -Server
+  }
+
+  log {
+    output stdout
+    format json
+  }
+}

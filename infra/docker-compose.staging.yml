@@ -1,0 +1,293 @@
+name: ak-world-ai-os-staging
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-api-environment: &api-environment
+  APP_ENV: staging
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  JWT_SECRET: ${JWT_SECRET}
+  INTEGRATION_SECRET_KEY: ${INTEGRATION_SECRET_KEY}
+  CORS_ORIGINS: https://${AK_STAGING_HOST}
+  TRUSTED_HOSTS: api,localhost,127.0.0.1,${AK_STAGING_HOST}
+  EXPOSE_API_DOCS: "false"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  LOG_JSON: "true"
+  BRAIN_STORAGE_BACKEND: s3
+  BRAIN_S3_ENDPOINT_URL: http://minio:9000
+  BRAIN_S3_REGION: ${BRAIN_S3_REGION:-us-east-1}
+  BRAIN_S3_BUCKET: ${BRAIN_S3_BUCKET}
+  BRAIN_S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+  BRAIN_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+  BRAIN_S3_FORCE_PATH_STYLE: "true"
+  BRAIN_MALWARE_SCANNER: clamav
+  BRAIN_MALWARE_FAIL_CLOSED: "true"
+  BRAIN_CLAMAV_HOST: clamav
+  BRAIN_CLAMAV_PORT: "3310"
+  AI_EXTERNAL_PROVIDERS_ENABLED: "false"
+  GMAIL_LIVE_READONLY_ENABLED: ${GMAIL_LIVE_READONLY_ENABLED:-false}
+  GMAIL_OAUTH_CLIENT_ID: ${GMAIL_OAUTH_CLIENT_ID:-}
+  GMAIL_OAUTH_CLIENT_SECRET: ${GMAIL_OAUTH_CLIENT_SECRET:-}
+  GMAIL_OAUTH_REDIRECT_URIS: https://${AK_STAGING_HOST}/integrations/callback
+  GMAIL_SYNC_MAX_MESSAGES: ${GMAIL_SYNC_MAX_MESSAGES:-100}
+  GMAIL_INITIAL_QUERY: ${GMAIL_INITIAL_QUERY:-newer_than:30d}
+  WORKER_STALE_SECONDS: ${WORKER_STALE_SECONDS:-60}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *default-logging
+    networks: [backend]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a '${REDIS_PASSWORD}' ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *default-logging
+    networks: [backend]
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - minio_data:/data
+    logging: *default-logging
+    networks: [backend]
+
+  minio-init:
+    image: minio/mc:latest
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_started
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      BRAIN_S3_BUCKET: ${BRAIN_S3_BUCKET}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        until mc alias set local http://minio:9000 "$${MINIO_ROOT_USER}" "$${MINIO_ROOT_PASSWORD}"; do sleep 2; done;
+        mc mb --ignore-existing "local/$${BRAIN_S3_BUCKET}";
+        mc anonymous set none "local/$${BRAIN_S3_BUCKET}";
+        mc version enable "local/$${BRAIN_S3_BUCKET}";
+        echo "Private Company Brain bucket ready."
+    logging: *default-logging
+    networks: [backend]
+
+  clamav:
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    volumes:
+      - clamav_data:/var/lib/clamav
+    logging: *default-logging
+    networks: [backend]
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: "no"
+    environment: *api-environment
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [backend]
+
+  bootstrap:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: "no"
+    environment:
+      <<: *api-environment
+      AK_ADMIN_EMAIL: ${AK_ADMIN_EMAIL}
+      AK_ADMIN_PASSWORD: ${AK_ADMIN_PASSWORD}
+      AK_ADMIN_NAME: ${AK_ADMIN_NAME:-AK World Owner}
+      AK_SEED_DEMO_DATA: ${AK_SEED_DEMO_DATA:-false}
+    command: ["python", "scripts/seed_tenant_001.py"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+    logging: *default-logging
+    networks: [backend]
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *api-environment
+      API_WORKERS: ${API_WORKERS:-2}
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks: [frontend, backend]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: apps/worker/Dockerfile
+    restart: unless-stopped
+    environment:
+      <<: *api-environment
+      WORKER_KEY: staging-worker-01
+      WORKER_QUEUE: default
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      clamav:
+        condition: service_started
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks: [frontend, backend]
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    environment:
+      AK_API_URL: http://api:8000
+      AK_SESSION_MAX_AGE_SECONDS: ${AK_SESSION_MAX_AGE_SECONDS:-3600}
+      NODE_ENV: production
+    depends_on:
+      api:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/apps/web/.next/cache:size=64m,uid=1001,gid=1001,mode=0700
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks: [frontend, backend]
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      AK_STAGING_HOST: ${AK_STAGING_HOST}
+      CADDY_EMAIL: ${CADDY_EMAIL}
+    ports:
+      - "${AK_HTTP_PORT:-80}:80"
+      - "${AK_HTTPS_PORT:-443}:443"
+      - "${AK_HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+    networks: [frontend, backend]
+
+  backup:
+    image: postgres:16-alpine
+    profiles: ["maintenance"]
+    restart: "no"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - backup_data:/backups
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/backup_postgres.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [backend]
+
+  restore:
+    image: postgres:16-alpine
+    profiles: ["restore"]
+    restart: "no"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      RESTORE_FILE: ${RESTORE_FILE:-}
+      CONFIRM_RESTORE: ${CONFIRM_RESTORE:-}
+    volumes:
+      - backup_data:/backups
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/restore_postgres.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *default-logging
+    networks: [backend]
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  clamav_data:
+  caddy_data:
+  caddy_config:
+  backup_data:
+
+networks:
+  frontend:
+  backend:
+    internal: true

@@ -1,0 +1,380 @@
+from __future__ import annotations
+
+import socket
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.models import (
+    AIEmployee,
+    ApprovalRequest,
+    AuditEvent,
+    Department,
+    HumanEmployee,
+    JobRun,
+    JobRunEvent,
+    JobSchedule,
+    KnowledgeSource,
+    Project,
+    WorkTask,
+    WorkerHeartbeat,
+)
+from app.services.gmail_connector import sync_gmail_connection
+from app.services.google_calendar_connector import sync_google_calendar_connection
+from app.services.knowledge_ingestion import process_document
+
+SAFE_HANDLER_KEYS = {
+    "internal.system_snapshot",
+    "internal.safe_fail_once",
+    "brain.ingest_document",
+    "integration.gmail_sync",
+    "integration.google_calendar_sync",
+}
+
+
+class ControlledJobError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class HandlerResult:
+    message: str
+    result: dict[str, Any]
+    evidence: dict[str, Any]
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def normalize_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def append_job_event(
+    db: Session,
+    job: JobRun,
+    *,
+    event_type: str,
+    message: str,
+    level: str = "info",
+    progress: int | None = None,
+    evidence: dict[str, Any] | None = None,
+) -> JobRunEvent:
+    event = JobRunEvent(
+        tenant_id=job.tenant_id,
+        job_run_id=job.id,
+        event_type=event_type,
+        level=level,
+        message=message,
+        progress=progress,
+        evidence=evidence or {},
+    )
+    db.add(event)
+    return event
+
+
+def ensure_safe_handler(handler_key: str) -> None:
+    if handler_key not in SAFE_HANDLER_KEYS:
+        raise ValueError(f"Handler '{handler_key}' is not enabled in the controlled worker registry")
+
+
+def _count(db: Session, model: type[Any], tenant_id: str) -> int:
+    return int(db.scalar(select(func.count()).select_from(model).where(model.tenant_id == tenant_id)) or 0)
+
+
+def run_handler(db: Session, job: JobRun) -> HandlerResult:
+    ensure_safe_handler(job.handler_key)
+    if job.handler_key == "internal.safe_fail_once":
+        fail_until_attempt = int(job.run_metadata.get("fail_until_attempt", 1))
+        if job.attempt <= fail_until_attempt:
+            raise ControlledJobError(f"Controlled validation failure on attempt {job.attempt}")
+        return HandlerResult(
+            message="Controlled retry validation completed safely.",
+            result={"attempt": job.attempt, "external_execution": False, "retry_verified": True},
+            evidence={"handler": job.handler_key, "retry_verified": True},
+        )
+
+    if job.handler_key == "integration.google_calendar_sync":
+        connection_id = str(job.run_metadata.get("connection_id") or "").strip()
+        if not connection_id:
+            raise ControlledJobError("Calendar sync job is missing connection_id")
+        result = sync_google_calendar_connection(db, tenant_id=job.tenant_id, connection_id=connection_id, actor_user_id=job.owner_id)
+        return HandlerResult(message="Read-only Google Calendar sync completed.", result={"connection_id": connection_id, "sync_run_id": result.sync_run_id, "imported": result.imported, "skipped": result.skipped, "cursor": result.cursor, "external_execution": False, "outbound_enabled": False}, evidence={"handler": job.handler_key, "read_only": True, "outbound_enabled": False})
+
+    if job.handler_key == "integration.gmail_sync":
+        connection_id = str(job.run_metadata.get("connection_id") or "").strip()
+        if not connection_id:
+            raise ControlledJobError("Gmail sync job is missing connection_id")
+        result = sync_gmail_connection(
+            db,
+            tenant_id=job.tenant_id,
+            connection_id=connection_id,
+            actor_user_id=job.owner_id,
+        )
+        return HandlerResult(
+            message="Read-only Gmail incremental sync completed.",
+            result={
+                "connection_id": connection_id,
+                "sync_run_id": result.sync_run_id,
+                "imported": result.imported,
+                "skipped": result.skipped,
+                "failed": result.failed,
+                "attachments": result.attachments,
+                "cursor": result.cursor,
+                "provider_request_count": result.request_count,
+                "token_rotated": result.token_rotated,
+                "full_sync_fallback": result.full_sync_fallback,
+                "external_execution": False,
+                "outbound_enabled": False,
+            },
+            evidence={
+                "handler": job.handler_key,
+                "connection_id": connection_id,
+                "read_only": True,
+                "attachment_downloads": False,
+                "outbound_enabled": False,
+            },
+        )
+
+    if job.handler_key == "brain.ingest_document":
+        document_id = str(job.run_metadata.get("document_id") or "").strip()
+        if not document_id:
+            raise ControlledJobError("Company Brain ingestion job is missing document_id")
+        result = process_document(db, tenant_id=job.tenant_id, document_id=document_id)
+        return HandlerResult(
+            message="Company Brain document extracted, chunked and indexed for governed retrieval.",
+            result={
+                "document_id": document_id,
+                "extraction_method": result.extraction_method,
+                "extracted_characters": result.extracted_characters,
+                "chunk_count": result.chunk_count,
+                "page_count": result.page_count,
+                "external_execution": False,
+                "embedding_status": "not_enabled",
+            },
+            evidence={
+                "handler": job.handler_key,
+                "document_id": document_id,
+                "chunk_count": result.chunk_count,
+                "content_persisted_in_job_evidence": False,
+                "external_execution": False,
+            },
+        )
+
+    snapshot = {
+        "ai_employees": _count(db, AIEmployee, job.tenant_id),
+        "departments": _count(db, Department, job.tenant_id),
+        "human_employees": _count(db, HumanEmployee, job.tenant_id),
+        "projects": _count(db, Project, job.tenant_id),
+        "tasks": _count(db, WorkTask, job.tenant_id),
+        "brain_sources": _count(db, KnowledgeSource, job.tenant_id),
+        "audit_events": _count(db, AuditEvent, job.tenant_id),
+    }
+    return HandlerResult(
+        message="Tenant-scoped internal system snapshot generated.",
+        result={"snapshot": snapshot, "generated_at": utc_now().isoformat()},
+        evidence={"handler": job.handler_key, "external_execution": False, "counts": snapshot},
+    )
+
+
+def approval_allows_execution(db: Session, job: JobRun) -> bool:
+    if not job.requires_approval:
+        return True
+    if not job.approval_request_id:
+        return False
+    approval = db.scalar(select(ApprovalRequest).where(ApprovalRequest.id == job.approval_request_id))
+    return approval is not None and approval.status == "approved"
+
+
+def execute_job_once(db: Session, job_id: str, worker_key: str) -> JobRun:
+    job = db.scalar(select(JobRun).where(JobRun.id == job_id))
+    if job is None:
+        raise LookupError("Job run not found")
+    now = utc_now()
+    if job.status != "queued":
+        return job
+    if job.next_run_at and normalize_utc(job.next_run_at) > now:
+        return job
+    if not approval_allows_execution(db, job):
+        job.status = "waiting_approval"
+        append_job_event(db, job, event_type="approval_wait", level="warning", message="Execution held for approval.")
+        db.commit()
+        return job
+
+    claim = db.execute(
+        update(JobRun)
+        .where(JobRun.id == job_id, JobRun.status == "queued")
+        .values(
+            status="running",
+            locked_by=worker_key,
+            locked_at=now,
+            heartbeat_at=now,
+            started_at=job.started_at or now,
+            completed_at=None,
+            progress=10,
+        )
+    )
+    if claim.rowcount != 1:
+        db.rollback()
+        current = db.scalar(select(JobRun).where(JobRun.id == job_id))
+        if current is None:
+            raise LookupError("Job run not found after claim")
+        return current
+    db.commit()
+    job = db.scalar(select(JobRun).where(JobRun.id == job_id))
+    if job is None:
+        raise LookupError("Job run not found after claim")
+    append_job_event(db, job, event_type="started", message=f"Worker {worker_key} claimed the job.", progress=10)
+    db.commit()
+
+    try:
+        job.progress = 50
+        job.heartbeat_at = utc_now()
+        append_job_event(db, job, event_type="progress", message="Controlled handler is running.", progress=50)
+        result = run_handler(db, job)
+        job.status = "completed"
+        job.progress = 100
+        job.result = result.result
+        job.error_message = None
+        job.completed_at = utc_now()
+        job.locked_by = None
+        job.locked_at = None
+        append_job_event(
+            db,
+            job,
+            event_type="completed",
+            message=result.message,
+            progress=100,
+            evidence=result.evidence,
+        )
+    except Exception as exc:  # worker boundary intentionally records all failures
+        job.error_message = str(exc)
+        job.locked_by = None
+        job.locked_at = None
+        if job.attempt < job.max_attempts:
+            backoff_seconds = min(300, 5 * (2 ** (job.attempt - 1)))
+            job.attempt += 1
+            job.status = "scheduled"
+            job.progress = 0
+            job.next_run_at = utc_now() + timedelta(seconds=backoff_seconds)
+            job.last_enqueued_at = None
+            append_job_event(
+                db,
+                job,
+                event_type="retry_scheduled",
+                level="warning",
+                message=f"Attempt failed; retry {job.attempt}/{job.max_attempts} scheduled in {backoff_seconds}s.",
+                evidence={"error": str(exc), "backoff_seconds": backoff_seconds},
+            )
+        else:
+            job.status = "failed"
+            job.completed_at = utc_now()
+            append_job_event(
+                db,
+                job,
+                event_type="failed",
+                level="error",
+                message="Maximum attempts reached; job failed safely.",
+                evidence={"error": str(exc)},
+            )
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def materialize_due_schedules(db: Session, *, now: datetime | None = None) -> list[JobRun]:
+    current = now or utc_now()
+    schedules = db.scalars(
+        select(JobSchedule).where(JobSchedule.enabled.is_(True), JobSchedule.next_run_at <= current)
+    ).all()
+    created: list[JobRun] = []
+    for schedule in schedules:
+        occurrence = normalize_utc(schedule.next_run_at)
+        idem = f"schedule:{schedule.id}:{int(occurrence.timestamp())}"
+        existing = db.scalar(
+            select(JobRun).where(JobRun.tenant_id == schedule.tenant_id, JobRun.idempotency_key == idem)
+        )
+        if existing is None:
+            status = "waiting_approval" if schedule.requires_approval else "queued"
+            approval: ApprovalRequest | None = None
+            if schedule.requires_approval:
+                approval = ApprovalRequest(
+                    tenant_id=schedule.tenant_id,
+                    action_type="job.execute",
+                    risk_level="P3",
+                    status="pending",
+                    title=f"Approve scheduled job: {schedule.name}",
+                    summary="A recurring controlled job requires human approval before execution.",
+                    evidence={"schedule_id": schedule.id, "handler_key": schedule.handler_key},
+                    required_permission="jobs.manage",
+                )
+                db.add(approval)
+                db.flush()
+            job = JobRun(
+                tenant_id=schedule.tenant_id,
+                job_key=f"{schedule.schedule_key}:{int(occurrence.timestamp())}",
+                handler_key=schedule.handler_key,
+                name=schedule.name,
+                status=status,
+                queue_name=schedule.queue_name,
+                idempotency_key=idem,
+                requires_approval=schedule.requires_approval,
+                approval_request_id=approval.id if approval else None,
+                max_attempts=schedule.max_attempts,
+                next_run_at=occurrence,
+                run_metadata={**schedule.job_payload, "schedule_id": schedule.id},
+            )
+            db.add(job)
+            db.flush()
+            append_job_event(db, job, event_type="scheduled", message="Recurring schedule materialized this run.")
+            created.append(job)
+        schedule.last_run_at = occurrence
+        next_run = occurrence
+        while next_run <= current:
+            next_run = next_run + timedelta(seconds=schedule.interval_seconds)
+        schedule.next_run_at = next_run
+    db.commit()
+    return created
+
+
+def promote_due_jobs(db: Session, *, now: datetime | None = None) -> int:
+    current = now or utc_now()
+    jobs = db.scalars(
+        select(JobRun).where(JobRun.status == "scheduled", JobRun.next_run_at <= current)
+    ).all()
+    for job in jobs:
+        job.status = "queued"
+        job.last_enqueued_at = None
+        append_job_event(db, job, event_type="queued", message="Scheduled retry/run is ready for a worker.")
+    if jobs:
+        db.commit()
+    return len(jobs)
+
+
+def upsert_worker_heartbeat(
+    db: Session,
+    *,
+    worker_key: str,
+    queue_name: str,
+    status: str,
+    current_job_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> WorkerHeartbeat:
+    item = db.scalar(select(WorkerHeartbeat).where(WorkerHeartbeat.worker_key == worker_key))
+    now = utc_now()
+    if item is None:
+        item = WorkerHeartbeat(worker_key=worker_key, queue_name=queue_name, started_at=now)
+        db.add(item)
+    item.queue_name = queue_name
+    item.status = status
+    item.current_job_id = current_job_id
+    item.last_seen_at = now
+    item.worker_metadata = metadata or {}
+    db.commit()
+    db.refresh(item)
+    return item
