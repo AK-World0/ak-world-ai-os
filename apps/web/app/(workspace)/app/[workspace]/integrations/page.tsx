@@ -42,6 +42,21 @@ interface OAuthStartResponse {
   live_readonly_available: boolean;
 }
 
+interface CalendarConnectionStatus {
+  connection_id: string;
+  live_readonly_enabled: boolean;
+  connection_environment: string;
+  connection_mode: string;
+  approved_scope: boolean;
+  oauth_token_configured: boolean;
+  token_expires_at: string | null;
+  token_rotation_count: number;
+  sync_cursor: string | null;
+  last_sync_at: string | null;
+  calendar_writes: boolean;
+  outbound_enabled: boolean;
+}
+
 const selectClass = "h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-sm outline-none focus:border-[var(--ak-brand-500)]";
 
 function toneForStatus(value: string): Tone {
@@ -69,6 +84,8 @@ export default function IntegrationsPage() {
   const [syncRuns, setSyncRuns] = useState<IntegrationSyncRunRead[]>([]);
   const [healthChecks, setHealthChecks] = useState<IntegrationHealthCheckRead[]>([]);
   const [gmailStatus, setGmailStatus] = useState<GmailConnectionStatus | null>(null);
+  const [calendarStatus, setCalendarStatus] = useState<CalendarConnectionStatus | null>(null);
+  const [liveReadonlyStatus, setLiveReadonlyStatus] = useState<Record<string, boolean>>({});
   const [attachments, setAttachments] = useState<IntegrationAttachmentMetadataRead[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,18 +99,20 @@ export default function IntegrationsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [o, p, c, s, h] = await Promise.all([
+      const [o, p, c, s, h, live] = await Promise.all([
         apiFetch<IntegrationOverview>(`/api/backend/api/v1/workspaces/${workspace}/integrations/overview`),
         apiFetch<IntegrationProviderRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/providers`),
         apiFetch<IntegrationConnectionRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections`),
         apiFetch<IntegrationSyncRunRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/sync-runs`),
-        apiFetch<IntegrationHealthCheckRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/health-checks`)
+        apiFetch<IntegrationHealthCheckRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/health-checks`),
+        apiFetch<Record<string, boolean>>(`/api/backend/api/v1/workspaces/${workspace}/integrations/live-readonly-status`)
       ]);
       setOverview(o);
       setProviders(p);
       setConnections(c);
       setSyncRuns(s);
       setHealthChecks(h);
+      setLiveReadonlyStatus(live);
       setSelectedId((current) => current && c.some((item) => item.id === current) ? current : c[0]?.id ?? null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load integrations.");
@@ -111,19 +130,45 @@ export default function IntegrationsPage() {
   useEffect(() => {
     let active = true;
     async function loadProviderDetails() {
-      if (!selected || selected.provider_key !== "gmail") {
+      if (!selected) {
         setGmailStatus(null);
+        setCalendarStatus(null);
         setAttachments([]);
         return;
       }
       try {
-        const [status, items] = await Promise.all([
-          apiFetch<GmailConnectionStatus>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${selected.id}/gmail/status`),
-          apiFetch<IntegrationAttachmentMetadataRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${selected.id}/attachments`)
-        ]);
-        if (active) { setGmailStatus(status); setAttachments(items); }
+        if (selected.provider_key === "gmail") {
+          const [status, items] = await Promise.all([
+            apiFetch<GmailConnectionStatus>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${selected.id}/gmail/status`),
+            apiFetch<IntegrationAttachmentMetadataRead[]>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${selected.id}/attachments`)
+          ]);
+          if (active) {
+            setGmailStatus(status);
+            setCalendarStatus(null);
+            setAttachments(items);
+          }
+          return;
+        }
+        if (selected.provider_key === "google_calendar") {
+          const status = await apiFetch<CalendarConnectionStatus>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${selected.id}/calendar/status`);
+          if (active) {
+            setGmailStatus(null);
+            setCalendarStatus(status);
+            setAttachments([]);
+          }
+          return;
+        }
+        if (active) {
+          setGmailStatus(null);
+          setCalendarStatus(null);
+          setAttachments([]);
+        }
       } catch {
-        if (active) { setGmailStatus(null); setAttachments([]); }
+        if (active) {
+          setGmailStatus(null);
+          setCalendarStatus(null);
+          setAttachments([]);
+        }
       }
     }
     void loadProviderDetails();
@@ -194,26 +239,33 @@ export default function IntegrationsPage() {
     }
   }
 
-  async function connectGmail(connection: IntegrationConnectionRead) {
+  async function connectGoogleReadOnly(connection: IntegrationConnectionRead) {
     setActingId(connection.id);
     setError(null);
     setInfo(null);
     try {
+      const isCalendar = connection.provider_key === "google_calendar";
+      const providerLabel = isCalendar ? "Google Calendar" : "Gmail";
+      const scope = isCalendar
+        ? "https://www.googleapis.com/auth/calendar.readonly"
+        : "https://www.googleapis.com/auth/gmail.readonly";
       const redirectUri = `${window.location.origin}/integrations/callback`;
       const started = await apiFetch<OAuthStartResponse>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${connection.id}/oauth/start`, {
         method: "POST",
-        body: JSON.stringify({ redirect_uri: redirectUri, scopes: ["https://www.googleapis.com/auth/gmail.readonly"] })
+        body: JSON.stringify({ redirect_uri: redirectUri, scopes: [scope] })
       });
-      sessionStorage.setItem("ak-gmail-oauth", JSON.stringify({
+      sessionStorage.setItem("ak-google-oauth", JSON.stringify({
         workspace,
         connectionId: connection.id,
+        providerKey: connection.provider_key,
+        providerLabel,
         state: started.state,
         codeVerifier: started.code_verifier,
         expiresAt: started.expires_at
       }));
       window.location.assign(started.authorization_url);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to start Gmail authorization.");
+      setError(caught instanceof Error ? caught.message : "Unable to start Google read-only authorization.");
       setActingId(null);
     }
   }
@@ -236,7 +288,28 @@ export default function IntegrationsPage() {
     }
   }
 
+  async function queueCalendarSync(connection: IntegrationConnectionRead) {
+    setActingId(connection.id);
+    setError(null);
+    setInfo(null);
+    try {
+      const queued = await apiFetch<GmailSyncJobRead>(`/api/backend/api/v1/workspaces/${workspace}/integrations/connections/${connection.id}/calendar/sync`, {
+        method: "POST",
+        body: JSON.stringify({ trigger_type: "manual", idempotency_key: `calendar-ui-${connection.id}-${Date.now()}` })
+      });
+      setInfo(`Google Calendar read-only sync queued as ${queued.job_id.slice(0, 8)}.`);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to queue Google Calendar sync.");
+    } finally {
+      setActingId(null);
+    }
+  }
+
   if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36" />)}</div><Skeleton className="h-[520px]" /></div>;
+
+
+
 
   return (
     <div className="space-y-6">
@@ -244,15 +317,15 @@ export default function IntegrationsPage() {
         badges={<><Badge tone="brand">Module 23</Badge><Badge tone="success">Gmail + Calendar read-only</Badge><Badge>{overview?.live_readonly_available ? "Staging-ready" : "Sandbox-safe"}</Badge></>}
         title="Integrations & Developer Center"
         description="Provider-neutral integrations with a provider-specific Gmail + Calendar read-only, OAuth token rotation, incremental history sync, attachment metadata, rate-limit evidence and safe Unified Inbox ingestion. Outbound delivery remains disabled."
-        actions={<div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void load()}><ArrowsClockwise size={16} /> Refresh</Button><Button onClick={() => setShowForm((value) => !value)} disabled={!canManage}><Plus size={16} /> Add sandbox connection</Button></div>}
+        actions={<div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void load()}><ArrowsClockwise size={16} /> Refresh</Button><Button onClick={() => setShowForm((value) => !value)} disabled={!canManage}><Plus size={16} /> Add connection</Button></div>}
       />
 
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Integration operation failed">{error}</Notice> : null}
       {info ? <Notice tone="success" icon={<CheckCircle size={19} />} title="Connector action queued">{info}</Notice> : null}
       {!canManage ? <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Read-only permission">Your role can inspect providers, connections, health and sync history but cannot change connector state.</Notice> : null}
-      <Notice tone="info" icon={<ShieldCheck size={19} />} title="External actions are disabled">Gmail read-only live mode is configuration-gated. Email sending, WhatsApp delivery, social publishing, attachment downloads and all external writes remain disabled.</Notice>
+      <Notice tone="info" icon={<ShieldCheck size={19} />} title="External actions are disabled">Gmail and Google Calendar read-only live modes are separately configuration-gated. Email sending, Calendar writes, WhatsApp delivery, social publishing, attachment downloads and all other external writes remain disabled.</Notice>
 
-      {showForm ? <Card><CardHeader title="Create governed sandbox connection" description="Create a sandbox connection, or a staging Gmail read-only connection when server-side OAuth settings are enabled." /><form onSubmit={createConnection} className="grid gap-4 p-5 md:grid-cols-4"><label className="text-xs font-semibold">Provider<select className={`${selectClass} mt-2`} value={form.provider_key} onChange={(event) => setForm((current) => ({ ...current, provider_key: event.target.value, environment: event.target.value === "gmail" ? current.environment : "sandbox" }))}>{providers.map((provider) => <option key={provider.provider_key} value={provider.provider_key}>{provider.display_name}</option>)}</select></label><label className="text-xs font-semibold">Environment<select className={`${selectClass} mt-2`} value={form.environment} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))}><option value="sandbox">Sandbox</option>{overview?.live_readonly_available && form.provider_key === "gmail" ? <option value="staging">Staging · live read-only</option> : null}</select></label><label className="text-xs font-semibold">Connection key<Input className="mt-2" value={form.connection_key} onChange={(event) => setForm((current) => ({ ...current, connection_key: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-") }))} required /></label><label className="text-xs font-semibold">Display name<Input className="mt-2" value={form.display_name} onChange={(event) => setForm((current) => ({ ...current, display_name: event.target.value }))} required /></label><div className="md:col-span-4 flex gap-2"><Button type="submit" disabled={actingId !== null}><LinkSimple size={16} /> Create governed connection</Button><Button type="button" variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button></div></form></Card> : null}
+      {showForm ? <Card><CardHeader title="Create governed sandbox connection" description="Create a sandbox connection, or a staging Gmail / Google Calendar read-only connection when its server-side OAuth gate is enabled." /><form onSubmit={createConnection} className="grid gap-4 p-5 md:grid-cols-4"><label className="text-xs font-semibold">Provider<select className={`${selectClass} mt-2`} value={form.provider_key} onChange={(event) => setForm((current) => ({ ...current, provider_key: event.target.value, environment: ["gmail", "google_calendar"].includes(event.target.value) ? current.environment : "sandbox" }))}>{providers.map((provider) => <option key={provider.provider_key} value={provider.provider_key}>{provider.display_name}</option>)}</select></label><label className="text-xs font-semibold">Environment<select className={`${selectClass} mt-2`} value={form.environment} onChange={(event) => setForm((current) => ({ ...current, environment: event.target.value }))}><option value="sandbox">Sandbox</option>{liveReadonlyStatus[form.provider_key] ? <option value="staging">Staging · live read-only</option> : null}</select></label><label className="text-xs font-semibold">Connection key<Input className="mt-2" value={form.connection_key} onChange={(event) => setForm((current) => ({ ...current, connection_key: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-") }))} required /></label><label className="text-xs font-semibold">Display name<Input className="mt-2" value={form.display_name} onChange={(event) => setForm((current) => ({ ...current, display_name: event.target.value }))} required /></label><div className="md:col-span-4 flex gap-2"><Button type="submit" disabled={actingId !== null}><LinkSimple size={16} /> Create governed connection</Button><Button type="button" variant="secondary" onClick={() => setShowForm(false)}>Cancel</Button></div></form></Card> : null}
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard label="Connections" value={String(overview?.connections ?? 0)} change={`${overview?.connected ?? 0} connected`} icon={<CloudCheck size={20} weight="duotone" />} />
@@ -274,7 +347,8 @@ export default function IntegrationsPage() {
             <div className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-4"><div className="flex items-start gap-3"><Key size={20} className="mt-0.5 text-[var(--ak-brand-600)]" /><div><p className="text-sm font-bold">Secret handling</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">Credential payloads are encrypted server-side. APIs return references and fingerprints only—never raw secrets or ciphertext.</p></div></div></div>
             <div><p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">Approved scopes</p><div className="mt-2 flex flex-wrap gap-2">{selected.scopes.length ? selected.scopes.map((scope) => <Badge key={scope}>{scope}</Badge>) : <Badge>No scopes</Badge>}</div></div>
             {selected.provider_key === "gmail" ? <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-4"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold">Gmail read-only runtime</p><p className="mt-1 text-xs text-[var(--text-secondary)]">History cursor, encrypted OAuth token rotation and attachment metadata only.</p></div><Badge tone={gmailStatus?.live_readonly_enabled ? "success" : "warning"}>{gmailStatus?.live_readonly_enabled ? "enabled" : "config-gated"}</Badge></div><div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4"><div><p className="font-bold">{gmailStatus?.oauth_token_configured ? "Ready" : "Missing"}</p><p className="text-[var(--text-tertiary)]">OAuth token</p></div><div><p className="font-bold">{gmailStatus?.token_rotation_count ?? 0}</p><p className="text-[var(--text-tertiary)]">rotations</p></div><div><p className="font-bold">{gmailStatus?.sync_cursor?.slice(0, 10) ?? "—"}</p><p className="text-[var(--text-tertiary)]">history cursor</p></div><div><p className="font-bold">{gmailStatus?.attachment_metadata_count ?? 0}</p><p className="text-[var(--text-tertiary)]">attachments</p></div></div></div> : null}
-            <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void healthCheck(selected)} disabled={!canManage || actingId !== null}><Pulse size={16} /> Run local health check</Button>{selected.environment === "sandbox" ? <Button onClick={() => void runSandboxIngestion(selected)} disabled={!canManage || actingId !== null || selected.rate_limit_remaining < 1}><ArrowsClockwise size={16} /> Import safe demo message</Button> : null}{selected.provider_key === "gmail" && selected.environment === "staging" && !gmailStatus?.oauth_token_configured ? <Button onClick={() => void connectGmail(selected)} disabled={!canManage || actingId !== null}><LockKey size={16} /> Connect Gmail read-only</Button> : null}{selected.provider_key === "gmail" && selected.environment === "staging" && gmailStatus?.oauth_token_configured ? <Button onClick={() => void queueGmailSync(selected)} disabled={!canManage || actingId !== null}><ArrowsClockwise size={16} /> Queue Gmail sync</Button> : null}</div>
+            {selected.provider_key === "google_calendar" ? <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-4"><div className="flex items-center justify-between gap-3"><div><p className="text-sm font-bold">Google Calendar read-only runtime</p><p className="mt-1 text-xs text-[var(--text-secondary)]">Event mirror, encrypted OAuth token rotation and incremental sync token only. Calendar writes remain blocked.</p></div><Badge tone={calendarStatus?.live_readonly_enabled ? "success" : "warning"}>{calendarStatus?.live_readonly_enabled ? "enabled" : "config-gated"}</Badge></div><div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-3"><div><p className="font-bold">{calendarStatus?.oauth_token_configured ? "Ready" : "Missing"}</p><p className="text-[var(--text-tertiary)]">OAuth token</p></div><div><p className="font-bold">{calendarStatus?.sync_cursor?.slice(0, 10) ?? "—"}</p><p className="text-[var(--text-tertiary)]">sync token</p></div><div><p className="font-bold">Blocked</p><p className="text-[var(--text-tertiary)]">calendar writes</p></div></div></div> : null}
+            <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void healthCheck(selected)} disabled={!canManage || actingId !== null}><Pulse size={16} /> Run local health check</Button>{selected.environment === "sandbox" ? <Button onClick={() => void runSandboxIngestion(selected)} disabled={!canManage || actingId !== null || selected.rate_limit_remaining < 1}><ArrowsClockwise size={16} /> Import safe demo message</Button> : null}{selected.provider_key === "gmail" && selected.environment === "staging" && !gmailStatus?.oauth_token_configured ? <Button onClick={() => void connectGoogleReadOnly(selected)} disabled={!canManage || actingId !== null}><LockKey size={16} /> Connect Gmail read-only</Button> : null}{selected.provider_key === "gmail" && selected.environment === "staging" && gmailStatus?.oauth_token_configured ? <Button onClick={() => void queueGmailSync(selected)} disabled={!canManage || actingId !== null}><ArrowsClockwise size={16} /> Queue Gmail sync</Button> : null}{selected.provider_key === "google_calendar" && selected.environment === "staging" && !calendarStatus?.oauth_token_configured ? <Button onClick={() => void connectGoogleReadOnly(selected)} disabled={!canManage || actingId !== null}><LockKey size={16} /> Connect Calendar read-only</Button> : null}{selected.provider_key === "google_calendar" && selected.environment === "staging" && calendarStatus?.oauth_token_configured ? <Button onClick={() => void queueCalendarSync(selected)} disabled={!canManage || actingId !== null}><ArrowsClockwise size={16} /> Queue Calendar sync</Button> : null}</div>
           </div> : <div className="p-5"><EmptyState icon={<CloudCheck size={30} />} title="Select a connection" description="Choose a connector to inspect its governance and runtime state." /></div>}
         </Card>
       </div>
@@ -285,7 +359,7 @@ export default function IntegrationsPage() {
           ["Encrypted credential references", "Fernet envelope encryption with key rotation versioning", "success"],
           ["OAuth + token rotation", "PKCE authorization, encrypted refresh tokens and bounded access-token rotation", "success"],
           ["Signed webhooks", "HMAC SHA-256, replay window and event deduplication", "success"],
-          ["Incremental Gmail sync", "History-ID cursor with bounded full-sync fallback and request budgets", "success"],
+          ["Incremental Google sync", "Gmail history-ID and Calendar sync-token cursors with bounded fallback and request budgets", "success"],
           ["Outbound delivery", "Email, WhatsApp, social and external writes remain disabled", "warning"]
         ].map(([title, detail, tone]) => <div key={title} className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-4"><div className="flex items-start justify-between gap-3"><div><p className="text-sm font-bold">{title}</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{detail}</p></div>{tone === "success" ? <CheckCircle size={19} className="text-[var(--status-success)]" /> : <WarningCircle size={19} className="text-[var(--status-warning)]" />}</div></div>)}</div></Card>
       </div>
