@@ -14,19 +14,49 @@ import { Pulse } from "@phosphor-icons/react/Pulse";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
 import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { Avatar, Badge, Button, Card, CardHeader, EmptyState, Input, KpiCard, Notice, PageHeader, Progress, Skeleton, cn } from "@ak-world/ui";
+import { Badge, Button, Input, Notice, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
 import { apiFetch } from "../../../../../../lib/api-client";
 import type { AIEmployeeRead, AgentStatus } from "../../../../../../lib/api-types";
 
-const selectClass = "h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-sm outline-none focus:border-[var(--ak-brand-500)]";
+type AgentFilter = "all" | "active" | "review" | "paused";
+
+const avatarAssets = [
+  "/ui-original/dreams/assets/avatar-01-C0dz1640.jpg",
+  "/ui-original/dreams/assets/avatar-02-CrDLg8sF.jpg",
+  "/ui-original/dreams/assets/avatar-03-CMAwRMpe.jpg",
+  "/ui-original/dreams/assets/avatar-04-a9Y1EXhu.jpg",
+  "/ui-original/dreams/assets/avatar-05-C9uvGOoI.jpg",
+  "/ui-original/dreams/assets/avatar-06-Cr67UvUS.jpg"
+];
+
+const departmentOptions = [
+  "Executive",
+  "Revenue",
+  "Marketing",
+  "Support",
+  "Delivery",
+  "Operations",
+  "Control",
+  "Finance"
+];
 
 function statusTone(status: AgentStatus) {
-  return status === "working" ? "success" as const : status === "review" ? "warning" as const : status === "paused" ? "danger" as const : "neutral" as const;
+  return status === "working"
+    ? "success" as const
+    : status === "review"
+      ? "warning" as const
+      : status === "paused"
+        ? "danger" as const
+        : "neutral" as const;
 }
 
 function humanStatus(status: AgentStatus) {
   return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function avatarFor(index: number) {
+  return avatarAssets[index % avatarAssets.length];
 }
 
 export default function AiEmployeesPage() {
@@ -34,23 +64,35 @@ export default function AiEmployeesPage() {
   const workspace = params.workspace ?? "ak-world";
   const { hasPermission } = useAuth();
   const canManage = hasPermission("agents.manage");
+
   const [agents, setAgents] = useState<AIEmployeeRead[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [department, setDepartment] = useState("All");
+  const [statusFilter, setStatusFilter] = useState<AgentFilter>("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actingId, setActingId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ display_name: "", role_title: "", department: "Revenue" });
+  const [form, setForm] = useState({
+    display_name: "",
+    role_title: "",
+    department: "Revenue"
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<AIEmployeeRead[]>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`);
+      const data = await apiFetch<AIEmployeeRead[]>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`
+      );
       setAgents(data);
-      setSelectedId((current) => current && data.some((item) => item.id === current) ? current : data[0]?.id ?? null);
+      setSelectedId((current) =>
+        current && data.some((item) => item.id === current)
+          ? current
+          : data[0]?.id ?? null
+      );
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load AI employees.");
     } finally {
@@ -58,36 +100,95 @@ export default function AiEmployeesPage() {
     }
   }, [workspace]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
-  const departments = useMemo(() => ["All", ...Array.from(new Set(agents.map((agent) => agent.department))).sort()], [agents]);
-  const filtered = useMemo(() => agents.filter((agent) => {
-    const q = query.trim().toLowerCase();
-    const matchesQuery = !q || `${agent.display_name} ${agent.role_title} ${agent.department} ${agent.skills.join(" ")}`.toLowerCase().includes(q);
-    return matchesQuery && (department === "All" || agent.department === department);
-  }), [agents, department, query]);
-  const selected = agents.find((agent) => agent.id === selectedId) ?? agents[0] ?? null;
+  const departments = useMemo(
+    () => ["All", ...Array.from(new Set(agents.map((agent) => agent.department))).sort()],
+    [agents]
+  );
+
+  const filtered = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+
+    return agents.filter((agent) => {
+      const matchesQuery = !normalized || [
+        agent.display_name,
+        agent.role_title,
+        agent.department,
+        agent.current_work,
+        ...agent.skills
+      ].join(" ").toLowerCase().includes(normalized);
+
+      const matchesDepartment =
+        department === "All" || agent.department === department;
+
+      const matchesStatus =
+        statusFilter === "all"
+        || (statusFilter === "active" && agent.is_active && ["working", "idle"].includes(agent.status))
+        || (statusFilter === "review" && agent.status === "review")
+        || (statusFilter === "paused" && agent.status === "paused");
+
+      return matchesQuery && matchesDepartment && matchesStatus;
+    });
+  }, [agents, department, query, statusFilter]);
+
+  const selected = agents.find((agent) => agent.id === selectedId)
+    ?? filtered[0]
+    ?? agents[0]
+    ?? null;
+
+  const selectedIndex = selected
+    ? Math.max(0, agents.findIndex((agent) => agent.id === selected.id))
+    : 0;
 
   const metrics = useMemo(() => {
-    const active = agents.filter((agent) => agent.is_active && ["working", "review"].includes(agent.status)).length;
+    const active = agents.filter(
+      (agent) => agent.is_active && ["working", "review"].includes(agent.status)
+    ).length;
     const tasks = agents.reduce((sum, agent) => sum + agent.tasks_completed, 0);
-    const success = agents.length ? agents.reduce((sum, agent) => sum + agent.success_rate, 0) / agents.length : 0;
-    const cost = agents.reduce((sum, agent) => sum + agent.monthly_cost_cents, 0) / 100;
+    const success = agents.length
+      ? agents.reduce((sum, agent) => sum + agent.success_rate, 0) / agents.length
+      : 0;
+    const cost = agents.reduce(
+      (sum, agent) => sum + agent.monthly_cost_cents,
+      0
+    ) / 100;
+
     return { active, tasks, success, cost };
   }, [agents]);
 
   async function updateStatus(agent: AIEmployeeRead, status: AgentStatus) {
     if (!canManage) return;
+
     setActingId(agent.id);
     setError(null);
+
     try {
-      const updated = await apiFetch<AIEmployeeRead>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents/${agent.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status, current_work: status === "paused" ? "Paused by an authorized human" : agent.current_work })
-      });
-      setAgents((current) => current.map((item) => item.id === updated.id ? updated : item));
+      const updated = await apiFetch<AIEmployeeRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents/${agent.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            status,
+            current_work:
+              status === "paused"
+                ? "Paused by an authorized human"
+                : agent.current_work
+          })
+        }
+      );
+
+      setAgents((current) =>
+        current.map((item) => item.id === updated.id ? updated : item)
+      );
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to update this AI employee.");
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Unable to update this AI employee."
+      );
     } finally {
       setActingId(null);
     }
@@ -95,74 +196,498 @@ export default function AiEmployeesPage() {
 
   async function createAgent(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canManage || !form.display_name.trim() || !form.role_title.trim()) return;
+
+    if (
+      !canManage
+      || !form.display_name.trim()
+      || !form.role_title.trim()
+    ) {
+      return;
+    }
+
     setActingId("create");
     setError(null);
+
     try {
-      const keyBase = `${form.department}-${form.display_name}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-      const created = await apiFetch<AIEmployeeRead>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`, {
-        method: "POST",
-        body: JSON.stringify({
-          agent_key: `${keyBase}-${Date.now().toString().slice(-6)}`,
-          display_name: form.display_name.trim(),
-          role_title: form.role_title.trim(),
-          department: form.department,
-          status: "idle",
-          current_work: "Awaiting first governed assignment",
-          skills: ["Planning", "Evidence"],
-          autonomy_level: 1,
-          permission_codes: ["workspace.view"],
-          brain_access: [],
-          kpis: { onboarding: "pending" }
-        })
-      });
+      const keyBase = `${form.department}-${form.display_name}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+      const created = await apiFetch<AIEmployeeRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            agent_key: `${keyBase}-${Date.now().toString().slice(-6)}`,
+            display_name: form.display_name.trim(),
+            role_title: form.role_title.trim(),
+            department: form.department,
+            status: "idle",
+            current_work: "Awaiting first governed assignment",
+            skills: ["Planning", "Evidence"],
+            autonomy_level: 1,
+            permission_codes: ["workspace.view"],
+            brain_access: [],
+            kpis: { onboarding: "pending" }
+          })
+        }
+      );
+
       setAgents((current) => [...current, created]);
       setSelectedId(created.id);
-      setForm({ display_name: "", role_title: "", department: "Revenue" });
+      setForm({
+        display_name: "",
+        role_title: "",
+        department: "Revenue"
+      });
       setShowCreate(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to register this AI employee.");
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Unable to register this AI employee."
+      );
     } finally {
       setActingId(null);
     }
   }
 
-  if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36" />)}</div><Skeleton className="h-[600px]" /></div>;
+  if (loading) {
+    return (
+      <div className="ak-agents-loading">
+        <Skeleton className="h-24" />
+        <div className="ak-agents-loading-metrics">
+          {Array.from({ length: 4 }).map((_, index) => (
+            <Skeleton key={index} className="h-28" />
+          ))}
+        </div>
+        <Skeleton className="h-[620px]" />
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        badges={<><Badge tone="brand">Module 04</Badge><Badge tone="success">{agents.length} registered</Badge><Badge>Live API</Badge></>}
-        title="AI Employees"
-        description="A real tenant-scoped registry for AI employees, operating state, skills, autonomy, Company Brain access, permissions, cost and measurable performance."
-        actions={<Button onClick={() => setShowCreate((value) => !value)} disabled={!canManage}><Plus size={16} /> Add AI employee</Button>}
-      />
+    <div className="ak-agents-page">
+      <div className="ak-agents-heading">
+        <div>
+          <div className="ak-agents-breadcrumb">
+            <span>Home</span>
+            <span>/</span>
+            <strong>All Agents</strong>
+          </div>
+          <h1>AI Employees</h1>
+          <p>
+            Create, supervise and measure tenant-scoped AI employees with
+            governed permissions and human control.
+          </p>
+        </div>
 
-      {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="AI employee operation failed"><div className="flex items-center justify-between gap-3"><span>{error}</span><Button size="sm" variant="secondary" onClick={() => void load()}>Reload</Button></div></Notice> : null}
-      {!canManage ? <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Read-only permission">Your role can view the registry but cannot create or change AI employees.</Notice> : null}
-
-      {showCreate ? <Card><CardHeader title="Register AI employee" description="Creates a persistent Tenant 001 registry record; it does not start an AI model or external action." /><form onSubmit={createAgent} className="grid gap-4 p-5 md:grid-cols-3"><label className="text-xs font-semibold">Name<Input className="mt-2" value={form.display_name} onChange={(event) => setForm((current) => ({ ...current, display_name: event.target.value }))} placeholder="Example: Sara" required /></label><label className="text-xs font-semibold">Role title<Input className="mt-2" value={form.role_title} onChange={(event) => setForm((current) => ({ ...current, role_title: event.target.value }))} placeholder="Example: Research Agent" required /></label><label className="text-xs font-semibold">Department<select className={`${selectClass} mt-2`} value={form.department} onChange={(event) => setForm((current) => ({ ...current, department: event.target.value }))}>{["Executive", "Revenue", "Marketing", "Support", "Delivery", "Operations", "Control", "Finance"].map((item) => <option key={item}>{item}</option>)}</select></label><div className="flex gap-2 md:col-span-3"><Button type="submit" disabled={actingId === "create"}>{actingId === "create" ? "Registering..." : "Register employee"}</Button><Button variant="secondary" onClick={() => setShowCreate(false)}>Cancel</Button></div></form></Card> : null}
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Active now" value={String(metrics.active)} change="Working or in review" icon={<Pulse size={20} weight="duotone" />} />
-        <KpiCard label="Tasks completed" value={metrics.tasks.toLocaleString()} change="Registry lifetime" icon={<Briefcase size={20} weight="duotone" />} />
-        <KpiCard label="Average success" value={`${metrics.success.toFixed(1)}%`} change="Across registered employees" icon={<ShieldCheck size={20} weight="duotone" />} />
-        <KpiCard label="Tracked AI cost" value={`$${metrics.cost.toFixed(2)}`} change="Current monthly registry" icon={<CurrencyDollar size={20} weight="duotone" />} />
+        <button
+          type="button"
+          className="ak-agents-primary-action"
+          onClick={() => setShowCreate((value) => !value)}
+          disabled={!canManage}
+        >
+          <Plus size={16} weight="bold" />
+          Create Agent
+        </button>
       </div>
 
-      <Card>
-        <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] p-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="relative w-full lg:max-w-md"><MagnifyingGlass className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-tertiary)]" size={18} /><Input aria-label="Search AI employees" value={query} onChange={(event) => setQuery(event.target.value)} className="pl-10" placeholder="Search agents, roles, departments or skills" /></div>
-          <div className="ak-scrollbar flex max-w-full gap-2 overflow-x-auto pb-1 lg:pb-0">{departments.map((item) => <button type="button" key={item} onClick={() => setDepartment(item)} className={cn("whitespace-nowrap rounded-full border px-3 py-2 text-xs font-semibold transition", department === item ? "border-[var(--ak-brand-600)] bg-[var(--ak-brand-50)] text-[var(--ak-brand-700)]" : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]")}>{item}</button>)}</div>
+      {error ? (
+        <div className="ak-agents-notice">
+          <Notice
+            tone="danger"
+            icon={<WarningCircle size={19} />}
+            title="AI employee operation failed"
+          >
+            <div className="ak-agents-notice-row">
+              <span>{error}</span>
+              <Button size="sm" variant="secondary" onClick={() => void load()}>
+                Reload
+              </Button>
+            </div>
+          </Notice>
         </div>
-        <div className="grid gap-0 xl:grid-cols-[1.45fr_.8fr]">
-          <div className="border-b border-[var(--border-subtle)] xl:border-b-0 xl:border-r">
-            {filtered.length ? <div className="grid gap-3 p-4 md:grid-cols-2">{filtered.map((agent) => <button type="button" key={agent.id} onClick={() => setSelectedId(agent.id)} className={cn("rounded-[var(--radius-lg)] border p-4 text-left transition", selected?.id === agent.id ? "border-[var(--ak-brand-500)] bg-[var(--ak-brand-50)]/60" : "border-[var(--border-subtle)] bg-[var(--surface-card)] hover:bg-[var(--surface-muted)]/60")}><div className="flex items-start gap-3"><Avatar name={agent.display_name} size="lg" /><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><p className="truncate text-sm font-bold">{agent.display_name}</p><Badge tone={statusTone(agent.status)}>{humanStatus(agent.status)}</Badge></div><p className="mt-1 text-xs font-semibold text-[var(--ak-brand-600)]">{agent.role_title}</p><p className="mt-2 line-clamp-2 min-h-10 text-xs leading-5 text-[var(--text-secondary)]">{agent.current_work || "No current work assigned"}</p></div></div><div className="mt-4 flex flex-wrap gap-2">{agent.skills.slice(0, 3).map((skill) => <Badge key={skill}>{skill}</Badge>)}</div><div className="mt-4 grid grid-cols-3 gap-2 text-center"><div className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-2"><p className="text-sm font-bold">{agent.tasks_completed}</p><p className="text-[9px] text-[var(--text-tertiary)]">Tasks</p></div><div className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-2"><p className="text-sm font-bold">{agent.success_rate}%</p><p className="text-[9px] text-[var(--text-tertiary)]">Success</p></div><div className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-2"><p className="text-sm font-bold">L{agent.autonomy_level}</p><p className="text-[9px] text-[var(--text-tertiary)]">Autonomy</p></div></div></button>)}</div> : <div className="p-5"><EmptyState icon={<MagnifyingGlass size={32} />} title="No matching AI employees" description="Adjust search or department filters." /></div>}
+      ) : null}
+
+      {!canManage ? (
+        <div className="ak-agents-notice">
+          <Notice
+            tone="warning"
+            icon={<ShieldCheck size={19} />}
+            title="Read-only permission"
+          >
+            Your role can view the registry but cannot create or change AI employees.
+          </Notice>
+        </div>
+      ) : null}
+
+      {showCreate ? (
+        <section className="ak-agents-create-card">
+          <div className="ak-agents-create-intro">
+            <span className="ak-agents-create-icon">
+              <Sparkle size={19} weight="fill" />
+            </span>
+            <div>
+              <h2>Build a custom AI agent</h2>
+              <p>
+                Register a governed AI employee for a specific role and department.
+              </p>
+            </div>
           </div>
 
-          <div className="p-5">{selected ? <div><div className="flex items-start gap-3"><Avatar name={selected.display_name} size="lg" /><div><p className="text-lg font-bold">{selected.display_name}</p><p className="text-sm text-[var(--ak-brand-600)]">{selected.role_title}</p><div className="mt-2 flex gap-2"><Badge tone={statusTone(selected.status)}>{humanStatus(selected.status)}</Badge><Badge>{selected.department}</Badge></div></div></div><div className="mt-6 space-y-5"><div><p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--text-tertiary)]">Current work</p><p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{selected.current_work || "No active assignment"}</p></div><div><div className="flex items-center gap-2"><Brain size={17} className="text-[var(--ak-brand-600)]" /><p className="text-xs font-bold">Company Brain access</p></div><div className="mt-2 flex flex-wrap gap-2">{selected.brain_access.length ? selected.brain_access.map((item) => <Badge key={item} tone="info">{item}</Badge>) : <span className="text-xs text-[var(--text-tertiary)]">No source access assigned</span>}</div></div><div><div className="flex items-center gap-2"><ShieldCheck size={17} className="text-[var(--success-text)]" /><p className="text-xs font-bold">Permissions</p></div><div className="mt-2 flex flex-wrap gap-2">{selected.permission_codes.length ? selected.permission_codes.map((item) => <Badge key={item}>{item}</Badge>) : <Badge>None</Badge>}</div></div><Progress value={selected.success_rate} label="Success rate" /><div className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-3"><div className="flex items-center gap-2"><Sparkle size={16} className="text-[var(--ak-brand-600)]" /><p className="text-xs font-bold">Tracked KPI data</p></div><pre className="mt-2 overflow-x-auto whitespace-pre-wrap text-[11px] leading-5 text-[var(--text-secondary)]">{JSON.stringify(selected.kpis, null, 2)}</pre></div><div className="flex flex-wrap gap-2">{selected.status === "paused" ? <Button size="sm" disabled={!canManage || actingId === selected.id} onClick={() => void updateStatus(selected, "working")}><Play size={15} /> Resume</Button> : <Button size="sm" variant="danger" disabled={!canManage || actingId === selected.id} onClick={() => void updateStatus(selected, "paused")}><Pause size={15} /> Pause</Button>}<Button size="sm" variant="secondary" disabled={!canManage || actingId === selected.id} onClick={() => void updateStatus(selected, "review")}><CheckCircle size={15} /> Send to review</Button></div></div></div> : <EmptyState icon={<Brain size={32} />} title="No AI employees registered" description="Register the first governed AI employee for this workspace." />}</div>
+          <form onSubmit={createAgent} className="ak-agents-create-form">
+            <label>
+              Agent name
+              <Input
+                value={form.display_name}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    display_name: event.target.value
+                  }))
+                }
+                placeholder="Example: Sara"
+                required
+              />
+            </label>
+
+            <label>
+              Role title
+              <Input
+                value={form.role_title}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    role_title: event.target.value
+                  }))
+                }
+                placeholder="Example: Research Agent"
+                required
+              />
+            </label>
+
+            <label>
+              Department
+              <select
+                value={form.department}
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    department: event.target.value
+                  }))
+                }
+              >
+                {departmentOptions.map((item) => (
+                  <option key={item}>{item}</option>
+                ))}
+              </select>
+            </label>
+
+            <div className="ak-agents-create-actions">
+              <button
+                type="submit"
+                className="ak-agents-form-submit"
+                disabled={actingId === "create"}
+              >
+                {actingId === "create" ? "Registering..." : "Register Agent"}
+              </button>
+              <button
+                type="button"
+                className="ak-agents-form-cancel"
+                onClick={() => setShowCreate(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        </section>
+      ) : null}
+
+      <div className="ak-agents-kpis">
+        <article className="ak-agents-kpi is-purple">
+          <span><Pulse size={21} weight="duotone" /></span>
+          <div>
+            <small>Active Agents</small>
+            <strong>{metrics.active}</strong>
+            <p>Working or under review</p>
+          </div>
+        </article>
+
+        <article className="ak-agents-kpi is-blue">
+          <span><Briefcase size={21} weight="duotone" /></span>
+          <div>
+            <small>Tasks Completed</small>
+            <strong>{metrics.tasks.toLocaleString()}</strong>
+            <p>Registry lifetime total</p>
+          </div>
+        </article>
+
+        <article className="ak-agents-kpi is-green">
+          <span><CheckCircle size={21} weight="duotone" /></span>
+          <div>
+            <small>Success Rate</small>
+            <strong>{metrics.success.toFixed(1)}%</strong>
+            <p>Average across agents</p>
+          </div>
+        </article>
+
+        <article className="ak-agents-kpi is-orange">
+          <span><CurrencyDollar size={21} weight="duotone" /></span>
+          <div>
+            <small>Tracked AI Cost</small>
+            <strong>${metrics.cost.toFixed(2)}</strong>
+            <p>Current monthly registry</p>
+          </div>
+        </article>
+      </div>
+
+      <section className="ak-agents-workspace">
+        <div className="ak-agents-toolbar">
+          <div className="ak-agents-tabs" role="tablist" aria-label="Agent status filters">
+            {([
+              ["all", "All"],
+              ["active", "Active"],
+              ["review", "In Review"],
+              ["paused", "Paused"]
+            ] as Array<[AgentFilter, string]>).map(([value, label]) => (
+              <button
+                type="button"
+                key={value}
+                className={statusFilter === value ? "is-active" : ""}
+                onClick={() => setStatusFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="ak-agents-toolbar-controls">
+            <label className="ak-agents-search">
+              <MagnifyingGlass size={16} />
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search Agents"
+                aria-label="Search AI agents"
+              />
+            </label>
+
+            <select
+              value={department}
+              onChange={(event) => setDepartment(event.target.value)}
+              aria-label="Filter agents by department"
+            >
+              {departments.map((item) => (
+                <option key={item}>{item}</option>
+              ))}
+            </select>
+          </div>
         </div>
-      </Card>
+
+        <div className="ak-agents-layout">
+          <div className="ak-agents-grid">
+            {filtered.length ? (
+              filtered.map((agent) => {
+                const sourceIndex = Math.max(
+                  0,
+                  agents.findIndex((item) => item.id === agent.id)
+                );
+
+                return (
+                  <button
+                    type="button"
+                    key={agent.id}
+                    className={`ak-agent-card ${
+                      selected?.id === agent.id ? "is-selected" : ""
+                    }`}
+                    onClick={() => setSelectedId(agent.id)}
+                  >
+                    <div className="ak-agent-card-top">
+                      <div className="ak-agent-card-avatar-wrap">
+                        <img
+                          src={avatarFor(sourceIndex)}
+                          alt=""
+                          className="ak-agent-card-avatar"
+                        />
+                        <span className={`ak-agent-presence is-${agent.status}`} />
+                      </div>
+
+                      <span className={`ak-agent-status is-${agent.status}`}>
+                        {humanStatus(agent.status)}
+                      </span>
+                    </div>
+
+                    <div className="ak-agent-card-copy">
+                      <h3>{agent.display_name}</h3>
+                      <p className="ak-agent-role">{agent.role_title}</p>
+                      <p className="ak-agent-work">
+                        {agent.current_work || "No current work assigned"}
+                      </p>
+                    </div>
+
+                    <div className="ak-agent-skills">
+                      {agent.skills.slice(0, 3).map((skill) => (
+                        <span key={skill}>{skill}</span>
+                      ))}
+                    </div>
+
+                    <div className="ak-agent-card-metrics">
+                      <div>
+                        <strong>{agent.tasks_completed}</strong>
+                        <span>Tasks</span>
+                      </div>
+                      <div>
+                        <strong>{agent.success_rate}%</strong>
+                        <span>Success</span>
+                      </div>
+                      <div>
+                        <strong>L{agent.autonomy_level}</strong>
+                        <span>Autonomy</span>
+                      </div>
+                    </div>
+
+                    <div className="ak-agent-card-footer">
+                      <span>{agent.department}</span>
+                      <span>${(agent.monthly_cost_cents / 100).toFixed(2)} / mo</span>
+                    </div>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="ak-agents-empty">
+                <MagnifyingGlass size={28} />
+                <strong>No matching AI employees</strong>
+                <p>Adjust the status, department or search filters.</p>
+              </div>
+            )}
+          </div>
+
+          <aside className="ak-agent-detail">
+            {selected ? (
+              <>
+                <div className="ak-agent-detail-profile">
+                  <img src={avatarFor(selectedIndex)} alt="" />
+                  <div>
+                    <div className="ak-agent-detail-name">
+                      <h2>{selected.display_name}</h2>
+                      <Badge tone={statusTone(selected.status)}>
+                        {humanStatus(selected.status)}
+                      </Badge>
+                    </div>
+                    <p>{selected.role_title}</p>
+                    <span>{selected.department} Department</span>
+                  </div>
+                </div>
+
+                <div className="ak-agent-detail-section">
+                  <div className="ak-agent-detail-section-title">
+                    <Pulse size={16} />
+                    <strong>Current Assignment</strong>
+                  </div>
+                  <p>
+                    {selected.current_work || "No active assignment"}
+                  </p>
+                </div>
+
+                <div className="ak-agent-performance">
+                  <div>
+                    <span>Performance Analytics</span>
+                    <strong>{selected.success_rate}%</strong>
+                  </div>
+                  <div className="ak-agent-performance-track">
+                    <span style={{ width: `${Math.min(100, selected.success_rate)}%` }} />
+                  </div>
+                  <div className="ak-agent-performance-meta">
+                    <span>{selected.tasks_completed} completed tasks</span>
+                    <span>Autonomy L{selected.autonomy_level}</span>
+                  </div>
+                </div>
+
+                <div className="ak-agent-detail-section">
+                  <div className="ak-agent-detail-section-title">
+                    <Brain size={16} />
+                    <strong>Company Brain Access</strong>
+                  </div>
+                  <div className="ak-agent-detail-tags">
+                    {selected.brain_access.length ? (
+                      selected.brain_access.map((item) => (
+                        <span key={item}>{item}</span>
+                      ))
+                    ) : (
+                      <em>No source access assigned</em>
+                    )}
+                  </div>
+                </div>
+
+                <div className="ak-agent-detail-section">
+                  <div className="ak-agent-detail-section-title">
+                    <ShieldCheck size={16} />
+                    <strong>Permissions</strong>
+                  </div>
+                  <div className="ak-agent-detail-tags">
+                    {selected.permission_codes.length ? (
+                      selected.permission_codes.map((item) => (
+                        <span key={item}>{item}</span>
+                      ))
+                    ) : (
+                      <em>No permissions assigned</em>
+                    )}
+                  </div>
+                </div>
+
+                <div className="ak-agent-detail-section">
+                  <div className="ak-agent-detail-section-title">
+                    <Sparkle size={16} />
+                    <strong>Tracked KPI Data</strong>
+                  </div>
+                  <pre>{JSON.stringify(selected.kpis, null, 2)}</pre>
+                </div>
+
+                <div className="ak-agent-detail-actions">
+                  {selected.status === "paused" ? (
+                    <Button
+                      size="sm"
+                      disabled={!canManage || actingId === selected.id}
+                      onClick={() => void updateStatus(selected, "working")}
+                    >
+                      <Play size={15} />
+                      Resume
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={!canManage || actingId === selected.id}
+                      onClick={() => void updateStatus(selected, "paused")}
+                    >
+                      <Pause size={15} />
+                      Pause
+                    </Button>
+                  )}
+
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!canManage || actingId === selected.id}
+                    onClick={() => void updateStatus(selected, "review")}
+                  >
+                    <CheckCircle size={15} />
+                    Send to Review
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="ak-agents-empty is-detail">
+                <Brain size={30} />
+                <strong>No AI employees registered</strong>
+                <p>Register the first governed AI employee for this workspace.</p>
+              </div>
+            )}
+          </aside>
+        </div>
+      </section>
     </div>
   );
 }
