@@ -136,7 +136,6 @@ def _get_events(http: httpx.Client, *, settings: Settings, token: str, calendar_
             params["syncToken"] = sync_token
         elif time_min:
             params["timeMin"] = time_min.astimezone(UTC).isoformat().replace("+00:00", "Z")
-            params["orderBy"] = "startTime"
         if page_token:
             params["pageToken"] = page_token
         requests += 1
