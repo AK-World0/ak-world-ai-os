@@ -12,7 +12,7 @@ import { Handshake } from "@phosphor-icons/react/Handshake";
 import { Plus } from "@phosphor-icons/react/Plus";
 import { Robot } from "@phosphor-icons/react/Robot";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { Avatar, Badge, Button, Card, CardHeader, EmptyState, Input, KpiCard, Notice, PageHeader, Progress, Skeleton } from "@ak-world/ui";
+import { Avatar, Badge, Button, Card, CardHeader, EmptyState, Input, Notice, PageHeader, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../../lib/api-client";
 import type {
@@ -32,6 +32,7 @@ import type {
 const stages: RevenueOpportunityStage[] = ["qualified", "contacted", "meeting", "proposal", "negotiation", "won", "lost"];
 const selectClass = "h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-sm outline-none focus:border-[var(--ak-brand-500)]";
 type Tab = "pipeline" | "accounts" | "sales-work";
+type ScheduleItem = { id: string; kind: "Meeting" | "Follow-up"; title: string; account: string; date: string; status: string };
 
 function money(cents: number, currency = "USD"): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency, maximumFractionDigits: 0 }).format(cents / 100);
@@ -102,12 +103,28 @@ export default function CrmSalesPage() {
   const selected = opportunities.find((item) => item.id === selectedId) ?? null;
   const selectedAccount = accounts.find((item) => item.id === selected?.account_id) ?? null;
   const selectedContacts = contacts.filter((item) => item.account_id === selected?.account_id);
-  const selectedFollowups = followups.filter((item) => item.opportunity_id === selected?.id);
-  const selectedMeetings = meetings.filter((item) => item.opportunity_id === selected?.id);
-  const selectedProposals = proposals.filter((item) => item.opportunity_id === selected?.id);
-  const selectedHandoffs = handoffs.filter((item) => item.opportunity_id === selected?.id);
   const selectedActivities = activities.filter((item) => item.opportunity_id === selected?.id || item.account_id === selected?.account_id);
   const approvalById = useMemo(() => Object.fromEntries(approvals.map((item) => [item.id, item])), [approvals]);
+
+  const openOpportunities = useMemo(() => opportunities.filter((item) => !["won", "lost"].includes(item.stage)), [opportunities]);
+  const wonOpportunities = useMemo(() => opportunities.filter((item) => item.stage === "won"), [opportunities]);
+  const closedOpportunities = useMemo(() => opportunities.filter((item) => ["won", "lost"].includes(item.stage)), [opportunities]);
+  const conversionRate = closedOpportunities.length ? Math.round((wonOpportunities.length / closedOpportunities.length) * 100) : 0;
+  const weightedPercent = overview?.pipeline_value_cents ? Math.min(100, Math.round((overview.weighted_pipeline_cents / overview.pipeline_value_cents) * 100)) : 0;
+  const maxStageCount = Math.max(1, ...stages.map((stage) => overview?.stage_counts?.[stage] ?? 0));
+  const stageMetrics = stages.map((stage) => ({ stage, count: overview?.stage_counts?.[stage] ?? 0 }));
+  const serviceMix = useMemo(() => {
+    const totals = new Map<string, number>();
+    opportunities.forEach((item) => (item.service_scope.length ? item.service_scope : ["Unspecified service"]).forEach((scope) => totals.set(scope, (totals.get(scope) ?? 0) + item.value_cents)));
+    return [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+  }, [opportunities]);
+  const maxServiceValue = Math.max(1, ...serviceMix.map(([, value]) => value));
+  const upcomingSchedule = useMemo<ScheduleItem[]>(() => {
+    const meetingItems: ScheduleItem[] = meetings.map((item) => ({ id: item.id, kind: "Meeting", title: item.title, account: item.account_name || "No account", date: item.starts_at, status: item.status }));
+    const followupItems: ScheduleItem[] = followups.filter((item) => !["completed", "cancelled"].includes(item.status)).map((item) => ({ id: item.id, kind: "Follow-up", title: item.purpose, account: item.account_name || "No account", date: item.scheduled_at, status: item.status }));
+    return [...meetingItems, ...followupItems].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()).slice(0, 6);
+  }, [followups, meetings]);
+  const recentDeals = useMemo(() => [...opportunities].sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()).slice(0, 8), [opportunities]);
 
   async function createAccount(event: React.FormEvent) {
     event.preventDefault(); setActingId("account"); setError(null);
@@ -155,18 +172,51 @@ export default function CrmSalesPage() {
     catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to update proposal."); } finally { setActingId(null); }
   }
 
-  if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36" />)}</div><Skeleton className="h-[680px]" /></div>;
+  if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{Array.from({ length: 3 }).map((_, index) => <Skeleton key={index} className="h-36" />)}</div><Skeleton className="h-[680px]" /></div>;
 
   return (
-    <div className="space-y-6">
+    <div className="ak-tail-crm space-y-6">
       <PageHeader badges={<><Badge tone="brand">Module 10</Badge><Badge tone="success">Live CRM persistence</Badge><Badge>Approval governed</Badge></>} title="CRM & Sales" description="Tenant-scoped accounts, contacts, opportunities, activities, follow-ups, meetings, proposals and AI-to-human commercial handoffs." actions={<Button onClick={() => setShowAccount((value) => !value)} disabled={!canManage}><Plus size={16} /> Add account</Button>} />
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="CRM operation failed"><div className="flex items-center justify-between gap-3"><span>{error}</span><Button size="sm" variant="secondary" onClick={() => void load()}>Reload</Button></div></Notice> : null}
       {!canManage ? <Notice tone="warning" title="Read-only access">Your role can inspect CRM data but cannot create or transition commercial records.</Notice> : null}
       {showAccount ? <Card><CardHeader title="Create company account" description="Domain and company identity are checked for exact duplicates." /><form onSubmit={createAccount} className="grid gap-4 p-5 md:grid-cols-2 xl:grid-cols-5"><label className="text-xs font-semibold xl:col-span-2">Company name<Input className="mt-2" value={accountForm.name} onChange={(event) => setAccountForm((current) => ({ ...current, name: event.target.value }))} required /></label><label className="text-xs font-semibold">Domain<Input className="mt-2" value={accountForm.domain} onChange={(event) => setAccountForm((current) => ({ ...current, domain: event.target.value }))} /></label><label className="text-xs font-semibold">Industry<Input className="mt-2" value={accountForm.industry} onChange={(event) => setAccountForm((current) => ({ ...current, industry: event.target.value }))} /></label><label className="text-xs font-semibold">ICP score<Input className="mt-2" type="number" min="0" max="100" value={accountForm.icp_score} onChange={(event) => setAccountForm((current) => ({ ...current, icp_score: event.target.value }))} /></label><label className="text-xs font-semibold md:col-span-2">Country<Input className="mt-2" value={accountForm.country} onChange={(event) => setAccountForm((current) => ({ ...current, country: event.target.value }))} /></label><div className="flex gap-2 md:col-span-2 xl:col-span-3 xl:items-end"><Button type="submit" disabled={actingId === "account"}>Create account</Button><Button variant="secondary" onClick={() => setShowAccount(false)}>Cancel</Button></div></form></Card> : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><KpiCard label="Open pipeline" value={money(overview?.pipeline_value_cents ?? 0)} change={`${overview?.opportunities_open ?? 0} opportunities`} icon={<CurrencyDollar size={20} weight="duotone" />} /><KpiCard label="Weighted pipeline" value={money(overview?.weighted_pipeline_cents ?? 0)} change="Probability adjusted" icon={<Handshake size={20} weight="duotone" />} /><KpiCard label="Sales actions due" value={String(overview?.followups_due ?? 0)} change={`${overview?.meetings_upcoming ?? 0} meetings upcoming`} icon={<CalendarDots size={20} weight="duotone" />} /><KpiCard label="Proposal control" value={String(overview?.proposals_active ?? 0)} change={`${overview?.proposals_pending_approval ?? 0} awaiting approval`} icon={<FileText size={20} weight="duotone" />} /></div>
+      <section className="ak-tail-crm-metrics">
+        <article><strong>{money(overview?.pipeline_value_cents ?? 0)}</strong><div><span>Active Deal</span><Badge tone="success">{openOpportunities.length} open</Badge></div></article>
+        <article><strong>{money(overview?.won_value_cents ?? 0)}</strong><div><span>Revenue Total</span><Badge tone="brand">Governed</Badge></div></article>
+        <article><strong>{closedOpportunities.length}</strong><div><span>Closed Deals</span><Badge tone={conversionRate >= 50 ? "success" : "warning"}>{conversionRate}% won</Badge></div></article>
+      </section>
 
-      <div className="flex flex-wrap gap-2">{(["pipeline", "accounts", "sales-work"] as Tab[]).map((item) => <Button key={item} size="sm" variant={tab === item ? "primary" : "secondary"} onClick={() => setTab(item)}>{label(item)}</Button>)}</div>
+      <section className="ak-tail-crm-dashboard-grid">
+        <article className="ak-tail-crm-panel ak-tail-crm-statistics">
+          <header><div><h2>Statistics</h2><p>Live opportunity distribution across the governed sales pipeline</p></div><Badge>{opportunities.length} total</Badge></header>
+          <div className="ak-tail-crm-stat-summary"><div><strong>{money(overview?.weighted_pipeline_cents ?? 0)}</strong><span>Weighted pipeline</span></div><div><strong>{accounts.length}</strong><span>Active accounts</span></div><div><strong>{contacts.length}</strong><span>Known contacts</span></div></div>
+          <div className="ak-tail-crm-stage-chart">{stageMetrics.map((item) => <div key={item.stage}><span>{label(item.stage)}</span><div><i style={{ width: `${Math.max(item.count ? 8 : 0, (item.count / maxStageCount) * 100)}%` }} /></div><strong>{item.count}</strong></div>)}</div>
+        </article>
+
+        <article className="ak-tail-crm-panel ak-tail-crm-estimate">
+          <header><div><h2>Estimated Revenue</h2><p>Probability-adjusted pipeline coverage</p></div></header>
+          <div className="ak-tail-crm-ring" style={{ background: `conic-gradient(var(--ak-brand-500) ${weightedPercent * 3.6}deg, var(--surface-muted) 0deg)` }}><div><strong>{weightedPercent}%</strong><span>weighted</span></div></div>
+          <div className="ak-tail-crm-estimate-list"><div><span>Open pipeline</span><strong>{money(overview?.pipeline_value_cents ?? 0)}</strong></div><div><span>Weighted value</span><strong>{money(overview?.weighted_pipeline_cents ?? 0)}</strong></div><div><span>Won revenue</span><strong>{money(overview?.won_value_cents ?? 0)}</strong></div></div>
+        </article>
+
+        <article className="ak-tail-crm-panel ak-tail-crm-categories">
+          <header><div><h2>Sales Category</h2><p>Current service mix by opportunity value</p></div></header>
+          <div className="ak-tail-crm-category-list">{serviceMix.length ? serviceMix.map(([scope, value]) => <div key={scope}><div><strong>{scope}</strong><span>{money(value)}</span></div><div><i style={{ width: `${Math.max(6, (value / maxServiceValue) * 100)}%` }} /></div></div>) : <p>No opportunity service scope recorded yet.</p>}</div>
+        </article>
+
+        <article className="ak-tail-crm-panel ak-tail-crm-schedule">
+          <header><div><h2>Upcoming Schedule</h2><p>Internal follow-ups and meeting preparation</p></div><Badge>{upcomingSchedule.length} items</Badge></header>
+          <div className="ak-tail-crm-schedule-list">{upcomingSchedule.length ? upcomingSchedule.map((item) => <div key={`${item.kind}-${item.id}`}><span><CalendarDots size={18} weight="duotone" /></span><div><small>{new Date(item.date).toLocaleString()}</small><strong>{item.title}</strong><p>{item.account} · {item.kind}</p></div><Badge tone={stageTone(item.status)}>{label(item.status)}</Badge></div>) : <p>No upcoming meetings or follow-ups.</p>}</div>
+        </article>
+      </section>
+
+      <section className="ak-tail-crm-panel ak-tail-crm-deals">
+        <header><div><h2>Recent Deals</h2><p>Real opportunity records—no destructive action is exposed in this dashboard.</p></div><Button size="sm" variant="secondary" onClick={() => setTab("pipeline")}>Open pipeline <ArrowRight size={14} /></Button></header>
+        {recentDeals.length ? <div className="ak-tail-crm-table-wrap"><table><thead><tr><th>Deal ID</th><th>Customer</th><th>Product / Service</th><th>Deal Value</th><th>Close Date</th><th>Status</th><th>Action</th></tr></thead><tbody>{recentDeals.map((item) => <tr key={item.id}><td>{item.opportunity_key}</td><td><strong>{item.account_name}</strong><span>{item.primary_contact_name || "No primary contact"}</span></td><td>{item.service_scope.join(", ") || "Not specified"}</td><td>{money(item.value_cents, item.currency)}</td><td>{item.expected_close_at ? new Date(item.expected_close_at).toLocaleDateString() : "Not set"}</td><td><Badge tone={stageTone(item.stage)}>{label(item.stage)}</Badge></td><td><button type="button" onClick={() => { setSelectedId(item.id); setTab("pipeline"); }}>View <ArrowRight size={13} /></button></td></tr>)}</tbody></table></div> : <div className="p-6"><EmptyState icon={<Handshake size={32} />} title="No CRM opportunities" description="Promote a qualified lead from Lead Generation to create the first opportunity." /></div>}
+      </section>
+
+      <div className="ak-tail-crm-tabs">{(["pipeline", "accounts", "sales-work"] as Tab[]).map((item) => <button type="button" key={item} className={tab === item ? "is-active" : ""} onClick={() => setTab(item)}>{label(item)}</button>)}</div>
 
       {tab === "pipeline" ? <>
         <Card><CardHeader title="Sales pipeline" description="Opportunities move through governed stages; won/lost are explicit human actions." action={<Badge tone="info">{opportunities.length} opportunities</Badge>} /><div className="grid gap-4 p-5 lg:grid-cols-2 2xl:grid-cols-4">{opportunities.length ? opportunities.map((opportunity) => <button type="button" key={opportunity.id} onClick={() => setSelectedId(opportunity.id)} className={`rounded-[var(--radius-lg)] border p-4 text-left transition ${selectedId === opportunity.id ? "border-[var(--ak-brand-500)] bg-[var(--ak-brand-50)]/60" : "border-[var(--border-subtle)] hover:bg-[var(--surface-muted)]/60"}`}><div className="flex items-start justify-between gap-3"><div><Badge tone={stageTone(opportunity.stage)}>{label(opportunity.stage)}</Badge><h3 className="mt-3 text-sm font-bold">{opportunity.account_name}</h3><p className="mt-1 text-xs text-[var(--text-secondary)]">{opportunity.name}</p></div><p className="text-sm font-bold">{money(opportunity.value_cents, opportunity.currency)}</p></div><div className="mt-4"><Progress value={opportunity.probability} label="Win probability" /></div><p className="mt-4 rounded-[var(--radius-sm)] bg-[var(--surface-muted)] p-3 text-xs leading-5">{opportunity.next_action || "No next action"}</p><div className="mt-4 flex flex-wrap gap-2">{nextStage(opportunity.stage) ? <Button size="sm" variant="secondary" disabled={!canManage || actingId === opportunity.id} onClick={(event) => { event.stopPropagation(); void moveOpportunity(opportunity, nextStage(opportunity.stage) as RevenueOpportunityStage); }}>Move to {label(nextStage(opportunity.stage) ?? "")}</Button> : null}{!["won", "lost"].includes(opportunity.stage) ? <Button size="sm" disabled={!canManage || actingId === opportunity.id} onClick={(event) => { event.stopPropagation(); void moveOpportunity(opportunity, "won"); }}>Mark won</Button> : null}</div></button>) : <div className="lg:col-span-2 2xl:col-span-4"><EmptyState icon={<Handshake size={32} />} title="No CRM opportunities" description="Promote a qualified lead from Lead Generation to create the first opportunity." /></div>}</div></Card>
