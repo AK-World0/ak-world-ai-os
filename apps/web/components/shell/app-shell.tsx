@@ -43,6 +43,16 @@ function roleLabel(role: string) {
   return role.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+const railItems = [
+  { label: "Dashboard", href: "/home", icon: "ph-squares-four" },
+  { label: "Analytics", href: "/intelligence/revenue", icon: "ph-chart-line-up" },
+  { label: "AI Workspace", href: "/ai", icon: "ph-cube" },
+  { label: "Agents", href: "/workforce/agents", icon: "ph-users-three" },
+  { label: "Projects", href: "/projects", icon: "ph-kanban" },
+  { label: "Company Brain", href: "/brain", icon: "ph-brain" },
+  { label: "Settings", href: "/governance", icon: "ph-gear" }
+] as const;
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const params = useParams<{ workspace: string }>();
@@ -59,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [controlLoading, setControlLoading] = useState(false);
 
   const currentItem = useMemo(() => getNavigationItemByPath(pathname, base), [base, pathname]);
-  const currentLabel = currentItem?.label ?? "AK World OS";
+  const currentLabel = currentItem?.label ?? "AI Dashboard";
   const pendingApprovals = approvalPreview.filter((item) => item.status === "pending");
   const runningJobs = jobPreview.filter((item) => item.status === "running");
   const attentionJobs = jobPreview.filter((item) => item.status === "failed");
@@ -146,109 +156,448 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="min-h-screen bg-[var(--surface-canvas)] text-[var(--text-primary)]">
-      <a href="#main-content" className="fixed left-4 top-3 z-[100] -translate-y-24 rounded-[var(--radius-md)] bg-[var(--ak-brand-600)] px-4 py-2 text-sm font-semibold text-white transition-transform focus:translate-y-0">Skip to main content</a>
+    <div className="dreams-live-shell min-h-screen text-[var(--text-primary)]">
+      <a
+        href="#main-content"
+        className="fixed left-4 top-3 z-[100] -translate-y-24 rounded-lg bg-[#7a13f0] px-4 py-2 text-sm font-semibold text-white transition-transform focus:translate-y-0"
+      >
+        Skip to main content
+      </a>
 
-      {mobileOpen ? <button type="button" aria-label="Close navigation overlay" className="fixed inset-0 z-40 bg-[var(--surface-overlay)] lg:hidden" onClick={() => setMobileOpen(false)} /> : null}
+      {mobileOpen ? (
+        <button
+          type="button"
+          aria-label="Close navigation overlay"
+          className="fixed inset-0 z-40 bg-black/45 lg:hidden"
+          onClick={() => setMobileOpen(false)}
+        />
+      ) : null}
 
-      <aside aria-label="Primary navigation" className={cn("fixed inset-y-0 left-0 z-50 flex w-[var(--sidebar-width)] flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-sidebar)] transition-transform duration-200 lg:translate-x-0", mobileOpen ? "translate-x-0" : "-translate-x-full")}>
-        <div className="flex h-[var(--header-height)] items-center justify-between border-b border-[var(--border-subtle)] px-5">
-          <Link href={`${base}/home`} className="flex items-center gap-3" aria-label="AK World AI Business OS home">
-            <span className="flex h-10 w-10 items-center justify-center rounded-[14px] bg-gradient-to-br from-[var(--ak-brand-600)] to-[var(--ak-accent-500)] text-sm font-black text-white">AK</span>
-            <span><span className="block text-sm font-bold tracking-tight">AK WORLD</span><span className="block text-[10px] font-semibold uppercase tracking-[0.18em] text-[var(--text-tertiary)]">AI Business OS</span></span>
+      <aside
+        aria-label="Primary navigation"
+        className={cn(
+          "dreams-live-sidebar fixed inset-y-0 left-0 z-50 transition-transform duration-200 lg:translate-x-0",
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
+        )}
+      >
+        <div className="dreams-live-rail">
+          <Link href={`${base}/home`} className="dreams-live-rail__logo" aria-label="AK World AI home">
+            <img
+              src="/ui-original/dreams/assets/favicon-C-ZYXPLn.png"
+              alt=""
+              width={40}
+              height={40}
+            />
           </Link>
-          <button type="button" className="rounded-lg p-2 text-[var(--text-secondary)] lg:hidden" onClick={() => setMobileOpen(false)} aria-label="Close sidebar"><X size={20} /></button>
+
+          <nav className="dreams-live-rail__items" aria-label="Quick navigation">
+            {railItems.map((item) => {
+              const href = `${base}${item.href}`;
+              const active = pathname === href || (item.href !== "/home" && pathname.startsWith(href));
+              return (
+                <Link
+                  key={item.label}
+                  href={href}
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-current={active ? "page" : undefined}
+                  className={cn("dreams-live-rail__item", active && "is-active")}
+                >
+                  <i className={`ph-duotone ${item.icon}`} aria-hidden="true" />
+                </Link>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => openDrawer("account")}
+            className="dreams-live-rail__avatar"
+            aria-label={`Open account menu for ${user.full_name}`}
+          >
+            <img
+              src="/ui-original/dreams/assets/avatar-01-C0dz1640.jpg"
+              alt=""
+              width={38}
+              height={38}
+            />
+          </button>
         </div>
 
-        <div className="border-b border-[var(--border-subtle)] p-4">
-          <div className="flex w-full items-center justify-between rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2.5 text-left">
-            <span className="flex min-w-0 items-center gap-3"><Avatar name={workspaceContext.name} size="sm" /><span className="min-w-0"><span className="block truncate text-xs font-semibold">{workspaceContext.name}</span><span className="block truncate text-[10px] text-[var(--text-tertiary)]">{workspaceContext.tenant_number} · {roleLabel(workspaceContext.role)}</span></span></span>
-            <CaretDown size={14} className="text-[var(--text-tertiary)]" aria-hidden="true" />
+        <div className="dreams-live-menu">
+          <div className="dreams-live-menu__brand">
+            <Link href={`${base}/home`} className="flex min-w-0 items-center gap-3">
+              <img
+                src="/ui-original/dreams/assets/favicon-C-ZYXPLn.png"
+                alt=""
+                width={38}
+                height={38}
+                className="h-9 w-9 shrink-0"
+              />
+              <span className="min-w-0">
+                <span className="block truncate text-[17px] font-bold tracking-[-0.02em] text-[#15111e] dark:text-white">
+                  AK WORLD <span className="dreams-gradient-text">AI</span>
+                </span>
+                <span className="block truncate text-[10px] font-medium uppercase tracking-[0.14em] text-[#7b7286]">
+                  Business Operating System
+                </span>
+              </span>
+            </Link>
+            <button
+              type="button"
+              className="rounded-lg p-2 text-[#7b7286] lg:hidden"
+              onClick={() => setMobileOpen(false)}
+              aria-label="Close sidebar"
+            >
+              <X size={19} />
+            </button>
           </div>
-          {workspaces.length > 1 ? <p className="mt-2 px-1 text-[10px] text-[var(--text-tertiary)]">Workspace switching will be enabled in the next multi-tenant UI sprint.</p> : null}
-        </div>
 
-        <nav className="ak-scrollbar flex-1 overflow-y-auto px-3 py-4">
-          {navigationGroups.map((group) => (
-            <div key={group.label} className="mb-5">
-              <p className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-tertiary)]">{group.label}</p>
-              <div className="space-y-1">
-                {group.items.map((item) => {
-                  const href = `${base}${item.href}`;
-                  const active = pathname === href;
-                  const Icon = item.icon;
-                  return (
-                    <Link key={item.label} href={href} aria-current={active ? "page" : undefined} onClick={() => setMobileOpen(false)} className={cn("flex items-center gap-3 rounded-[var(--radius-md)] px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ak-brand-500)]", active ? "bg-[var(--ak-brand-50)] text-[var(--ak-brand-700)]" : "text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]")}>
-                      <Icon size={19} weight={active ? "duotone" : "regular"} /><span className="min-w-0 flex-1 truncate">{item.label}</span>{item.module ? <span className="text-[10px] text-[var(--text-tertiary)]">{String(item.module).padStart(2, "0")}</span> : null}
-                    </Link>
-                  );
-                })}
-              </div>
+          <div className="dreams-live-menu__workspace">
+            <div className="flex min-w-0 items-center gap-3">
+              <Avatar name={workspaceContext.name} size="sm" />
+              <span className="min-w-0">
+                <span className="block truncate text-xs font-semibold text-[#20192b] dark:text-white">
+                  {workspaceContext.name}
+                </span>
+                <span className="block truncate text-[10px] text-[#8b8494]">
+                  {workspaceContext.tenant_number} · {roleLabel(workspaceContext.role)}
+                </span>
+              </span>
             </div>
-          ))}
-        </nav>
+            <CaretDown size={14} className="text-[#8b8494]" aria-hidden="true" />
+          </div>
 
-        <div className="border-t border-[var(--border-subtle)] p-4">
-          <div className="rounded-[var(--radius-lg)] bg-gradient-to-br from-[var(--ak-brand-600)] to-[#15388f] p-4 text-white">
-            <div className="flex items-center gap-2 text-xs font-semibold"><Sparkle size={16} weight="fill" /> Governed mode</div>
-            <p className="mt-2 text-[11px] leading-5 text-white/75">Authentication, workspace access, approvals and job controls are connected to the backend. External AI execution remains disabled.</p>
+          {workspaces.length > 1 ? (
+            <p className="px-4 pb-2 text-[10px] text-[#8b8494]">
+              Additional workspace switching is coming in the multi-tenant sprint.
+            </p>
+          ) : null}
+
+          <nav className="dreams-live-menu__nav ak-scrollbar">
+            {navigationGroups.map((group) => (
+              <div key={group.label} className="dreams-live-menu__group">
+                <p className="dreams-live-menu__title">{group.label}</p>
+                <div className="space-y-1">
+                  {group.items.map((item) => {
+                    const href = `${base}${item.href}`;
+                    const active = pathname === href;
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.label}
+                        href={href}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => setMobileOpen(false)}
+                        className={cn("dreams-live-menu__link", active && "is-active")}
+                      >
+                        <Icon size={17} weight={active ? "duotone" : "regular"} />
+                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                        {item.module ? (
+                          <span className="text-[9px] text-[#a19aa9]">
+                            {String(item.module).padStart(2, "0")}
+                          </span>
+                        ) : null}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </nav>
+
+          <div className="dreams-live-plan">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[11px] text-[#7c7188]">Current mode</p>
+                <p className="mt-0.5 text-xs font-semibold text-[#2f1d44] dark:text-white">Governed workspace</p>
+              </div>
+              <Sparkle size={18} weight="fill" className="text-[#7a13f0]" />
+            </div>
+            <div className="mt-4 flex gap-1">
+              {Array.from({ length: 12 }).map((_, index) => (
+                <span key={index} className={cn("h-6 w-1.5 rounded-full", index < 9 ? "bg-[#7a13f0]" : "bg-[#e9d7fe]")} />
+              ))}
+            </div>
+            <p className="mt-3 text-[10px] leading-4 text-[#7c7188]">
+              Authentication, approvals, jobs, Gmail and Calendar read-only controls are connected.
+            </p>
           </div>
         </div>
       </aside>
 
-      <div className="lg:pl-[var(--sidebar-width)]">
-        <header className="sticky top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-[var(--border-subtle)] bg-[color:var(--surface-card)]/95 px-4 backdrop-blur md:px-6">
+      <div className="dreams-live-stage">
+        <header className="dreams-live-topbar">
           <div className="flex min-w-0 items-center gap-3">
-            <button type="button" className="rounded-lg p-2 text-[var(--text-secondary)] lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Open sidebar"><List size={22} /></button>
-            <div className="min-w-0"><p className="truncate text-sm font-semibold">{currentLabel}</p><p className="hidden text-[11px] text-[var(--text-tertiary)] sm:block">{workspaceContext.name} · {roleLabel(workspaceContext.role)}</p></div>
+            <button
+              type="button"
+              className="dreams-live-circle-button lg:hidden"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open sidebar"
+            >
+              <List size={21} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openDrawer("search")}
+              className="dreams-live-search hidden lg:flex"
+              aria-label="Search agents or tools"
+            >
+              <MagnifyingGlass size={17} />
+              <span className="flex-1 text-left">Search Agents or Tools...</span>
+              <span className="dreams-live-kbd"><Command size={11} /> K</span>
+            </button>
+
+            <Link href={`${base}/creative`} className="dreams-live-toplink hidden xl:inline-flex">
+              AI Studio <CaretDown size={12} />
+            </Link>
+            <Link href={`${base}/ai`} className="dreams-live-toplink hidden xl:inline-flex">
+              AI Tools <CaretDown size={12} />
+            </Link>
           </div>
 
-          <div className="flex items-center gap-1 sm:gap-2">
-            <button type="button" onClick={() => openDrawer("search")} className="hidden h-10 min-w-64 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-sm text-[var(--text-tertiary)] md:flex" aria-label="Search modules or run a command"><MagnifyingGlass size={18} /><span className="flex-1 text-left">Search or run a command</span><span className="flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px]"><Command size={11} /> K</span></button>
-            <button type="button" onClick={() => openDrawer("search")} className="rounded-[var(--radius-md)] p-2.5 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] md:hidden" aria-label="Search modules"><MagnifyingGlass size={20} /></button>
-            <button type="button" onClick={() => openDrawer("approvals")} className="relative rounded-[var(--radius-md)] p-2.5 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" aria-label={`Open approvals, ${pendingApprovals.length} pending`}><CheckCircle size={20} />{pendingApprovals.length ? <span className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--ak-accent-500)] px-1 text-[9px] font-bold text-white">{pendingApprovals.length}</span> : null}</button>
-            <button type="button" onClick={() => openDrawer("notifications")} className="relative rounded-[var(--radius-md)] p-2.5 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" aria-label="Open job notifications"><Bell size={20} />{attentionJobs.length ? <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500" /> : null}</button>
-            <button type="button" onClick={toggleTheme} className="rounded-[var(--radius-md)] p-2.5 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}>{theme === "light" ? <Moon size={20} /> : <Sun size={20} />}</button>
-            <button type="button" onClick={() => openDrawer("copilot")} className="hidden items-center gap-2 rounded-[var(--radius-md)] bg-[var(--ak-brand-600)] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[var(--ak-brand-700)] sm:flex"><Sparkle size={16} weight="fill" /> Ask AI</button>
-            <button type="button" onClick={() => openDrawer("account")} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ak-brand-500)]" aria-label={`Open account menu for ${user.full_name}`}><Avatar name={user.full_name} size="sm" /></button>
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Link href={`${base}/finance`} className="dreams-live-upgrade hidden sm:inline-flex">
+              <i className="ph-duotone ph-crown" aria-hidden="true" /> Upgrade
+            </Link>
+            <button
+              type="button"
+              onClick={() => openDrawer("search")}
+              className="dreams-live-circle-button lg:hidden"
+              aria-label="Search"
+            >
+              <MagnifyingGlass size={18} />
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrawer("approvals")}
+              className="dreams-live-circle-button relative"
+              aria-label={`Open approvals, ${pendingApprovals.length} pending`}
+            >
+              <CheckCircle size={18} />
+              {pendingApprovals.length ? <span className="dreams-live-alert-count">{pendingApprovals.length}</span> : null}
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="dreams-live-circle-button"
+              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`}
+            >
+              {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrawer("notifications")}
+              className="dreams-live-circle-button relative"
+              aria-label="Open notifications"
+            >
+              <Bell size={18} />
+              {attentionJobs.length ? <span className="dreams-live-alert-dot" /> : null}
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrawer("copilot")}
+              className="dreams-live-circle-button hidden sm:flex"
+              aria-label="Open AI Copilot"
+            >
+              <Sparkle size={18} weight="fill" />
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrawer("account")}
+              className="dreams-live-profile"
+              aria-label={`Open account menu for ${user.full_name}`}
+            >
+              <img
+                src="/ui-original/dreams/assets/avatar-01-C0dz1640.jpg"
+                alt=""
+                width={38}
+                height={38}
+              />
+            </button>
           </div>
         </header>
 
-        <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-[1800px] p-4 outline-none md:p-6 xl:p-8">{children}</main>
+        <main id="main-content" tabIndex={-1} className="dreams-live-main outline-none">
+          {children}
+        </main>
       </div>
 
       {drawer ? (
         <>
-          <button type="button" aria-label="Close drawer overlay" className="fixed inset-0 z-[70] bg-[var(--surface-overlay)]" onClick={() => setDrawer(null)} />
-          <aside role="dialog" aria-modal="true" aria-labelledby="global-drawer-title" className="fixed inset-y-0 right-0 z-[80] w-full max-w-md border-l border-[var(--border-subtle)] bg-[var(--surface-elevated)] shadow-[var(--shadow-popover)]">
-            <div className="flex h-[var(--header-height)] items-center justify-between border-b border-[var(--border-subtle)] px-5"><div><p id="global-drawer-title" className="text-sm font-semibold capitalize">{drawer}</p><p className="text-[11px] text-[var(--text-tertiary)]">Live workspace surface</p></div><button type="button" className="rounded-lg p-2 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]" onClick={() => setDrawer(null)} aria-label="Close drawer"><X size={20} /></button></div>
-            <div className="ak-scrollbar h-[calc(100vh-var(--header-height))] overflow-y-auto p-5">
+          <button
+            type="button"
+            aria-label="Close drawer overlay"
+            className="fixed inset-0 z-[70] bg-black/45"
+            onClick={() => setDrawer(null)}
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="global-drawer-title"
+            className="dreams-live-drawer"
+          >
+            <div className="dreams-live-drawer__header">
+              <div>
+                <p id="global-drawer-title" className="text-sm font-semibold capitalize">{drawer}</p>
+                <p className="mt-1 text-[11px] text-[#8b8494]">Live workspace surface</p>
+              </div>
+              <button
+                type="button"
+                className="dreams-live-circle-button"
+                onClick={() => setDrawer(null)}
+                aria-label="Close drawer"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <div className="ak-scrollbar h-[calc(100vh-72px)] overflow-y-auto p-5">
               {drawer === "search" ? (
                 <div>
                   <label htmlFor="global-command-search" className="sr-only">Search modules</label>
-                  <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 focus-within:border-[var(--ak-brand-500)] focus-within:ring-2 focus-within:ring-[color:rgba(36,87,230,0.14)]"><MagnifyingGlass size={18} className="text-[var(--text-tertiary)]" /><input id="global-command-search" autoFocus value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search modules..." className="h-11 flex-1 bg-transparent text-sm outline-none placeholder:text-[var(--text-tertiary)]" /><kbd className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-tertiary)]">Esc</kbd></div>
-                  <div className="mt-4 space-y-1">{searchResults.length ? searchResults.map((item) => { const Icon = item.icon; return <Link key={`${item.group}-${item.label}`} href={`${base}${item.href}`} className="flex items-center gap-3 rounded-[var(--radius-md)] px-3 py-3 hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ak-brand-500)]"><span className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-md)] bg-[var(--ak-brand-50)] text-[var(--ak-brand-700)]"><Icon size={18} weight="duotone" /></span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold">{item.label}</span><span className="block truncate text-[11px] text-[var(--text-tertiary)]">{item.group}{item.module ? ` · Module ${String(item.module).padStart(2, "0")}` : ""}</span></span><ArrowRight size={15} className="text-[var(--text-tertiary)]" /></Link>; }) : <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] p-5 text-center text-sm text-[var(--text-secondary)]">No matching module found.</div>}</div>
+                  <div className="dreams-live-drawer-search">
+                    <MagnifyingGlass size={18} className="text-[#8b8494]" />
+                    <input
+                      id="global-command-search"
+                      autoFocus
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                      placeholder="Search modules..."
+                      className="h-11 flex-1 bg-transparent text-sm outline-none"
+                    />
+                    <kbd className="dreams-live-kbd">Esc</kbd>
+                  </div>
+                  <div className="mt-4 space-y-1">
+                    {searchResults.length ? searchResults.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <Link
+                          key={`${item.group}-${item.label}`}
+                          href={`${base}${item.href}`}
+                          className="dreams-live-search-result"
+                        >
+                          <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#f4ebff] text-[#7a13f0]">
+                            <Icon size={18} weight="duotone" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">{item.label}</span>
+                            <span className="block truncate text-[11px] text-[#8b8494]">
+                              {item.group}{item.module ? ` · Module ${String(item.module).padStart(2, "0")}` : ""}
+                            </span>
+                          </span>
+                          <ArrowRight size={15} className="text-[#8b8494]" />
+                        </Link>
+                      );
+                    }) : (
+                      <div className="rounded-lg border border-dashed border-[#d8d1df] p-5 text-center text-sm text-[#7c7188]">
+                        No matching module found.
+                      </div>
+                    )}
+                  </div>
                 </div>
               ) : drawer === "copilot" ? (
-                <div className="space-y-4"><Badge tone="brand">Global AI Copilot</Badge><h2 className="text-lg font-bold">Ask across the current business context</h2><p className="text-sm leading-6 text-[var(--text-secondary)]">The session and workspace are real. Model routing, Company Brain retrieval and tool execution remain disabled until the AI runtime phase.</p><label htmlFor="global-copilot-prompt" className="text-xs font-semibold text-[var(--text-secondary)]">Request</label><textarea id="global-copilot-prompt" className="min-h-36 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 text-sm outline-none focus:border-[var(--ak-brand-500)]" placeholder={`Ask about ${currentLabel.toLowerCase()}...`} /><Button className="w-full" disabled><Sparkle size={16} weight="fill" /> AI runtime not connected</Button></div>
+                <div className="space-y-4">
+                  <Badge tone="brand">Global AI Copilot</Badge>
+                  <h2 className="text-lg font-bold">Ask across the current business context</h2>
+                  <p className="text-sm leading-6 text-[#716a7a] dark:text-[#bbb4c4]">
+                    The session and workspace are real. Model routing, Company Brain retrieval and tool execution remain disabled until the AI runtime phase.
+                  </p>
+                  <label htmlFor="global-copilot-prompt" className="text-xs font-semibold">Request</label>
+                  <textarea
+                    id="global-copilot-prompt"
+                    className="min-h-36 w-full rounded-lg border border-[#ded8e4] bg-white p-3 text-sm outline-none dark:border-[#3a3244] dark:bg-[#211b29]"
+                    placeholder={`Ask about ${currentLabel.toLowerCase()}...`}
+                  />
+                  <Button className="w-full" disabled><Sparkle size={16} weight="fill" /> AI runtime not connected</Button>
+                </div>
               ) : drawer === "approvals" ? (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between gap-3"><Badge tone={pendingApprovals.some((item) => item.risk_level === "P1") ? "danger" : "warning"}>{pendingApprovals.length} pending</Badge><span className="text-[10px] font-semibold text-[var(--text-tertiary)]">{controlLoading ? "Refreshing..." : "Live API"}</span></div>
-                  {pendingApprovals.slice(0, 4).map((item) => <div key={item.id} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4"><div className="flex items-start gap-3"><Badge tone={item.risk_level === "P1" ? "danger" : item.risk_level === "P2" ? "warning" : "info"}>{item.risk_level}</Badge><div className="min-w-0"><p className="text-xs font-bold leading-5">{item.title}</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">Created {formatRelativeTime(item.created_at)}</p></div></div></div>)}
-                  {!pendingApprovals.length ? <p className="rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-4 text-sm text-[var(--text-secondary)]">No pending approvals.</p> : null}
-                  <Link href={`${base}/approvals`} className="flex h-10 w-full items-center justify-center gap-2 rounded-[var(--radius-md)] bg-[var(--ak-brand-600)] px-4 text-sm font-semibold text-white hover:bg-[var(--ak-brand-700)]">Open Approval Center <ArrowRight size={16} /></Link>
+                  <div className="flex items-center justify-between gap-3">
+                    <Badge tone={pendingApprovals.some((item) => item.risk_level === "P1") ? "danger" : "warning"}>
+                      {pendingApprovals.length} pending
+                    </Badge>
+                    <span className="text-[10px] font-semibold text-[#8b8494]">
+                      {controlLoading ? "Refreshing..." : "Live API"}
+                    </span>
+                  </div>
+                  {pendingApprovals.slice(0, 4).map((item) => (
+                    <div key={item.id} className="rounded-xl border border-[#ded8e4] p-4 dark:border-[#3a3244]">
+                      <div className="flex items-start gap-3">
+                        <Badge tone={item.risk_level === "P1" ? "danger" : item.risk_level === "P2" ? "warning" : "info"}>
+                          {item.risk_level}
+                        </Badge>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold leading-5">{item.title}</p>
+                          <p className="mt-1 text-[10px] text-[#8b8494]">Created {formatRelativeTime(item.created_at)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {!pendingApprovals.length ? (
+                    <p className="rounded-lg bg-[#f7f4fa] p-4 text-sm text-[#716a7a] dark:bg-[#211b29] dark:text-[#bbb4c4]">
+                      No pending approvals.
+                    </p>
+                  ) : null}
+                  <Link href={`${base}/approvals`} className="dreams-live-primary-link">
+                    Open Approval Center <ArrowRight size={16} />
+                  </Link>
                 </div>
               ) : drawer === "notifications" ? (
                 <div className="space-y-4">
-                  {attentionJobs.slice(0, 3).map((job) => <div key={job.id} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4"><div className="flex items-start gap-3"><WarningCircle size={19} className="mt-0.5 shrink-0 text-[var(--warning-text)]" /><div><p className="text-xs font-bold">{job.name}</p><p className="mt-1 text-[11px] leading-5 text-[var(--text-secondary)]">{job.error_message ?? "Job requires attention."}</p></div></div></div>)}
-                  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4"><div className="flex items-start gap-3"><Pulse size={19} className="mt-0.5 shrink-0 text-[var(--success-text)]" /><div><p className="text-xs font-bold">{runningJobs.length} jobs are running</p><p className="mt-1 text-[11px] leading-5 text-[var(--text-secondary)]">Live status from the governed job registry.</p></div></div></div>
-                  <Link href={`${base}/jobs`} className="flex h-10 w-full items-center justify-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 text-sm font-semibold hover:bg-[var(--surface-muted)]">Open Job / Run Center <ArrowRight size={16} /></Link>
+                  {attentionJobs.slice(0, 3).map((job) => (
+                    <div key={job.id} className="rounded-xl border border-[#ded8e4] p-4 dark:border-[#3a3244]">
+                      <div className="flex items-start gap-3">
+                        <WarningCircle size={19} className="mt-0.5 shrink-0 text-amber-600" />
+                        <div>
+                          <p className="text-xs font-bold">{job.name}</p>
+                          <p className="mt-1 text-[11px] leading-5 text-[#716a7a] dark:text-[#bbb4c4]">
+                            {job.error_message ?? "Job requires attention."}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="rounded-xl border border-[#ded8e4] p-4 dark:border-[#3a3244]">
+                    <div className="flex items-start gap-3">
+                      <Pulse size={19} className="mt-0.5 shrink-0 text-emerald-600" />
+                      <div>
+                        <p className="text-xs font-bold">{runningJobs.length} jobs are running</p>
+                        <p className="mt-1 text-[11px] leading-5 text-[#716a7a] dark:text-[#bbb4c4]">
+                          Live status from the governed job registry.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  <Link href={`${base}/jobs`} className="dreams-live-secondary-link">
+                    Open Job / Run Center <ArrowRight size={16} />
+                  </Link>
                 </div>
               ) : drawer === "account" ? (
                 <div className="space-y-5">
-                  <div className="flex items-center gap-3"><Avatar name={user.full_name} size="lg" /><div className="min-w-0"><p className="truncate text-sm font-bold">{user.full_name}</p><p className="truncate text-xs text-[var(--text-secondary)]">{user.email}</p></div></div>
-                  <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4"><p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--text-tertiary)]">Current workspace</p><p className="mt-2 text-sm font-semibold">{workspaceContext.name}</p><div className="mt-3 flex flex-wrap gap-2"><Badge tone="brand">{workspaceContext.tenant_number}</Badge><Badge>{roleLabel(workspaceContext.role)}</Badge>{user.is_platform_admin ? <Badge tone="warning">Platform admin</Badge> : null}</div><p className="mt-3 text-xs text-[var(--text-secondary)]">{workspaceContext.permissions.length} active permissions loaded from the backend.</p></div>
-                  <Button variant="secondary" className="w-full" onClick={() => void logout()}><SignOut size={16} /> Sign out securely</Button>
+                  <div className="flex items-center gap-3">
+                    <Avatar name={user.full_name} size="lg" />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-bold">{user.full_name}</p>
+                      <p className="truncate text-xs text-[#716a7a] dark:text-[#bbb4c4]">{user.email}</p>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#ded8e4] p-4 dark:border-[#3a3244]">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[#8b8494]">Current workspace</p>
+                    <p className="mt-2 text-sm font-semibold">{workspaceContext.name}</p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Badge tone="brand">{workspaceContext.tenant_number}</Badge>
+                      <Badge>{roleLabel(workspaceContext.role)}</Badge>
+                      {user.is_platform_admin ? <Badge tone="warning">Platform admin</Badge> : null}
+                    </div>
+                    <p className="mt-3 text-xs text-[#716a7a] dark:text-[#bbb4c4]">
+                      {workspaceContext.permissions.length} active permissions loaded from the backend.
+                    </p>
+                  </div>
+                  <Button variant="secondary" className="w-full" onClick={() => void logout()}>
+                    <SignOut size={16} /> Sign out securely
+                  </Button>
                 </div>
               ) : null}
             </div>
