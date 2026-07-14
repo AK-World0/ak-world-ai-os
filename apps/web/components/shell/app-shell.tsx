@@ -352,7 +352,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Link href={`${base}/creative`} className="dreams-live-toplink hidden xl:inline-flex">
               AI Studio <CaretDown size={12} />
             </Link>
-            <Link href={`${base}/ai`} className="dreams-live-toplink hidden xl:inline-flex">
+            <Link href={`${base}/ai-tools`} className="dreams-live-toplink hidden xl:inline-flex">
               AI Tools <CaretDown size={12} />
             </Link>
           </div>
