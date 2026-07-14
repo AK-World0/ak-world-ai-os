@@ -59,7 +59,10 @@ export const navigationGroups: NavigationGroup[] = [
   },
   {
     label: "AI Tools",
-    items: [{ label: "All AI Tools", href: "/ai-tools", icon: Sparkle }]
+    items: [
+      { label: "All AI Tools", href: "/ai-tools", icon: Sparkle },
+      { label: "Prompt Templates", href: "/prompt-templates", icon: Lightbulb }
+    ]
   },
   {
     label: "AI Workforce",
