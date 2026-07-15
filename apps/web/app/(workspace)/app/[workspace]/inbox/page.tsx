@@ -15,7 +15,7 @@ import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { UserSwitch } from "@phosphor-icons/react/UserSwitch";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { WhatsappLogo } from "@phosphor-icons/react/WhatsappLogo";
-import { Avatar, Badge, Button, Card, CardHeader, EmptyState, KpiCard, Notice, PageHeader, Skeleton } from "@ak-world/ui";
+import { Avatar, Badge, Button, Card, CardHeader, EmptyState, Notice, PageHeader, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch, formatRelativeTime } from "../../../../../lib/api-client";
 import type {
@@ -252,7 +252,7 @@ export default function UnifiedInboxPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="ak-tail-inbox space-y-6">
       <PageHeader
         badges={<><Badge tone="brand">Module 12</Badge><Badge tone="success">Persistent inbox records</Badge><Badge>Outbound connectors disabled</Badge></>}
         title="Unified Inbox"
@@ -262,24 +262,25 @@ export default function UnifiedInboxPage() {
 
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Unified Inbox action failed">{error}</Notice> : null}
 
-      {loading || !overview ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-28" />)}</div> : <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Unread" value={String(overview.unread_messages)} change={`${overview.open_conversations} open conversations`} icon={<EnvelopeSimple size={20} weight="duotone" />} />
-        <KpiCard label="AI handling" value={String(overview.ai_handling)} change={`${overview.reply_drafts_held} drafts held`} icon={<Robot size={20} weight="duotone" />} />
-        <KpiCard label="Human assigned" value={String(overview.human_assigned)} change={`${overview.open_escalations} escalations`} icon={<UserSwitch size={20} weight="duotone" />} />
-        <KpiCard label="Median response" value={responseTime(overview.median_first_response_seconds)} change={`${overview.active_channels} connected channels`} icon={<Clock size={20} weight="duotone" />} />
-      </div>}
+      {loading || !overview ? <div className="ak-tail-inbox-metrics">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-28" />)}</div> : <section className="ak-tail-inbox-metrics" aria-label="Unified inbox overview">
+        <article><span><EnvelopeSimple size={20} weight="duotone" /></span><div><small>Unread Messages</small><strong>{overview.unread_messages}</strong><p>{overview.open_conversations} open conversations</p></div></article>
+        <article><span><Robot size={20} weight="duotone" /></span><div><small>AI Handling</small><strong>{overview.ai_handling}</strong><p>{overview.reply_drafts_held} drafts held</p></div></article>
+        <article><span><UserSwitch size={20} weight="duotone" /></span><div><small>Human Assigned</small><strong>{overview.human_assigned}</strong><p>{overview.open_escalations} escalations</p></div></article>
+        <article><span><Clock size={20} weight="duotone" /></span><div><small>Median Response</small><strong>{responseTime(overview.median_first_response_seconds)}</strong><p>{overview.active_channels} connected channels</p></div></article>
+      </section>}
 
-      <Card className="overflow-hidden">
-        <div className="grid min-h-[720px] xl:grid-cols-[330px_minmax(0,1fr)_330px]">
-          <aside className="border-b border-[var(--border-subtle)] xl:border-b-0 xl:border-r">
-            <div className="border-b border-[var(--border-subtle)] p-4">
+      <Card className="ak-tail-inbox-shell overflow-hidden">
+        <div className="ak-tail-inbox-layout grid min-h-[720px] xl:grid-cols-[330px_minmax(0,1fr)_330px]">
+          <aside className="ak-tail-inbox-mailbox border-b border-[var(--border-subtle)] xl:border-b-0 xl:border-r">
+            <div className="ak-tail-inbox-mailbox-tools border-b border-[var(--border-subtle)] p-4">
+              <div className="ak-tail-inbox-mailbox-head"><div><small>MAILBOX</small><h2>Inbox</h2></div><Badge tone="brand">{conversations.length}</Badge></div>
               <div className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3"><MagnifyingGlass size={17} className="text-[var(--text-tertiary)]" /><input className="h-10 min-w-0 flex-1 bg-transparent text-sm outline-none" aria-label="Search unified inbox" placeholder="Search inbox..." value={query} onChange={(event) => setQuery(event.target.value)} /></div>
               <div className="mt-3 flex flex-wrap gap-2"><Badge tone="brand">All {conversations.length}</Badge><Badge>Unread {overview?.unread_messages ?? 0}</Badge><Badge tone="warning">Human {overview?.human_assigned ?? 0}</Badge></div>
             </div>
             {loading ? <div className="space-y-3 p-4">{Array.from({ length: 5 }).map((_, index) => <Skeleton key={index} className="h-24" />)}</div> : filtered.length ? <div className="divide-y divide-[var(--border-subtle)]">{filtered.map((item) => <button type="button" key={item.id} onClick={() => setSelectedId(item.id)} className={`w-full p-4 text-left ${selectedId === item.id ? "bg-[var(--ak-brand-50)]" : "hover:bg-[var(--surface-muted)]"}`}><div className="flex items-start gap-3"><Avatar name={item.customer_name} size="sm" /><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><p className="truncate text-sm font-semibold">{item.customer_name}</p><span className="text-[10px] text-[var(--text-tertiary)]">{item.last_message_at ? formatRelativeTime(item.last_message_at) : "No messages"}</span></div><p className="mt-1 truncate text-xs font-medium">{item.subject || "No subject"}</p><p className="mt-1 truncate text-xs text-[var(--text-secondary)]">{item.last_message_preview || "Conversation created"}</p><div className="mt-3 flex items-center justify-between gap-2"><div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">{channelIcon(item.channel_type)}{item.channel_name}</div><div className="flex items-center gap-2"><Badge tone={toneForPriority(item.priority)}>{item.priority}</Badge>{item.unread_count ? <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--ak-brand-600)] px-1 text-[10px] font-bold text-white">{item.unread_count}</span> : null}</div></div></div></div></button>)}</div> : <div className="p-5"><EmptyState icon={<EnvelopeSimple size={32} />} title="No conversations" description="Persistent conversation records will appear here." /></div>}
           </aside>
 
-          <main className="flex min-w-0 flex-col border-b border-[var(--border-subtle)] xl:border-b-0 xl:border-r">
+          <main className="ak-tail-inbox-thread flex min-w-0 flex-col border-b border-[var(--border-subtle)] xl:border-b-0 xl:border-r">
             {selected ? <>
               <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] px-5 py-4 sm:flex-row sm:items-center sm:justify-between"><div className="flex items-center gap-3"><Avatar name={selected.customer_name} /><div><div className="flex flex-wrap items-center gap-2"><p className="text-sm font-semibold">{selected.customer_name}</p><Badge tone={toneForPriority(selected.priority)}>{selected.priority}</Badge><Badge tone={toneForStatus(selected.status)}>{label(selected.status)}</Badge></div><p className="mt-1 text-xs text-[var(--text-secondary)]">{selected.channel_name} · {selected.intent ? label(selected.intent) : "Intent unknown"} · {selected.account_name ? "CRM linked" : "Standalone customer"}</p></div></div><div className="flex gap-2"><Button variant="secondary" size="sm" disabled={!canManage || actingId === "conversation"} onClick={() => void updateConversation({ assigned_user_id: user.id, unread_count: 0, status: "pending_human" })}><UserSwitch size={15} /> Assign</Button></div></div>
 
@@ -293,7 +294,7 @@ export default function UnifiedInboxPage() {
             </> : <div className="grid flex-1 place-items-center p-8"><EmptyState icon={<EnvelopeSimple size={36} />} title="Select a conversation" description="Choose a persistent conversation to inspect messages, assignments and governed drafts." /></div>}
           </main>
 
-          <aside className="p-5">
+          <aside className="ak-tail-inbox-context p-5">
             {selected && selectedCustomer ? <div className="space-y-5">
               <div><div className="flex items-center gap-3"><Avatar name={selectedCustomer.display_name} size="lg" /><div><p className="text-sm font-semibold">{selectedCustomer.display_name}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">{selectedCustomer.industry || "Industry not set"} · {selectedCustomer.plan_name || "No plan"}</p></div></div><div className="mt-4 flex flex-wrap gap-2"><Badge tone={selectedCustomer.health_score >= 85 ? "success" : "warning"}>Health {selectedCustomer.health_score}</Badge><Badge tone="brand">{selectedCustomer.conversation_count} conversations</Badge></div></div>
               <div className="border-t border-[var(--border-subtle)] pt-5"><p className="text-xs font-semibold uppercase tracking-wide text-[var(--text-tertiary)]">Unified identity</p><div className="mt-3 space-y-3 text-sm"><div className="flex items-center justify-between gap-3"><span className="text-[var(--text-secondary)]">Contact</span><span className="font-medium">{selectedCustomer.primary_contact_name || "Not set"}</span></div><div className="flex items-center justify-between gap-3"><span className="text-[var(--text-secondary)]">CRM account</span><span className="font-medium">{selectedCustomer.account_name ? "Linked" : "Not linked"}</span></div><div className="flex items-center justify-between gap-3"><span className="text-[var(--text-secondary)]">Assigned</span><span className="font-medium">{selected.assigned_user_name ?? selected.assigned_agent_name ?? "Unassigned"}</span></div></div></div>
