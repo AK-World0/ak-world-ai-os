@@ -3,19 +3,18 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
 import { ArrowRight } from "@phosphor-icons/react/ArrowRight";
-import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { Plus } from "@phosphor-icons/react/Plus";
-import { Robot } from "@phosphor-icons/react/Robot";
 import { Target } from "@phosphor-icons/react/Target";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { Badge, Button, Card, CardHeader, EmptyState, Input, KpiCard, Notice, PageHeader, Progress, Skeleton } from "@ak-world/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Input, Notice, PageHeader, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
 import { apiFetch } from "../../../../../../lib/api-client";
 import type { RevenueLeadRead, RevenueLeadStatus, RevenueOpportunityRead, RevenueOverview } from "../../../../../../lib/api-types";
 
 const selectClass = "h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 text-sm outline-none focus:border-[var(--ak-brand-500)]";
 const stages: RevenueLeadStatus[] = ["discovered", "researching", "enriched", "qualified", "human_review", "converted"];
+const dashboardStatuses: RevenueLeadStatus[] = [...stages, "rejected"];
 
 function stageLabel(value: string): string {
   return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -79,6 +78,22 @@ export default function LeadGenerationPage() {
       return matchesFilter && matchesQuery;
     });
   }, [filter, leads, query]);
+
+  const totalLeads = overview?.leads_total ?? leads.length;
+  const qualifiedLeads = overview?.leads_qualified ?? leads.filter((lead) => ["qualified", "human_review", "converted"].includes(lead.status)).length;
+  const reviewQueue = overview?.leads_human_review ?? leads.filter((lead) => lead.status === "human_review").length;
+  const qualificationRate = totalLeads ? Math.round((qualifiedLeads / totalLeads) * 100) : 0;
+  const statusCounts = dashboardStatuses.map((status) => ({ status, count: overview?.lead_status_counts[status] ?? leads.filter((lead) => lead.status === status).length }));
+  const maxStatusCount = Math.max(1, ...statusCounts.map((item) => item.count));
+  const marketCounts = Object.entries(overview?.market_counts ?? {}).sort((left, right) => right[1] - left[1]).slice(0, 5);
+  const maxMarketCount = Math.max(1, ...marketCounts.map(([, count]) => count));
+  const sourceCounts = Object.entries(leads.reduce<Record<string, number>>((result, lead) => {
+    const source = stageLabel(lead.source || "unknown");
+    result[source] = (result[source] ?? 0) + 1;
+    return result;
+  }, {})).sort((left, right) => right[1] - left[1]).slice(0, 5);
+  const maxSourceCount = Math.max(1, ...sourceCounts.map(([, count]) => count));
+  const recentLeads = [...leads].sort((left, right) => new Date(right.updated_at).getTime() - new Date(left.updated_at).getTime()).slice(0, 6);
 
   async function createLead(event: React.FormEvent) {
     event.preventDefault();
@@ -167,7 +182,7 @@ export default function LeadGenerationPage() {
   if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-36" />)}</div><Skeleton className="h-[620px]" /></div>;
 
   return (
-    <div className="space-y-6">
+    <div className="ak-tail-leads space-y-6">
       <PageHeader
         badges={<><Badge tone="brand">Module 09</Badge><Badge tone="success">Persistent lead flow</Badge><Badge>Duplicate controlled</Badge></>}
         title="Lead Generation"
@@ -180,12 +195,61 @@ export default function LeadGenerationPage() {
 
       {showCreate ? <Card><CardHeader title="Create governed lead" description="Exact account/domain duplicates are rejected before a record enters the pipeline." /><form onSubmit={createLead} className="grid gap-4 p-5 md:grid-cols-2 xl:grid-cols-3"><label className="text-xs font-semibold">Company name<Input className="mt-2" value={form.company_name} onChange={(event) => setForm((current) => ({ ...current, company_name: event.target.value }))} required /></label><label className="text-xs font-semibold">Domain<Input className="mt-2" value={form.domain} onChange={(event) => setForm((current) => ({ ...current, domain: event.target.value }))} placeholder="company.com" /></label><label className="text-xs font-semibold">Market<Input className="mt-2" value={form.market} onChange={(event) => setForm((current) => ({ ...current, market: event.target.value }))} required /></label><label className="text-xs font-semibold">Source<select className={`${selectClass} mt-2`} value={form.source} onChange={(event) => setForm((current) => ({ ...current, source: event.target.value }))}><option value="manual">Manual</option><option value="market_research">Market research</option><option value="opportunity_signal">Opportunity signal</option><option value="import">Import</option></select></label><label className="text-xs font-semibold">Initial fit score<Input className="mt-2" type="number" min="0" max="100" value={form.fit_score} onChange={(event) => setForm((current) => ({ ...current, fit_score: event.target.value }))} /></label><label className="text-xs font-semibold">Buying signal<Input className="mt-2" value={form.signal} onChange={(event) => setForm((current) => ({ ...current, signal: event.target.value }))} placeholder="Hiring, growth, conversion gap..." /></label><div className="flex gap-2 md:col-span-2 xl:col-span-3"><Button type="submit" disabled={actingId === "create"}>{actingId === "create" ? "Creating..." : "Create lead"}</Button><Button variant="secondary" onClick={() => setShowCreate(false)}>Cancel</Button></div></form></Card> : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Leads in flow" value={String(overview?.leads_total ?? 0)} change="Tenant-scoped records" icon={<MagnifyingGlass size={20} weight="duotone" />} />
-        <KpiCard label="Qualified" value={String(overview?.leads_qualified ?? 0)} change={`${overview?.leads_human_review ?? 0} human review`} icon={<Target size={20} weight="duotone" />} />
-        <KpiCard label="Duplicates blocked" value={String(overview?.duplicate_blocks ?? 0)} change="Before CRM entry" icon={<CheckCircle size={20} weight="duotone" />} />
-        <KpiCard label="Open opportunities" value={String(overview?.opportunities_open ?? 0)} change="Promoted to CRM" icon={<Robot size={20} weight="duotone" />} />
-      </div>
+      <section className="ak-tail-leads-metrics" aria-label="Lead generation overview">
+        <article><strong>{totalLeads}</strong><div><span>Total Leads</span><Badge tone="brand">Persistent</Badge></div></article>
+        <article><strong>{qualifiedLeads}</strong><div><span>Qualified Leads</span><Badge tone="success">{qualificationRate}% rate</Badge></div></article>
+        <article><strong>{reviewQueue}</strong><div><span>Human Review</span><Badge tone={reviewQueue ? "warning" : "neutral"}>Owner queue</Badge></div></article>
+        <article><strong>{overview?.opportunities_open ?? 0}</strong><div><span>CRM Opportunities</span><Badge tone="info">Promoted</Badge></div></article>
+      </section>
+
+      <section className="ak-tail-leads-dashboard-grid">
+        <article className="ak-tail-leads-panel ak-tail-leads-statistics">
+          <header><div><h2>Lead Statistics</h2><p>Live qualification distribution across the governed lead pipeline</p></div><Badge>{totalLeads} total</Badge></header>
+          <div className="ak-tail-leads-stat-summary">
+            <div><strong>{qualifiedLeads}</strong><span>Qualified</span></div>
+            <div><strong>{reviewQueue}</strong><span>Human review</span></div>
+            <div><strong>{overview?.duplicate_blocks ?? 0}</strong><span>Duplicates blocked</span></div>
+          </div>
+          <div className="ak-tail-leads-stage-chart">
+            {statusCounts.map(({ status, count }) => <div key={status}><span>{stageLabel(status)}</span><div><i style={{ width: `${Math.max(count ? 8 : 0, Math.round((count / maxStatusCount) * 100))}%` }} /></div><strong>{count}</strong></div>)}
+          </div>
+        </article>
+
+        <article className="ak-tail-leads-panel ak-tail-leads-conversion">
+          <header><div><h2>Qualification Rate</h2><p>Evidence-backed leads ready for human review or CRM handoff</p></div></header>
+          <div className="ak-tail-leads-ring" style={{ background: `conic-gradient(var(--ak-brand-500) ${qualificationRate * 3.6}deg, var(--surface-muted) 0deg)` }}>
+            <div><strong>{qualificationRate}%</strong><span>qualified</span></div>
+          </div>
+          <div className="ak-tail-leads-conversion-list">
+            <div><span>Total lead records</span><strong>{totalLeads}</strong></div>
+            <div><span>Qualified or beyond</span><strong>{qualifiedLeads}</strong></div>
+            <div><span>Open CRM opportunities</span><strong>{overview?.opportunities_open ?? 0}</strong></div>
+          </div>
+        </article>
+      </section>
+
+      <section className="ak-tail-leads-dashboard-grid ak-tail-leads-secondary-grid">
+        <article className="ak-tail-leads-panel ak-tail-leads-breakdown">
+          <header><div><h2>Leads by Market</h2><p>Current geographic mix from live tenant-scoped lead records</p></div></header>
+          <div className="ak-tail-leads-breakdown-list">
+            {marketCounts.length ? marketCounts.map(([market, count]) => <div key={market}><div><strong>{market}</strong><span>{count} lead{count === 1 ? "" : "s"}</span></div><div><i style={{ width: `${Math.max(8, Math.round((count / maxMarketCount) * 100))}%` }} /></div></div>) : <p>No market data yet.</p>}
+          </div>
+        </article>
+
+        <article className="ak-tail-leads-panel ak-tail-leads-breakdown">
+          <header><div><h2>Lead Sources</h2><p>Source mix without automatic scraping or external outreach</p></div></header>
+          <div className="ak-tail-leads-breakdown-list">
+            {sourceCounts.length ? sourceCounts.map(([source, count]) => <div key={source}><div><strong>{source}</strong><span>{count} lead{count === 1 ? "" : "s"}</span></div><div><i style={{ width: `${Math.max(8, Math.round((count / maxSourceCount) * 100))}%` }} /></div></div>) : <p>No source data yet.</p>}
+          </div>
+        </article>
+      </section>
+
+      <article className="ak-tail-leads-panel ak-tail-leads-recent">
+        <header><div><h2>Recent Leads</h2><p>Real lead records with qualification status, fit score and governed next action</p></div><Badge tone="info">{recentLeads.length} shown</Badge></header>
+        <div className="ak-tail-leads-table-wrap">
+          {recentLeads.length ? <table><thead><tr><th>Company</th><th>Status</th><th>Market</th><th>Fit</th><th>Source</th><th>Next Action</th></tr></thead><tbody>{recentLeads.map((lead) => <tr key={lead.id}><td><strong>{lead.company_name}</strong><span>{lead.domain || "No domain"}</span></td><td><Badge tone={statusTone(lead.status)}>{stageLabel(lead.status)}</Badge></td><td>{lead.market || "Unknown"}</td><td><strong>{lead.fit_score}</strong><span>{lead.confidence}% evidence</span></td><td>{stageLabel(lead.source)}</td><td>{lead.next_action || "No next action assigned"}</td></tr>)}</tbody></table> : <p className="ak-tail-leads-empty-row">No lead records yet. Use Add lead to create the first governed record.</p>}
+        </div>
+      </article>
 
       <Card>
         <CardHeader title="Lead-generation operating pipeline" description="Every stage is persistent, auditable and separated from external outreach." action={<Badge tone="info">{leads.length} leads</Badge>} />
