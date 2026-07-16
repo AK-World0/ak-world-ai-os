@@ -1,248 +1,582 @@
-import { ArrowRight } from "@phosphor-icons/react/dist/ssr/ArrowRight";
-import { BellRinging } from "@phosphor-icons/react/dist/ssr/BellRinging";
-import { Brain } from "@phosphor-icons/react/dist/ssr/Brain";
-import { CalendarCheck } from "@phosphor-icons/react/dist/ssr/CalendarCheck";
-import { ChartLineUp } from "@phosphor-icons/react/dist/ssr/ChartLineUp";
-import { CheckCircle } from "@phosphor-icons/react/dist/ssr/CheckCircle";
-import { ClockCountdown } from "@phosphor-icons/react/dist/ssr/ClockCountdown";
-import { Compass } from "@phosphor-icons/react/dist/ssr/Compass";
-import { CurrencyDollar } from "@phosphor-icons/react/dist/ssr/CurrencyDollar";
-import { Flag } from "@phosphor-icons/react/dist/ssr/Flag";
-import { Lightbulb } from "@phosphor-icons/react/dist/ssr/Lightbulb";
-import { ShieldWarning } from "@phosphor-icons/react/dist/ssr/ShieldWarning";
-import { Sparkle } from "@phosphor-icons/react/dist/ssr/Sparkle";
-import { Target } from "@phosphor-icons/react/dist/ssr/Target";
-import { TrendUp } from "@phosphor-icons/react/dist/ssr/TrendUp";
-import { UsersThree } from "@phosphor-icons/react/dist/ssr/UsersThree";
-import { Badge, Button, Card, CardHeader, KpiCard, PageHeader, Progress } from "@ak-world/ui";
+"use client";
 
-const priorities = [
-  {
-    priority: "P1",
-    tone: "danger" as const,
-    title: "Respond to high-value website redesign opportunity",
-    detail: "Lead scored 92/100 and has been waiting 38 minutes for human negotiation.",
-    owner: "Owner",
-    due: "Now"
-  },
-  {
-    priority: "P2",
-    tone: "warning" as const,
-    title: "Approve July international social campaign",
-    detail: "Strategy, creative brief and publishing schedule passed QA and are ready for approval.",
-    owner: "Marketing",
-    due: "10:30 AM"
-  },
-  {
-    priority: "P2",
-    tone: "warning" as const,
-    title: "Resolve delivery capacity risk",
-    detail: "Two client website tasks overlap with one human review window this afternoon.",
-    owner: "Delivery",
-    due: "12:00 PM"
-  }
-];
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { ArrowRight } from "@phosphor-icons/react/ArrowRight";
+import { ArrowsClockwise } from "@phosphor-icons/react/ArrowsClockwise";
+import { BellRinging } from "@phosphor-icons/react/BellRinging";
+import { Brain } from "@phosphor-icons/react/Brain";
+import { CalendarCheck } from "@phosphor-icons/react/CalendarCheck";
+import { ChartLineUp } from "@phosphor-icons/react/ChartLineUp";
+import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
+import { ClockCountdown } from "@phosphor-icons/react/ClockCountdown";
+import { Compass } from "@phosphor-icons/react/Compass";
+import { CurrencyDollar } from "@phosphor-icons/react/CurrencyDollar";
+import { DownloadSimple } from "@phosphor-icons/react/DownloadSimple";
+import { Gavel } from "@phosphor-icons/react/Gavel";
+import { Lightbulb } from "@phosphor-icons/react/Lightbulb";
+import { Pulse } from "@phosphor-icons/react/Pulse";
+import { Robot } from "@phosphor-icons/react/Robot";
+import { ShieldWarning } from "@phosphor-icons/react/ShieldWarning";
+import { Sparkle } from "@phosphor-icons/react/Sparkle";
+import { Target } from "@phosphor-icons/react/Target";
+import { TrendUp } from "@phosphor-icons/react/TrendUp";
+import { UsersThree } from "@phosphor-icons/react/UsersThree";
+import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
+import { Badge, Button, Notice, Progress, Skeleton } from "@ak-world/ui";
+import { useAuth } from "../../../../../components/auth/auth-provider";
+import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../lib/api-client";
+import type { CommandCenterSnapshot } from "../../../../../lib/api-types";
 
-const decisions = [
-  ["Campaign publication", "Publish 12 approved posts across 3 platforms", "Approval", "Today"],
-  ["Lead handover", "Owner negotiation requested for a qualified US prospect", "Human", "38 min"],
-  ["Agent autonomy", "Increase Lead Researcher from Level 2 to Level 3", "Policy", "This week"]
-];
+type Tone = "neutral" | "brand" | "success" | "warning" | "danger" | "info";
 
-const overnight = [
-  ["06:42", "Revenue", "18 prospects researched", "14 passed evidence completeness; 6 reached qualification threshold."],
-  ["05:18", "Marketing", "Campaign QA completed", "One claim was softened and all 12 assets are ready for owner approval."],
-  ["03:04", "Operations", "Renewal monitor completed", "Two software subscriptions require a keep/cancel decision before renewal."],
-  ["00:47", "Executive", "Work queue reprioritized", "Three tasks were moved forward after deadline and client-impact analysis."]
-];
+function clamp(value: number) {
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
 
-const opportunities = [
-  { title: "US legal-services web redesign demand", impact: "High", score: 88, detail: "Strong match with AK World web + SEO delivery capabilities." },
-  { title: "UAE agency white-label delivery", impact: "Medium", score: 76, detail: "Potential recurring design and development partnership." },
-  { title: "AI workforce managed service", impact: "Strategic", score: 84, detail: "Existing client conversations suggest demand for a packaged AI team offer." }
-];
+function formatCurrency(valueInCents: number) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 0
+  }).format(valueInCents / 100);
+}
+
+function formatCompactNumber(value: number) {
+  return new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1
+  }).format(value);
+}
+
+function outcomeTone(outcome: string): Tone {
+  const value = outcome.toLowerCase();
+  if (["success", "approved", "completed", "allowed"].some((item) => value.includes(item))) return "success";
+  if (["failed", "failure", "blocked", "denied", "error"].some((item) => value.includes(item))) return "danger";
+  if (["pending", "held", "warning", "review"].some((item) => value.includes(item))) return "warning";
+  return "info";
+}
 
 export default function ExecutiveCenterPage() {
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        badges={<>
-          <Badge tone="brand">Module 02</Badge>
-          <Badge tone="success">Executive brief ready</Badge>
-          <Badge>Prototype data</Badge>
-        </>}
-        title="AI CEO / Executive Center"
-        description="One executive surface for priorities, risks, approvals, company goals, strategic recommendations and the exact items that need owner attention."
-        actions={<>
-          <Button variant="secondary"><CalendarCheck size={16} /> Weekly review</Button>
-          <Button><Sparkle size={16} weight="fill" /> Ask AI CEO</Button>
-        </>}
-      />
+  const params = useParams<{ workspace: string }>();
+  const workspaceSlug = params.workspace ?? "ak-world";
+  const router = useRouter();
+  const { user, workspace, hasPermission } = useAuth();
+  const canView = hasPermission("workspace.view");
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard label="Company health" value="86 / 100" change="Stable · +4 this week" icon={<TrendUp size={20} weight="duotone" />} />
-        <KpiCard label="Goals on track" value="7 / 9" change="2 need intervention" icon={<Target size={20} weight="duotone" />} />
-        <KpiCard label="Owner decisions" value="3" change="1 urgent" icon={<BellRinging size={20} weight="duotone" />} />
-        <KpiCard label="Revenue influenced" value="$18.4K" change="Current mock period" icon={<CurrencyDollar size={20} weight="duotone" />} />
+  const [snapshot, setSnapshot] = useState<CommandCenterSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    if (!canView) {
+      setSnapshot(null);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    try {
+      setSnapshot(
+        await apiFetch<CommandCenterSnapshot>(
+          `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/command-center`
+        )
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to load the executive snapshot.");
+    } finally {
+      setLoading(false);
+    }
+  }, [canView, workspaceSlug]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  function exportSnapshot() {
+    if (!snapshot) return;
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `ak-world-ai-ceo-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-16 w-full rounded-lg" />
+        <Skeleton className="h-[280px] w-full rounded-lg" />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-32 rounded-lg" />)}
+        </div>
+        <Skeleton className="h-[520px] w-full rounded-lg" />
+      </div>
+    );
+  }
+
+  if (!canView) {
+    return (
+      <Notice tone="warning" icon={<ShieldWarning size={20} />} title="Executive Center unavailable">
+        Your role requires workspace.view permission to inspect the tenant executive snapshot.
+      </Notice>
+    );
+  }
+
+  if (!snapshot || error) {
+    return (
+      <Notice tone="danger" icon={<WarningCircle size={20} />} title="Executive snapshot unavailable">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>{error ?? "No executive snapshot was returned."}</span>
+          <Button size="sm" onClick={() => void load()}>Retry</Button>
+        </div>
+      </Notice>
+    );
+  }
+
+  const base = `/app/${workspaceSlug}`;
+  const metric = (key: string) => snapshot.metrics.find((item) => item.key === key)?.value ?? 0;
+
+  const activeAgents = metric("active_agents");
+  const activeHumans = metric("active_humans");
+  const openTasks = metric("open_tasks");
+  const openHandoffs = metric("open_handoffs");
+  const qualifiedLeads = metric("qualified_leads");
+  const openOpportunities = metric("open_opportunities");
+  const pipelineValue = metric("pipeline_value");
+  const salesActionsDue = metric("sales_actions_due");
+  const upcomingMeetings = metric("upcoming_sales_meetings");
+  const proposalsInReview = metric("proposals_in_review");
+  const unreadMessages = metric("unread_customer_messages");
+  const criticalCases = metric("critical_customer_cases");
+  const openEscalations = metric("open_customer_escalations");
+  const openConversations = metric("open_customer_conversations");
+  const brainSources = metric("knowledge_sources");
+  const indexedDocuments = metric("indexed_documents");
+
+  const activeWork = snapshot.running_jobs + snapshot.queued_jobs;
+  const riskCount = snapshot.critical_approvals + snapshot.failed_jobs + criticalCases + openEscalations;
+  const ownerDecisions = snapshot.pending_approvals + proposalsInReview;
+  const healthScore = clamp(100 - snapshot.failed_jobs * 12 - snapshot.critical_approvals * 8 - criticalCases * 10 - openEscalations * 6);
+  const revenueScore = clamp(40 + qualifiedLeads * 8 + openOpportunities * 5 + Math.min(25, pipelineValue / 100000));
+  const deliveryScore = clamp(100 - snapshot.failed_jobs * 18 - Math.max(0, openTasks - 8) * 2 - openHandoffs * 3);
+  const customerScore = clamp(100 - criticalCases * 18 - openEscalations * 12 - Math.min(25, unreadMessages * 2));
+  const automationScore = clamp(100 - snapshot.failed_jobs * 20 + Math.min(10, snapshot.running_jobs * 3));
+
+  const firstName = user.full_name.split(" ")[0] || "Owner";
+
+  const priorities: Array<{
+    priority: "P1" | "P2" | "P3";
+    tone: Tone;
+    title: string;
+    detail: string;
+    owner: string;
+    href: string;
+  }> = [];
+
+  if (snapshot.critical_approvals > 0) {
+    priorities.push({
+      priority: "P1",
+      tone: "danger",
+      title: `${snapshot.critical_approvals} critical approval request${snapshot.critical_approvals === 1 ? "" : "s"} need owner authority`,
+      detail: "Protected actions remain held until a permitted human decision is recorded.",
+      owner: "Approval Center",
+      href: `${base}/approvals`
+    });
+  }
+  if (snapshot.failed_jobs > 0) {
+    priorities.push({
+      priority: "P1",
+      tone: "danger",
+      title: `${snapshot.failed_jobs} failed job${snapshot.failed_jobs === 1 ? "" : "s"} require runtime review`,
+      detail: "Inspect failure evidence before retrying or changing the execution state.",
+      owner: "Job / Run Center",
+      href: `${base}/jobs`
+    });
+  }
+  if (criticalCases + openEscalations > 0) {
+    priorities.push({
+      priority: "P1",
+      tone: "danger",
+      title: `${criticalCases + openEscalations} critical customer item${criticalCases + openEscalations === 1 ? "" : "s"} need attention`,
+      detail: "Customer risk is visible in critical cases and open escalations.",
+      owner: "Customer Experience",
+      href: `${base}/customers/experience`
+    });
+  }
+  if (salesActionsDue > 0) {
+    priorities.push({
+      priority: "P2",
+      tone: "warning",
+      title: `${salesActionsDue} sales follow-up${salesActionsDue === 1 ? "" : "s"} are due`,
+      detail: "Qualified revenue work is waiting for the next governed human or AI action.",
+      owner: "CRM & Sales",
+      href: `${base}/revenue/crm`
+    });
+  }
+  if (proposalsInReview > 0) {
+    priorities.push({
+      priority: "P2",
+      tone: "warning",
+      title: `${proposalsInReview} proposal${proposalsInReview === 1 ? "" : "s"} await review`,
+      detail: "Proposal evidence is ready for review before any external commitment.",
+      owner: "CRM & Sales",
+      href: `${base}/revenue/crm`
+    });
+  }
+  if (openHandoffs > 0) {
+    priorities.push({
+      priority: "P2",
+      tone: "warning",
+      title: `${openHandoffs} human handoff${openHandoffs === 1 ? "" : "s"} remain open`,
+      detail: "AI-to-human work is waiting for acceptance, progress or completion.",
+      owner: "Human Workforce",
+      href: `${base}/workforce/humans`
+    });
+  }
+  if (!priorities.length) {
+    priorities.push({
+      priority: "P3",
+      tone: "success",
+      title: "No critical owner intervention is currently recorded",
+      detail: "The live command-center snapshot has no critical approvals, failed jobs, critical cases or escalations.",
+      owner: "Command Center",
+      href: `${base}/home`
+    });
+  }
+
+  const decisions = [
+    snapshot.pending_approvals > 0 ? {
+      title: "Approval decisions",
+      detail: `${snapshot.pending_approvals} pending request${snapshot.pending_approvals === 1 ? "" : "s"} · ${snapshot.critical_approvals} critical`,
+      type: "Human authority",
+      href: `${base}/approvals`,
+      tone: snapshot.critical_approvals ? "danger" as Tone : "warning" as Tone
+    } : null,
+    proposalsInReview > 0 ? {
+      title: "Proposal review",
+      detail: `${proposalsInReview} proposal${proposalsInReview === 1 ? "" : "s"} waiting for review`,
+      type: "Revenue",
+      href: `${base}/revenue/crm`,
+      tone: "warning" as Tone
+    } : null,
+    openHandoffs > 0 ? {
+      title: "Human work handoffs",
+      detail: `${openHandoffs} open handoff${openHandoffs === 1 ? "" : "s"} across the workforce`,
+      type: "Operations",
+      href: `${base}/workforce/humans`,
+      tone: "info" as Tone
+    } : null
+  ].filter((item): item is NonNullable<typeof item> => item !== null);
+
+  const recommendations = [
+    qualifiedLeads > 0 || openOpportunities > 0 ? {
+      impact: "Revenue",
+      score: revenueScore,
+      title: "Prioritize qualified pipeline movement",
+      detail: `${qualifiedLeads} qualified lead${qualifiedLeads === 1 ? "" : "s"} and ${openOpportunities} open opportunit${openOpportunities === 1 ? "y" : "ies"} are recorded.`,
+      href: `${base}/revenue/crm`
+    } : {
+      impact: "Revenue",
+      score: 55,
+      title: "Build the next qualified opportunity set",
+      detail: "No qualified lead or open opportunity is currently recorded in the executive snapshot.",
+      href: `${base}/revenue/leads`
+    },
+    unreadMessages > 0 || openConversations > 0 ? {
+      impact: "Customer",
+      score: customerScore,
+      title: "Reduce the customer response queue",
+      detail: `${unreadMessages} unread message${unreadMessages === 1 ? "" : "s"} across ${openConversations} open conversation${openConversations === 1 ? "" : "s"}.`,
+      href: `${base}/inbox`
+    } : {
+      impact: "Customer",
+      score: customerScore,
+      title: "Maintain the healthy response position",
+      detail: "No unread customer messages are currently recorded in the command-center snapshot.",
+      href: `${base}/customers/experience`
+    },
+    snapshot.failed_jobs > 0 || openTasks > 0 ? {
+      impact: "Operations",
+      score: deliveryScore,
+      title: "Review delivery and runtime load",
+      detail: `${openTasks} open task${openTasks === 1 ? "" : "s"}, ${snapshot.running_jobs} running job${snapshot.running_jobs === 1 ? "" : "s"} and ${snapshot.failed_jobs} failed.`,
+      href: snapshot.failed_jobs ? `${base}/jobs` : `${base}/projects`
+    } : {
+      impact: "Operations",
+      score: deliveryScore,
+      title: "Keep the operating queue controlled",
+      detail: "No open task or failed runtime item is currently recorded.",
+      href: `${base}/projects`
+    }
+  ];
+
+  const briefHeadline = riskCount
+    ? `${riskCount} critical operating signal${riskCount === 1 ? "" : "s"} need owner attention.`
+    : ownerDecisions
+      ? `${ownerDecisions} governed decision${ownerDecisions === 1 ? "" : "s"} are waiting, with no critical runtime risk.`
+      : "The current operating snapshot is healthy with no critical owner intervention recorded.";
+
+  return (
+    <div className="dreams-original-dashboard dreams-ai-ceo">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <nav aria-label="Breadcrumb">
+          <ol className="flex items-center gap-2 text-[13px]">
+            <li><Link href={`${base}/home`} className="text-[#6a7282] hover:text-[#7a13f0]">Home</Link></li>
+            <li className="text-[#a7a0ae]">/</li>
+            <li aria-current="page" className="font-medium text-[#17131e] dark:text-white">AI CEO</li>
+          </ol>
+        </nav>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void load()} className="dreams-date-control">
+            <ArrowsClockwise size={15} />
+            <span>Refresh</span>
+          </button>
+          <button type="button" onClick={exportSnapshot} className="dreams-export-button">
+            <DownloadSimple size={15} /> Export snapshot
+          </button>
+        </div>
       </div>
 
-      <div className="grid gap-6 2xl:grid-cols-[1.45fr_.85fr]">
-        <Card className="overflow-hidden">
-          <div className="border-b border-[var(--border-subtle)] bg-gradient-to-r from-[var(--ak-brand-600)] to-[#15388f] p-5 text-white md:p-6">
-            <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
-              <div className="max-w-3xl">
-                <div className="flex items-center gap-2 text-xs font-semibold text-white/80"><Sparkle size={16} weight="fill" /> Morning briefing · 07:15 PKT</div>
-                <h2 className="mt-3 text-xl font-bold tracking-tight md:text-2xl">The company is healthy, but three decisions should be handled before noon.</h2>
-                <p className="mt-3 text-sm leading-6 text-white/75">Overnight automation completed normally. Lead research produced a strong sales opportunity, marketing assets passed QA, and delivery capacity is the only operational risk requiring intervention.</p>
-              </div>
-              <Badge className="bg-white/12 text-white">Confidence 92%</Badge>
-            </div>
+      <section className="dreams-ai-ceo-hero">
+        <div className="relative z-10 max-w-[760px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge className="bg-white/12 text-white">Module 02</Badge>
+            <Badge className="bg-white/12 text-white">Live executive snapshot</Badge>
+            <Badge className="bg-white/12 text-white">Read-only command center</Badge>
           </div>
-          <div className="grid gap-0 lg:grid-cols-[1.3fr_.7fr]">
-            <div className="p-5 md:p-6">
-              <div className="mb-4 flex items-center justify-between gap-3">
-                <div><p className="text-sm font-bold">What needs you now</p><p className="mt-1 text-xs text-[var(--text-secondary)]">Priority-ordered owner queue</p></div>
-                <Badge tone="warning">3 items</Badge>
-              </div>
-              <div className="space-y-3">
-                {priorities.map((item) => (
-                  <button type="button" key={item.title} className="group flex w-full items-start gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4 text-left transition hover:border-[var(--ak-brand-500)] hover:shadow-[var(--shadow-card)]">
-                    <Badge tone={item.tone}>{item.priority}</Badge>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold leading-5">{item.title}</p>
-                      <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{item.detail}</p>
-                      <div className="mt-3 flex flex-wrap items-center gap-3 text-[10px] font-semibold text-[var(--text-tertiary)]"><span>{item.owner}</span><span>•</span><span>{item.due}</span></div>
-                    </div>
-                    <ArrowRight size={17} className="mt-1 shrink-0 text-[var(--text-tertiary)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ak-brand-600)]" />
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="border-t border-[var(--border-subtle)] bg-[var(--surface-muted)]/45 p-5 lg:border-l lg:border-t-0 md:p-6">
-              <p className="text-sm font-bold">Today&apos;s executive agenda</p>
-              <div className="mt-4 space-y-4">
-                {[
-                  ["08:30", "Review high-value lead handover", "Owner"],
-                  ["10:30", "Approve marketing campaign", "Marketing"],
-                  ["12:00", "Delivery capacity decision", "Operations"],
-                  ["16:30", "Daily performance review", "AI CEO"]
-                ].map(([time, title, owner]) => (
-                  <div key={`${time}-${title}`} className="flex gap-3">
-                    <span className="w-11 shrink-0 text-[10px] font-bold text-[var(--text-tertiary)]">{time}</span>
-                    <span className="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--ak-brand-500)]" />
-                    <div><p className="text-xs font-semibold">{title}</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">{owner}</p></div>
-                  </div>
-                ))}
-              </div>
-              <Button variant="secondary" className="mt-5 w-full">Open full calendar</Button>
-            </div>
+          <p className="mt-5 text-xs font-semibold uppercase tracking-[0.12em] text-white/70">
+            AI CEO briefing for {workspace.name}
+          </p>
+          <h1 className="mt-3 text-2xl font-bold tracking-tight text-white md:text-[32px]">
+            Welcome {firstName}. {briefHeadline}
+          </h1>
+          <p className="mt-3 max-w-3xl text-sm leading-6 text-white/75">
+            This briefing is derived from tenant-scoped approvals, jobs, tasks, workforce, revenue, customer and audit metrics. It does not execute external actions.
+          </p>
+          <div className="mt-6 flex flex-wrap gap-2">
+            <Button onClick={() => router.push(`${base}/ai`)}><Sparkle size={16} weight="fill" /> Ask AI CEO</Button>
+            <Button variant="secondary" onClick={() => router.push(`${base}/calendar`)}><CalendarCheck size={16} /> Open review calendar</Button>
           </div>
-        </Card>
+        </div>
+        <div className="dreams-ai-ceo-hero-status">
+          <span className={snapshot.system_status === "healthy" ? "is-healthy" : "is-attention"} />
+          <div>
+            <small>System status</small>
+            <strong>{snapshot.system_status}</strong>
+            <p>{snapshot.audit_events_24h} audit events in 24 hours</p>
+          </div>
+        </div>
+        <img alt="" className="dreams-dashboard-bg" src="/ui-original/dreams/assets/dashboard-bg-CterT6EB.png" />
+      </section>
 
-        <Card>
-          <CardHeader title="Strategic pulse" description="AI CEO view of current business direction" action={<Compass size={19} className="text-[var(--ak-brand-600)]" />} />
+      {snapshot.system_status === "attention" ? (
+        <Notice tone="warning" icon={<WarningCircle size={20} />} title="Owner attention is required">
+          {snapshot.critical_approvals ? `${snapshot.critical_approvals} critical approval request(s). ` : ""}
+          {snapshot.failed_jobs ? `${snapshot.failed_jobs} failed job(s). ` : ""}
+          {criticalCases ? `${criticalCases} critical customer case(s). ` : ""}
+          {openEscalations ? `${openEscalations} open customer escalation(s).` : ""}
+        </Notice>
+      ) : (
+        <Notice tone="success" icon={<CheckCircle size={20} />} title="No critical operating risk is currently recorded">
+          The live command-center snapshot reports no critical approval, failed job, critical customer case or open escalation.
+        </Notice>
+      )}
+
+      <section className="dreams-ai-ceo-kpis" aria-label="Executive overview">
+        <article>
+          <span><TrendUp size={21} weight="duotone" /></span>
+          <div><small>Operational health</small><strong>{healthScore}/100</strong><p>Derived from current critical signals</p></div>
+        </article>
+        <article>
+          <span><BellRinging size={21} weight="duotone" /></span>
+          <div><small>Owner decisions</small><strong>{ownerDecisions}</strong><p>{snapshot.critical_approvals} critical approval requests</p></div>
+        </article>
+        <article>
+          <span><Pulse size={21} weight="duotone" /></span>
+          <div><small>Active work</small><strong>{activeWork}</strong><p>{snapshot.running_jobs} running · {snapshot.queued_jobs} queued</p></div>
+        </article>
+        <article>
+          <span><CurrencyDollar size={21} weight="duotone" /></span>
+          <div><small>Open pipeline</small><strong>{formatCurrency(pipelineValue)}</strong><p>{openOpportunities} open opportunities</p></div>
+        </article>
+      </section>
+
+      <section className="dreams-ai-ceo-main-grid">
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>What needs you now</h2><p>Live priority queue derived from current operating signals</p></div>
+            <Badge tone={riskCount ? "warning" : "success"}>{Math.min(3, priorities.length)} shown</Badge>
+          </div>
+          <div className="dreams-ai-ceo-priority-list">
+            {priorities.slice(0, 3).map((item) => (
+              <Link key={item.title} href={item.href} className="dreams-ai-ceo-priority">
+                <Badge tone={item.tone}>{item.priority}</Badge>
+                <div><strong>{item.title}</strong><p>{item.detail}</p><small>{item.owner}</small></div>
+                <ArrowRight size={17} />
+              </Link>
+            ))}
+          </div>
+        </article>
+
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>Strategic pulse</h2><p>Derived operational indicators</p></div>
+            <Compass size={20} className="text-primary" />
+          </div>
           <div className="space-y-5 p-5">
             {[
-              ["Revenue momentum", 78, "+12%", "Qualified pipeline is growing faster than delivery risk."],
-              ["Delivery confidence", 71, "Watch", "One capacity overlap could affect a client deadline."],
-              ["Marketing readiness", 92, "Strong", "Campaign is QA-approved and waiting only for owner approval."],
-              ["Automation reliability", 96, "Healthy", "No failed critical jobs in the current overnight cycle."]
-            ].map(([label, value, status, detail]) => (
+              ["Revenue momentum", revenueScore, `${qualifiedLeads} qualified · ${openOpportunities} opportunities`],
+              ["Delivery confidence", deliveryScore, `${openTasks} open tasks · ${snapshot.failed_jobs} failed jobs`],
+              ["Customer response", customerScore, `${unreadMessages} unread · ${criticalCases} critical cases`],
+              ["Automation reliability", automationScore, `${snapshot.running_jobs} running · ${snapshot.queued_jobs} queued`]
+            ].map(([label, value, detail]) => (
               <div key={String(label)}>
-                <div className="mb-1.5 flex items-center justify-between gap-3"><span className="text-xs font-semibold">{label}</span><span className="text-[10px] font-bold text-[var(--text-tertiary)]">{status}</span></div>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <span className="text-xs font-semibold">{label}</span>
+                  <span className="text-[10px] font-bold text-[var(--text-tertiary)]">{value}/100</span>
+                </div>
                 <Progress value={Number(value)} />
                 <p className="mt-2 text-[10px] leading-4 text-[var(--text-secondary)]">{detail}</p>
               </div>
             ))}
           </div>
-        </Card>
-      </div>
+        </article>
+      </section>
 
-      <div className="grid gap-6 2xl:grid-cols-[1.1fr_.9fr]">
-        <Card>
-          <CardHeader title="Company goals" description="Executive goals with measurable progress and next intervention" action={<Button variant="ghost" size="sm">Manage goals</Button>} />
-          <div className="divide-y divide-[var(--border-subtle)] px-5">
+      <section className="dreams-ai-ceo-secondary-grid">
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>Executive operating metrics</h2><p>Live metrics from the command-center snapshot</p></div>
+            <ChartLineUp size={20} className="text-primary" />
+          </div>
+          <div className="dreams-ai-ceo-metric-grid">
             {[
-              ["Reach 10 qualified international opportunities this month", 74, "Revenue", "On track"],
-              ["Launch unified AK World AI OS frontend foundation", 58, "Product", "In progress"],
-              ["Reduce client response time below 15 minutes", 83, "Customer Experience", "On track"],
-              ["Publish 3-platform content system consistently", 64, "Marketing", "Needs approval"]
-            ].map(([title, value, owner, status]) => (
-              <div key={String(title)} className="py-4">
-                <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                  <div className="min-w-0"><p className="text-sm font-semibold">{title}</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">Owner: {owner}</p></div>
-                  <Badge tone={status === "Needs approval" ? "warning" : "success"}>{status}</Badge>
-                </div>
-                <Progress value={Number(value)} className="mt-3" />
-              </div>
+              ["Qualified leads", qualifiedLeads, "Revenue", `${base}/revenue/leads`],
+              ["Sales follow-ups due", salesActionsDue, "Revenue", `${base}/revenue/crm`],
+              ["Upcoming meetings", upcomingMeetings, "Calendar", `${base}/calendar`],
+              ["Active AI employees", activeAgents, "Workforce", `${base}/workforce/agents`],
+              ["Available humans", activeHumans, "Workforce", `${base}/workforce/humans`],
+              ["Brain sources", brainSources, "Knowledge", `${base}/brain`],
+              ["Indexed documents", indexedDocuments, "Knowledge", `${base}/brain`],
+              ["Open customer conversations", openConversations, "Customer", `${base}/inbox`]
+            ].map(([label, value, group, href]) => (
+              <Link key={String(label)} href={String(href)} className="dreams-ai-ceo-metric">
+                <small>{group}</small><strong>{formatCompactNumber(Number(value))}</strong><p>{label}</p><ArrowRight size={14} />
+              </Link>
             ))}
           </div>
-        </Card>
+        </article>
 
-        <Card>
-          <CardHeader title="Pending decisions" description="Items requiring human authority or policy review" action={<ShieldWarning size={19} className="text-[var(--warning-text)]" />} />
-          <div className="divide-y divide-[var(--border-subtle)] px-5">
-            {decisions.map(([title, detail, type, due]) => (
-              <button type="button" key={title} className="flex w-full items-center gap-3 py-4 text-left">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--warning-bg)] text-[var(--warning-text)]"><CheckCircle size={18} weight="duotone" /></span>
-                <span className="min-w-0 flex-1"><span className="block text-xs font-bold">{title}</span><span className="mt-1 block text-[10px] leading-4 text-[var(--text-secondary)]">{detail}</span><span className="mt-2 flex gap-2 text-[9px] font-semibold text-[var(--text-tertiary)]"><span>{type}</span><span>•</span><span>{due}</span></span></span>
-                <ArrowRight size={15} className="text-[var(--text-tertiary)]" />
-              </button>
-            ))}
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>Pending decisions</h2><p>Real governed work requiring review</p></div>
+            <ShieldWarning size={20} className="text-[var(--warning-text)]" />
           </div>
-        </Card>
-      </div>
-
-      <div className="grid gap-6 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
-          <CardHeader title="Overnight company activity" description="Executive evidence trail across departments" action={<Badge tone="success">4 major events</Badge>} />
-          <div className="divide-y divide-[var(--border-subtle)] px-5">
-            {overnight.map(([time, department, title, detail]) => (
-              <div key={`${time}-${title}`} className="grid gap-3 py-4 md:grid-cols-[56px_110px_1fr] md:items-start">
-                <span className="text-xs font-bold text-[var(--text-tertiary)]">{time}</span>
-                <Badge className="w-fit">{department}</Badge>
-                <div><p className="text-sm font-semibold">{title}</p><p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{detail}</p></div>
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        <Card>
-          <CardHeader title="Company operating loop" description="Current autonomous cycle" action={<Brain size={19} className="text-[var(--ak-brand-600)]" />} />
-          <div className="p-5">
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                ["Observe", "Complete"], ["Analyze", "Complete"], ["Plan", "Complete"], ["Assign", "Complete"], ["Execute", "Running"], ["Verify", "Queued"], ["Escalate", "1 item"], ["Report", "07:15"]
-              ].map(([step, state], index) => (
-                <div key={step} className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--surface-muted)]/45 p-3">
-                  <div className="flex items-center justify-between"><span className="text-[10px] font-bold text-[var(--text-tertiary)]">{String(index + 1).padStart(2, "0")}</span><span className={`h-2 w-2 rounded-full ${state === "Complete" ? "bg-emerald-500" : state === "Running" ? "bg-[var(--ak-brand-500)]" : "bg-[var(--ak-accent-500)]"}`} /></div>
-                  <p className="mt-2 text-xs font-bold">{step}</p><p className="mt-1 text-[9px] text-[var(--text-tertiary)]">{state}</p>
-                </div>
+          {decisions.length ? (
+            <div className="dreams-ai-ceo-decision-list">
+              {decisions.map((item) => (
+                <Link key={item.title} href={item.href} className="dreams-ai-ceo-decision">
+                  <span><Gavel size={18} weight="duotone" /></span>
+                  <div><strong>{item.title}</strong><p>{item.detail}</p><small>{item.type}</small></div>
+                  <Badge tone={item.tone}>Review</Badge>
+                </Link>
               ))}
             </div>
-          </div>
-        </Card>
-      </div>
-
-      <Card>
-        <CardHeader title="AI CEO recommendations" description="Strategic opportunities derived from current mock business signals" action={<Lightbulb size={19} className="text-[var(--ak-accent-500)]" />} />
-        <div className="grid gap-4 p-5 md:grid-cols-3">
-          {opportunities.map((item) => (
-            <div key={item.title} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4">
-              <div className="flex items-center justify-between gap-3"><Badge tone="brand">{item.impact}</Badge><span className="text-xs font-bold text-[var(--ak-brand-600)]">{item.score}/100</span></div>
-              <p className="mt-4 text-sm font-bold leading-5">{item.title}</p>
-              <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{item.detail}</p>
-              <button type="button" className="mt-4 flex items-center gap-2 text-xs font-bold text-[var(--ak-brand-600)]">Review recommendation <ArrowRight size={14} /></button>
+          ) : (
+            <div className="dreams-ai-ceo-empty">
+              <CheckCircle size={28} weight="duotone" />
+              <strong>No pending executive decision is currently recorded</strong>
+              <p>Approval, proposal-review and human-handoff queues are clear in this snapshot.</p>
             </div>
+          )}
+        </article>
+      </section>
+
+      <section className="dreams-ai-ceo-activity-grid">
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>Recent company activity</h2><p>Live tenant audit evidence</p></div>
+            <Badge tone="info">{snapshot.recent_activity.length} updates</Badge>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[660px] text-left">
+              <thead>
+                <tr><th>Activity</th><th>Resource</th><th>Outcome</th><th className="text-right">Time</th></tr>
+              </thead>
+              <tbody>
+                {snapshot.recent_activity.length ? snapshot.recent_activity.map((item) => (
+                  <tr key={item.id}>
+                    <td><div className="flex items-center gap-3"><span className="dreams-ai-ceo-activity-icon"><ClockCountdown size={15} /></span><strong>{humanizeAction(item.action)}</strong></div></td>
+                    <td>{humanizeAction(item.resource_type)}{item.resource_id ? ` · ${item.resource_id.slice(0, 8)}` : ""}</td>
+                    <td><Badge tone={outcomeTone(item.outcome)}>{item.outcome}</Badge></td>
+                    <td className="text-right">{formatRelativeTime(item.created_at)}</td>
+                  </tr>
+                )) : (
+                  <tr><td colSpan={4} className="py-12 text-center">No recent activity is recorded.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+        <article className="dreams-ai-ceo-panel">
+          <div className="dreams-ai-ceo-panel-heading">
+            <div><h2>Operating control loop</h2><p>Current live state across the OS</p></div>
+            <Brain size={20} className="text-primary" />
+          </div>
+          <div className="dreams-ai-ceo-loop">
+            {[
+              ["Observe", `${snapshot.audit_events_24h} events`, snapshot.audit_events_24h > 0],
+              ["Analyze", snapshot.system_status, true],
+              ["Plan", `${openTasks} open tasks`, openTasks > 0],
+              ["Assign", `${activeAgents + activeHumans} available`, activeAgents + activeHumans > 0],
+              ["Execute", `${snapshot.running_jobs} running`, snapshot.running_jobs > 0],
+              ["Verify", `${snapshot.pending_approvals} approvals`, snapshot.pending_approvals > 0],
+              ["Escalate", `${riskCount} critical`, riskCount > 0],
+              ["Report", "Live snapshot", true]
+            ].map(([step, state, active], index) => (
+              <div key={String(step)}>
+                <span>{String(index + 1).padStart(2, "0")}</span>
+                <i className={active ? "is-active" : ""} />
+                <strong>{step}</strong>
+                <p>{state}</p>
+              </div>
+            ))}
+          </div>
+        </article>
+      </section>
+
+      <article className="dreams-ai-ceo-panel">
+        <div className="dreams-ai-ceo-panel-heading">
+          <div><h2>AI CEO recommendations</h2><p>Deterministic recommendations derived from current command-center metrics</p></div>
+          <Lightbulb size={20} className="text-[var(--ak-accent-500)]" />
+        </div>
+        <div className="dreams-ai-ceo-recommendations">
+          {recommendations.map((item) => (
+            <Link key={item.title} href={item.href}>
+              <div className="flex items-center justify-between gap-3"><Badge tone="brand">{item.impact}</Badge><strong>{item.score}/100</strong></div>
+              <h3>{item.title}</h3>
+              <p>{item.detail}</p>
+              <span>Open related workspace <ArrowRight size={14} /></span>
+            </Link>
           ))}
         </div>
-      </Card>
+      </article>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"><Flag size={20} className="text-[var(--ak-brand-600)]" /><div><p className="text-xs font-bold">Next formal review</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">Weekly business review · Monday 09:00</p></div></div>
-        <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"><UsersThree size={20} className="text-[var(--ak-brand-600)]" /><div><p className="text-xs font-bold">Human handovers</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">2 owner tasks · 3 employee tasks</p></div></div>
-        <div className="flex items-center gap-3 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--surface-card)] p-4"><ClockCountdown size={20} className="text-[var(--ak-brand-600)]" /><div><p className="text-xs font-bold">Next autonomous cycle</p><p className="mt-1 text-[10px] text-[var(--text-tertiary)]">Scheduled in 43 minutes</p></div></div>
-      </div>
+      <section className="dreams-ai-ceo-footer-pulse">
+        <Link href={`${base}/calendar`}><CalendarCheck size={20} /><div><strong>Review calendar</strong><p>{upcomingMeetings} upcoming sales meeting{upcomingMeetings === 1 ? "" : "s"}</p></div></Link>
+        <Link href={`${base}/workforce/humans`}><UsersThree size={20} /><div><strong>Human handovers</strong><p>{openHandoffs} open handoff{openHandoffs === 1 ? "" : "s"}</p></div></Link>
+        <Link href={`${base}/jobs`}><Robot size={20} /><div><strong>Runtime queue</strong><p>{activeWork} active · {snapshot.failed_jobs} failed</p></div></Link>
+        <Link href={`${base}/revenue/crm`}><Target size={20} /><div><strong>Revenue pipeline</strong><p>{formatCurrency(pipelineValue)} open value</p></div></Link>
+      </section>
     </div>
   );
 }
