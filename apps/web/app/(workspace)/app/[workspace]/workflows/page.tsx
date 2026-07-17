@@ -1,6 +1,8 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams } from "next/navigation";
 import { ArrowRight } from "@phosphor-icons/react/ArrowRight";
 import { Bell } from "@phosphor-icons/react/Bell";
 import { BracketsCurly } from "@phosphor-icons/react/BracketsCurly";
@@ -8,149 +10,116 @@ import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
 import { Clock } from "@phosphor-icons/react/Clock";
 import { DiamondsFour } from "@phosphor-icons/react/DiamondsFour";
 import { FlowArrow } from "@phosphor-icons/react/FlowArrow";
-import { GitBranch } from "@phosphor-icons/react/GitBranch";
-import { Lightning } from "@phosphor-icons/react/Lightning";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { Pause } from "@phosphor-icons/react/Pause";
 import { Play } from "@phosphor-icons/react/Play";
 import { Plus } from "@phosphor-icons/react/Plus";
-import { Robot } from "@phosphor-icons/react/Robot";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
-import { User } from "@phosphor-icons/react/User";
-import { WebhooksLogo } from "@phosphor-icons/react/WebhooksLogo";
+import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { X } from "@phosphor-icons/react/X";
-import { Badge, Button, Input } from "@ak-world/ui";
+import { Badge, Button, Input, Notice, Skeleton } from "@ak-world/ui";
+import { useAuth } from "../../../../../components/auth/auth-provider";
+import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../lib/api-client";
+import type {
+  ApprovalRead,
+  JobRead,
+  JobRuntimeRead,
+  JobScheduleRead
+} from "../../../../../lib/api-types";
 
-type WorkflowNode = {
+type WorkflowNodeType =
+  | "Trigger"
+  | "AI Agent"
+  | "Condition"
+  | "Approval"
+  | "Human Task"
+  | "Integration";
+
+interface WorkflowNode {
   id: string;
-  type:
-    | "Trigger"
-    | "AI Agent"
-    | "Condition"
-    | "Approval"
-    | "Human Task"
-    | "Integration";
+  type: WorkflowNodeType;
   title: string;
   detail: string;
-  status: "Ready" | "Running" | "Waiting" | "Protected";
-};
+  status: "Ready" | "Waiting" | "Protected";
+}
 
-type WorkflowDefinition = {
+interface WorkflowBlueprint {
   id: string;
   name: string;
   category: string;
-  status: "Active" | "Draft";
-  runs: number;
-  success: string;
-  lastRun: string;
-};
-
-const workflows: WorkflowDefinition[] = [
-  {
-    id: "lead",
-    name: "Qualified Lead → Human Handover",
-    category: "Revenue",
-    status: "Active",
-    runs: 128,
-    success: "96.1%",
-    lastRun: "12 min ago"
-  },
-  {
-    id: "campaign",
-    name: "Content Brief → QA → Approval → Publish",
-    category: "Marketing",
-    status: "Active",
-    runs: 47,
-    success: "93.6%",
-    lastRun: "2h ago"
-  },
-  {
-    id: "support",
-    name: "Customer Message → Intent → AI Reply / Human",
-    category: "Support",
-    status: "Active",
-    runs: 284,
-    success: "97.4%",
-    lastRun: "8 min ago"
-  },
-  {
-    id: "delivery",
-    name: "Website Build → QA → Staging → Approval",
-    category: "Delivery",
-    status: "Draft",
-    runs: 9,
-    success: "88.9%",
-    lastRun: "Yesterday"
-  }
-];
-
-const baseNodes: WorkflowNode[] = [
-  {
-    id: "trigger",
-    type: "Trigger",
-    title: "Lead qualified",
-    detail: "Starts when qualification score is 80 or higher.",
-    status: "Ready"
-  },
-  {
-    id: "agent",
-    type: "AI Agent",
-    title: "Prepare handover brief",
-    detail:
-      "Sales agent summarizes evidence, need, budget signal and next-best action.",
-    status: "Ready"
-  },
-  {
-    id: "condition",
-    type: "Condition",
-    title: "High-value opportunity?",
-    detail:
-      "Checks expected value, urgency and confidence before routing.",
-    status: "Ready"
-  },
-  {
-    id: "approval",
-    type: "Approval",
-    title: "Owner approval",
-    detail:
-      "Sensitive or high-value outreach cannot proceed without owner approval.",
-    status: "Protected"
-  },
-  {
-    id: "human",
-    type: "Human Task",
-    title: "Negotiate with prospect",
-    detail:
-      "Assigns a concise brief, deadline and contact context to the owner.",
-    status: "Waiting"
-  },
-  {
-    id: "integration",
-    type: "Integration",
-    title: "Update CRM",
-    detail:
-      "Writes handover status and next follow-up date to the CRM record.",
-    status: "Ready"
-  }
-];
-
-const runHistory = [
-  ["#128", "Success", "42s", "12 min ago", "Owner handover created"],
-  ["#127", "Success", "37s", "3h ago", "Lead routed to follow-up agent"],
-  ["#126", "Waiting", "—", "Yesterday", "Approval required"],
-  ["#125", "Success", "51s", "Yesterday", "CRM updated and owner notified"]
-];
-
-function nodeIcon(type: WorkflowNode["type"]) {
-  if (type === "Trigger") return Lightning;
-  if (type === "AI Agent") return Robot;
-  if (type === "Condition") return GitBranch;
-  if (type === "Approval") return ShieldCheck;
-  if (type === "Human Task") return User;
-  return WebhooksLogo;
+  description: string;
+  nodes: WorkflowNode[];
 }
 
-function nodeClass(type: WorkflowNode["type"]) {
+const workflowBlueprints: WorkflowBlueprint[] = [
+  {
+    id: "lead",
+    name: "Qualified Lead Handoff",
+    category: "Revenue",
+    description: "Inspect a governed lead-to-sales handoff pattern with AI analysis, approval and human ownership.",
+    nodes: [
+      { id: "lead-trigger", type: "Trigger", title: "Qualified lead signal", detail: "Starts when a lead reaches the qualified stage.", status: "Ready" },
+      { id: "lead-agent", type: "AI Agent", title: "Research & scoring", detail: "Prepares account context and a concise evidence-backed score.", status: "Ready" },
+      { id: "lead-condition", type: "Condition", title: "Threshold check", detail: "Routes only leads that meet the approved qualification threshold.", status: "Ready" },
+      { id: "lead-approval", type: "Approval", title: "Owner approval", detail: "Requires human review before any protected external follow-up.", status: "Protected" },
+      { id: "lead-human", type: "Human Task", title: "Sales handoff", detail: "Assigns an accountable human owner and records the handoff evidence.", status: "Waiting" },
+      { id: "lead-integration", type: "Integration", title: "CRM evidence", detail: "Represents a future governed CRM update after approval.", status: "Protected" }
+    ]
+  },
+  {
+    id: "inbox",
+    name: "Customer Inbox Triage",
+    category: "Customer Experience",
+    description: "Inspect a safe classification, drafting and escalation pattern for incoming customer messages.",
+    nodes: [
+      { id: "inbox-trigger", type: "Trigger", title: "Inbound message", detail: "Starts from a tenant-scoped customer conversation event.", status: "Ready" },
+      { id: "inbox-agent", type: "AI Agent", title: "Intent classification", detail: "Classifies topic, urgency and evidence requirements.", status: "Ready" },
+      { id: "inbox-condition", type: "Condition", title: "Risk routing", detail: "Separates routine requests from sensitive or urgent cases.", status: "Ready" },
+      { id: "inbox-approval", type: "Approval", title: "Sensitive reply review", detail: "Protects external communication that exceeds agent authority.", status: "Protected" },
+      { id: "inbox-human", type: "Human Task", title: "Case ownership", detail: "Escalates the conversation to an accountable human.", status: "Waiting" },
+      { id: "inbox-integration", type: "Integration", title: "Reply channel", detail: "Represents future outbound delivery after approval.", status: "Protected" }
+    ]
+  },
+  {
+    id: "calendar",
+    name: "Calendar Operations Review",
+    category: "Operations",
+    description: "Inspect the read-only calendar evidence flow and the approval boundary for future scheduling actions.",
+    nodes: [
+      { id: "calendar-trigger", type: "Trigger", title: "Calendar sync", detail: "Starts from the existing read-only Google Calendar synchronization.", status: "Ready" },
+      { id: "calendar-agent", type: "AI Agent", title: "Meeting analysis", detail: "Summarizes upcoming meetings and preparation needs.", status: "Ready" },
+      { id: "calendar-condition", type: "Condition", title: "Conflict check", detail: "Flags timing conflicts and missing preparation evidence.", status: "Ready" },
+      { id: "calendar-approval", type: "Approval", title: "Schedule change review", detail: "Future create, edit, invite or RSVP actions remain approval-gated and unavailable.", status: "Protected" },
+      { id: "calendar-human", type: "Human Task", title: "Owner follow-up", detail: "Assigns preparation or conflict resolution to a human owner.", status: "Waiting" },
+      { id: "calendar-integration", type: "Integration", title: "Calendar provider", detail: "Current provider connection remains read-only.", status: "Protected" }
+    ]
+  },
+  {
+    id: "brain",
+    name: "Company Brain Ingestion",
+    category: "Knowledge",
+    description: "Inspect a governed document ingestion, review and retrieval preparation pattern.",
+    nodes: [
+      { id: "brain-trigger", type: "Trigger", title: "Document submitted", detail: "Starts after an authenticated workspace document upload.", status: "Ready" },
+      { id: "brain-agent", type: "AI Agent", title: "Extraction & indexing", detail: "Processes text and prepares tenant-scoped retrieval evidence.", status: "Ready" },
+      { id: "brain-condition", type: "Condition", title: "Safety validation", detail: "Checks malware, sensitivity and ingestion status.", status: "Ready" },
+      { id: "brain-approval", type: "Approval", title: "Restricted-source review", detail: "Requires human judgment for restricted or exceptional material.", status: "Protected" },
+      { id: "brain-human", type: "Human Task", title: "Knowledge owner review", detail: "Routes review work to an accountable knowledge owner.", status: "Waiting" },
+      { id: "brain-integration", type: "Integration", title: "Retrieval index", detail: "Represents the existing controlled Company Brain index.", status: "Ready" }
+    ]
+  }
+];
+
+function nodeIcon(type: WorkflowNodeType) {
+  if (type === "Trigger") return Play;
+  if (type === "AI Agent") return DiamondsFour;
+  if (type === "Condition") return FlowArrow;
+  if (type === "Approval") return ShieldCheck;
+  if (type === "Human Task") return Bell;
+  return BracketsCurly;
+}
+
+function nodeClass(type: WorkflowNodeType) {
   if (type === "Trigger") return "is-trigger";
   if (type === "AI Agent") return "is-agent";
   if (type === "Condition") return "is-condition";
@@ -159,35 +128,132 @@ function nodeClass(type: WorkflowNode["type"]) {
   return "is-integration";
 }
 
+function jobTone(status: JobRead["status"]): "success" | "warning" | "danger" | "info" | "neutral" {
+  if (status === "completed") return "success";
+  if (status === "failed" || status === "cancelled") return "danger";
+  if (status === "waiting_approval" || status === "paused") return "warning";
+  if (status === "running" || status === "queued" || status === "scheduled") return "info";
+  return "neutral";
+}
+
+function jobOutcome(job: JobRead): string {
+  if (job.error_message) return job.error_message;
+  const message = job.result?.message;
+  if (typeof message === "string" && message.trim()) return message;
+  if (job.status === "completed") return "Completed with auditable runtime evidence.";
+  if (job.status === "waiting_approval") return "Waiting for a governed human decision.";
+  return `${humanizeAction(job.status)} runtime state.`;
+}
+
 export default function WorkflowBuilderPage() {
-  const [selectedWorkflow, setSelectedWorkflow] = useState("lead");
-  const [selectedNode, setSelectedNode] = useState<WorkflowNode>(baseNodes[1]);
+  const params = useParams<{ workspace: string }>();
+  const workspaceSlug = params.workspace ?? "ak-world";
+  const { hasPermission } = useAuth();
+  const canViewJobs = hasPermission("jobs.view");
+  const canViewApprovals = hasPermission("approvals.view");
+
+  const [selectedWorkflow, setSelectedWorkflow] = useState(workflowBlueprints[0].id);
+  const [selectedNodeId, setSelectedNodeId] = useState(workflowBlueprints[0].nodes[1].id);
   const [query, setQuery] = useState("");
-  const [running, setRunning] = useState(false);
-  const [paused, setPaused] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [definitionOpen, setDefinitionOpen] = useState(false);
-  const [savedAt, setSavedAt] = useState("2 minutes ago");
+  const [jobs, setJobs] = useState<JobRead[]>([]);
+  const [runtime, setRuntime] = useState<JobRuntimeRead | null>(null);
+  const [schedules, setSchedules] = useState<JobScheduleRead[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalRead[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const base = `/app/${workspaceSlug}`;
+  const apiBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}`;
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const [jobItems, runtimeSnapshot, scheduleItems, approvalItems] = await Promise.all([
+        canViewJobs
+          ? apiFetch<JobRead[]>(`${apiBase}/jobs`)
+          : Promise.resolve<JobRead[]>([]),
+        canViewJobs
+          ? apiFetch<JobRuntimeRead>(`${apiBase}/jobs/runtime`)
+          : Promise.resolve<JobRuntimeRead | null>(null),
+        canViewJobs
+          ? apiFetch<JobScheduleRead[]>(`${apiBase}/jobs/schedules`)
+          : Promise.resolve<JobScheduleRead[]>([]),
+        canViewApprovals
+          ? apiFetch<ApprovalRead[]>(`${apiBase}/approvals`)
+          : Promise.resolve<ApprovalRead[]>([])
+      ]);
+
+      setJobs(jobItems);
+      setRuntime(runtimeSnapshot);
+      setSchedules(scheduleItems);
+      setApprovals(approvalItems);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to load governed runtime evidence.");
+    } finally {
+      setLoading(false);
+    }
+  }, [apiBase, canViewApprovals, canViewJobs]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const visibleWorkflows = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-
-    return workflows.filter(
-      (workflow) =>
-        !normalized
-        || `${workflow.name} ${workflow.category}`
-          .toLowerCase()
-          .includes(normalized)
+    return workflowBlueprints.filter((workflow) =>
+      !normalized
+      || `${workflow.name} ${workflow.category} ${workflow.description}`
+        .toLowerCase()
+        .includes(normalized)
     );
   }, [query]);
 
   const activeWorkflow =
-    workflows.find((workflow) => workflow.id === selectedWorkflow)
-    ?? workflows[0];
+    workflowBlueprints.find((workflow) => workflow.id === selectedWorkflow)
+    ?? workflowBlueprints[0];
 
-  const activeCount = workflows.filter(
-    (workflow) => workflow.status === "Active"
-  ).length;
+  const selectedNode =
+    activeWorkflow.nodes.find((node) => node.id === selectedNodeId)
+    ?? activeWorkflow.nodes[0];
+
+  const pendingApprovals = approvals.filter((item) => item.status === "pending");
+  const activeJobs = jobs.filter((item) =>
+    ["waiting_approval", "scheduled", "queued", "running", "paused"].includes(item.status)
+  );
+  const completedJobs = jobs.filter((item) => item.status === "completed");
+  const failedJobs = jobs.filter((item) => item.status === "failed");
+  const resolvedRuntimeJobs = completedJobs.length + failedJobs.length;
+  const successRate = resolvedRuntimeJobs
+    ? Math.round((completedJobs.length / resolvedRuntimeJobs) * 1000) / 10
+    : 0;
+  const activeWorkers = runtime?.workers.filter((worker) => !worker.is_stale && worker.status !== "offline").length ?? 0;
+  const enabledSchedules = schedules.filter((schedule) => schedule.enabled).length;
+  const maxAttempts = jobs.length ? Math.max(...jobs.map((job) => job.max_attempts)) : 0;
+  const recentJobs = [...jobs]
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .slice(0, 6);
+
+  function chooseWorkflow(workflow: WorkflowBlueprint) {
+    setSelectedWorkflow(workflow.id);
+    setSelectedNodeId(workflow.nodes[0].id);
+    setPanelOpen(true);
+  }
+
+  if (loading) {
+    return (
+      <div className="space-y-5">
+        <Skeleton className="h-32" />
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-32" />)}
+        </div>
+        <Skeleton className="h-[660px]" />
+      </div>
+    );
+  }
 
   return (
     <div className="ak-workflow-page">
@@ -196,14 +262,14 @@ export default function WorkflowBuilderPage() {
           <div className="ak-workflow-breadcrumb">
             <span>Home</span>
             <span>/</span>
-            <span>AI Agents</span>
+            <span>AI Workforce</span>
             <span>/</span>
             <strong>Workflow Builder</strong>
           </div>
           <h1>Workflow Builder</h1>
           <p>
-            Design governed flows that connect triggers, AI employees,
-            conditions, approvals, human tasks and business integrations.
+            Inspect governed workflow blueprints beside live, tenant-scoped job,
+            schedule, worker and approval evidence.
           </p>
         </div>
 
@@ -214,16 +280,46 @@ export default function WorkflowBuilderPage() {
             onClick={() => setDefinitionOpen((value) => !value)}
           >
             <BracketsCurly size={16} />
-            View Definition
+            {definitionOpen ? "Hide Definition" : "View Definition"}
           </button>
-          <button
-            type="button"
-            className="ak-workflow-primary-action"
-            onClick={() => setSavedAt("just now")}
-          >
-            <Plus size={16} weight="bold" />
-            New Workflow
-          </button>
+          <Link className="ak-workflow-primary-action" href={`${base}/jobs`}>
+            <Play size={16} weight="bold" />
+            Job / Run Center
+          </Link>
+        </div>
+      </div>
+
+      {error ? (
+        <Notice tone="danger" icon={<WarningCircle size={19} />} title="Runtime evidence unavailable">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span>{error}</span>
+            <Button size="sm" variant="secondary" onClick={() => void load()}>Retry</Button>
+          </div>
+        </Notice>
+      ) : null}
+
+      {!canViewJobs || !canViewApprovals ? (
+        <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Permission-aware evidence">
+          This page only loads evidence allowed by your current role.
+          {!canViewJobs ? " Job runtime evidence is hidden." : ""}
+          {!canViewApprovals ? " Approval evidence is hidden." : ""}
+        </Notice>
+      ) : null}
+
+      <div className="ak-workflow-live-notice">
+        <div>
+          <ShieldCheck size={20} weight="duotone" />
+          <span>
+            <strong>Governed preview boundary</strong>
+            <small>
+              Dedicated workflow creation, editing, publishing and execution are not connected.
+              Real operational evidence below is read-only and comes from existing Jobs and Approvals APIs.
+            </small>
+          </span>
+        </div>
+        <div>
+          <Badge tone="info">Live evidence</Badge>
+          <Badge tone="warning">Blueprint only</Badge>
         </div>
       </div>
 
@@ -231,36 +327,36 @@ export default function WorkflowBuilderPage() {
         <article className="ak-workflow-stat is-purple">
           <span><FlowArrow size={21} weight="duotone" /></span>
           <div>
-            <small>Active Workflows</small>
-            <strong>{activeCount}</strong>
-            <p>Across 4 departments</p>
+            <small>Visual blueprints</small>
+            <strong>{workflowBlueprints.length}</strong>
+            <p>Read-only governed patterns</p>
           </div>
         </article>
 
         <article className="ak-workflow-stat is-blue">
           <span><Play size={21} weight="duotone" /></span>
           <div>
-            <small>Runs Today</small>
-            <strong>184</strong>
-            <p>Mock registry snapshot</p>
+            <small>Active runtime jobs</small>
+            <strong>{activeJobs.length}</strong>
+            <p>{activeWorkers} active workers · live API</p>
           </div>
         </article>
 
         <article className="ak-workflow-stat is-green">
           <span><CheckCircle size={21} weight="duotone" /></span>
           <div>
-            <small>Success Rate</small>
-            <strong>96.4%</strong>
-            <p>Across active workflows</p>
+            <small>Job success rate</small>
+            <strong>{resolvedRuntimeJobs ? `${successRate}%` : "—"}</strong>
+            <p>{completedJobs.length} completed · {failedJobs.length} failed</p>
           </div>
         </article>
 
         <article className="ak-workflow-stat is-orange">
           <span><ShieldCheck size={21} weight="duotone" /></span>
           <div>
-            <small>Waiting Approvals</small>
-            <strong>4</strong>
-            <p>1 high priority</p>
+            <small>Waiting approvals</small>
+            <strong>{pendingApprovals.length}</strong>
+            <p>{enabledSchedules} enabled schedules</p>
           </div>
         </article>
       </div>
@@ -270,17 +366,23 @@ export default function WorkflowBuilderPage() {
           <div>
             <h2>Safe Preview Definition</h2>
             <p>
-              This module is currently a visual workflow foundation. Test runs
-              are simulated and no external business action is executed.
+              This JSON describes the selected visual blueprint and its current safety boundary.
+              It is not a persisted or executable workflow definition.
             </p>
           </div>
           <pre>
             {JSON.stringify(
               {
                 workflow: activeWorkflow,
-                nodes: baseNodes,
-                execution_mode: "mock_only",
+                execution_mode: "preview_only",
+                persisted_workflow: false,
                 external_actions: false,
+                live_evidence: {
+                  jobs: canViewJobs,
+                  runtime: canViewJobs,
+                  schedules: canViewJobs,
+                  approvals: canViewApprovals
+                },
                 approval_gate: "mandatory_for_protected_actions"
               },
               null,
@@ -294,8 +396,8 @@ export default function WorkflowBuilderPage() {
         <aside className="ak-workflow-library">
           <div className="ak-workflow-library-head">
             <div>
-              <h2>Workflows</h2>
-              <p>Choose a flow to inspect</p>
+              <h2>Blueprints</h2>
+              <p>Select a pattern to inspect</p>
             </div>
             <span>{visibleWorkflows.length}</span>
           </div>
@@ -305,8 +407,8 @@ export default function WorkflowBuilderPage() {
             <input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search workflows"
-              aria-label="Search workflows"
+              placeholder="Search blueprints"
+              aria-label="Search workflow blueprints"
             />
           </label>
 
@@ -315,27 +417,17 @@ export default function WorkflowBuilderPage() {
               <button
                 type="button"
                 key={workflow.id}
-                className={
-                  selectedWorkflow === workflow.id ? "is-active" : ""
-                }
-                onClick={() => setSelectedWorkflow(workflow.id)}
+                className={selectedWorkflow === workflow.id ? "is-active" : ""}
+                onClick={() => chooseWorkflow(workflow)}
               >
                 <div className="ak-workflow-list-top">
-                  <Badge
-                    tone={
-                      workflow.status === "Active" ? "success" : "neutral"
-                    }
-                  >
-                    {workflow.status}
-                  </Badge>
+                  <Badge tone="warning">Blueprint</Badge>
                   <span>{workflow.category}</span>
                 </div>
-
                 <h3>{workflow.name}</h3>
-
                 <div className="ak-workflow-list-meta">
-                  <span>{workflow.runs} runs</span>
-                  <span>{workflow.success}</span>
+                  <span>{workflow.nodes.length} nodes</span>
+                  <span>Read-only</span>
                 </div>
               </button>
             ))}
@@ -347,81 +439,57 @@ export default function WorkflowBuilderPage() {
             <div>
               <div className="ak-workflow-title-row">
                 <h2>{activeWorkflow.name}</h2>
-                <Badge
-                  tone={
-                    activeWorkflow.status === "Active" ? "success" : "neutral"
-                  }
-                >
-                  {activeWorkflow.status}
-                </Badge>
+                <Badge tone="warning">Blueprint</Badge>
               </div>
-              <p>
-                Last run {activeWorkflow.lastRun} · {activeWorkflow.success} success
-              </p>
+              <p>{activeWorkflow.description}</p>
             </div>
 
             <div className="ak-workflow-toolbar-actions">
-              <button
-                type="button"
-                className="ak-workflow-control is-secondary"
-                onClick={() => setPaused((value) => !value)}
-              >
-                {paused ? <Play size={14} /> : <Pause size={14} />}
-                {paused ? "Resume" : "Pause"}
-              </button>
-
+              <Link className="ak-workflow-control is-secondary" href={`${base}/approvals`}>
+                <ShieldCheck size={14} />
+                Approvals
+              </Link>
               <button
                 type="button"
                 className="ak-workflow-control is-primary"
-                onClick={() => setRunning((value) => !value)}
-                disabled={paused}
+                disabled
+                title="Dedicated workflow execution is not connected"
               >
-                {running ? <Pause size={14} /> : <Play size={14} />}
-                {running ? "Stop Test" : "Run"}
+                <Play size={14} />
+                Run unavailable
               </button>
-
               <button
                 type="button"
                 className="ak-workflow-control is-save"
-                onClick={() => setSavedAt("just now")}
+                disabled
+                title="Workflow persistence is not connected"
               >
-                Save
+                Save unavailable
               </button>
             </div>
           </div>
 
-          {running ? (
-            <div className="ak-workflow-running-banner">
-              <span />
-              Mock test run in progress. No external actions will execute.
-            </div>
-          ) : null}
-
-          {paused ? (
-            <div className="ak-workflow-paused-banner">
-              <Pause size={15} />
-              Visual workflow paused. Mock run controls are disabled.
-            </div>
-          ) : null}
+          <div className="ak-workflow-paused-banner">
+            <Pause size={15} />
+            Visual inspection mode. No workflow state changes or external actions can execute here.
+          </div>
 
           <div className="ak-workflow-canvas">
             <div className="ak-workflow-canvas-head">
               <div>
                 <h3>Main Flow</h3>
-                <p>Click any node to inspect its configuration.</p>
+                <p>Select a node to inspect its proposed configuration and governance boundary.</p>
               </div>
-
               <div>
                 <DiamondsFour size={15} />
-                6 nodes · 5 connections
+                {activeWorkflow.nodes.length} nodes · {Math.max(activeWorkflow.nodes.length - 1, 0)} connections
               </div>
             </div>
 
             <div className="ak-workflow-flowline">
-              {baseNodes.map((node, index) => {
+              {activeWorkflow.nodes.map((node, index) => {
                 const Icon = nodeIcon(node.type);
                 const selected = selectedNode.id === node.id;
-                const activeRun = running && index === 1;
 
                 return (
                   <div key={node.id} className="ak-workflow-node-group">
@@ -430,25 +498,18 @@ export default function WorkflowBuilderPage() {
                       className={[
                         "ak-workflow-node",
                         nodeClass(node.type),
-                        selected ? "is-selected" : "",
-                        activeRun ? "is-running" : ""
+                        selected ? "is-selected" : ""
                       ].join(" ")}
                       onClick={() => {
-                        setSelectedNode(node);
+                        setSelectedNodeId(node.id);
                         setPanelOpen(true);
                       }}
                     >
-                      {activeRun ? (
-                        <span className="ak-workflow-node-pulse" />
-                      ) : null}
-
                       <span className="ak-workflow-node-icon">
                         <Icon size={19} weight="duotone" />
                       </span>
-
                       <span className="ak-workflow-node-type">{node.type}</span>
                       <strong>{node.title}</strong>
-
                       <span
                         className={[
                           "ak-workflow-node-status",
@@ -463,7 +524,7 @@ export default function WorkflowBuilderPage() {
                       </span>
                     </button>
 
-                    {index < baseNodes.length - 1 ? (
+                    {index < activeWorkflow.nodes.length - 1 ? (
                       <div className="ak-workflow-connector">
                         <span />
                         <ArrowRight size={14} />
@@ -474,49 +535,55 @@ export default function WorkflowBuilderPage() {
               })}
             </div>
 
-            <button type="button" className="ak-workflow-add-path">
+            <button
+              type="button"
+              className="ak-workflow-add-path"
+              disabled
+              title="Workflow editing will be enabled after a dedicated workflow engine is implemented"
+            >
               <Plus size={15} />
-              Add branch, delay, integration or escalation path
+              Add path unavailable — workflow engine not connected
             </button>
           </div>
 
           <section className="ak-workflow-runs">
             <div className="ak-workflow-runs-head">
               <div>
-                <h3>Recent Runs</h3>
-                <p>Execution history and evidence summary</p>
+                <h3>Live Job Evidence</h3>
+                <p>Recent tenant-scoped runtime records; these are not claimed as workflow executions.</p>
               </div>
-              <button type="button">Open All Runs</button>
+              <Link href={`${base}/jobs`}>Open Job / Run Center</Link>
             </div>
 
             <div className="ak-workflow-table-wrap">
               <table>
                 <thead>
                   <tr>
-                    {["Run", "Status", "Duration", "Started", "Outcome"].map(
-                      (heading) => (
-                        <th key={heading}>{heading}</th>
-                      )
-                    )}
+                    {["Job", "Status", "Progress", "Created", "Outcome"].map((heading) => (
+                      <th key={heading}>{heading}</th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
-                  {runHistory.map(
-                    ([run, status, duration, started, outcome]) => (
-                      <tr key={run}>
-                        <td><strong>{run}</strong></td>
-                        <td>
-                          <Badge
-                            tone={status === "Success" ? "success" : "warning"}
-                          >
-                            {status}
-                          </Badge>
-                        </td>
-                        <td>{duration}</td>
-                        <td>{started}</td>
-                        <td><strong>{outcome}</strong></td>
-                      </tr>
-                    )
+                  {recentJobs.length ? recentJobs.map((job) => (
+                    <tr key={job.id}>
+                      <td>
+                        <strong>{job.name}</strong>
+                        <small>{humanizeAction(job.handler_key)}</small>
+                      </td>
+                      <td><Badge tone={jobTone(job.status)}>{humanizeAction(job.status)}</Badge></td>
+                      <td>{job.progress}%</td>
+                      <td>{formatRelativeTime(job.created_at)}</td>
+                      <td><strong>{jobOutcome(job)}</strong></td>
+                    </tr>
+                  )) : (
+                    <tr>
+                      <td colSpan={5}>
+                        <div className="ak-workflow-empty-evidence">
+                          No job evidence is available for this workspace or role.
+                        </div>
+                      </td>
+                    </tr>
                   )}
                 </tbody>
               </table>
@@ -524,28 +591,19 @@ export default function WorkflowBuilderPage() {
           </section>
 
           <div className="ak-workflow-statusbar">
-            <span>6 nodes, 5 connections</span>
-            <span>Last saved: {savedAt}</span>
-            <span>Execution mode: Mock only</span>
+            <span>{activeWorkflow.nodes.length} blueprint nodes</span>
+            <span>{jobs.length} live jobs · {schedules.length} schedules</span>
+            <span>Dedicated workflow engine: Not connected</span>
           </div>
         </main>
 
-        <aside
-          className={[
-            "ak-workflow-config",
-            panelOpen ? "is-open" : "is-closed"
-          ].join(" ")}
-        >
+        <aside className={["ak-workflow-config", panelOpen ? "is-open" : "is-closed"].join(" ")}>
           <div className="ak-workflow-config-head">
             <div>
-              <h2>Node Configuration</h2>
-              <p>{selectedNode.type}</p>
+              <h2>Node Inspection</h2>
+              <p>{selectedNode.type} · preview only</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setPanelOpen(false)}
-              aria-label="Close node configuration"
-            >
+            <button type="button" onClick={() => setPanelOpen(false)} aria-label="Close node inspection">
               <X size={16} />
             </button>
           </div>
@@ -558,19 +616,17 @@ export default function WorkflowBuilderPage() {
 
             <div className="ak-workflow-field">
               <span>Purpose</span>
-              <div className="ak-workflow-purpose">
-                {selectedNode.detail}
-              </div>
+              <div className="ak-workflow-purpose">{selectedNode.detail}</div>
             </div>
 
             <div className="ak-workflow-config-grid">
               <article>
-                <span>Status</span>
+                <span>Blueprint status</span>
                 <strong>{selectedNode.status}</strong>
               </article>
               <article>
-                <span>Retries</span>
-                <strong>2 max</strong>
+                <span>Live max attempts</span>
+                <strong>{maxAttempts || "—"}</strong>
               </article>
             </div>
 
@@ -588,31 +644,25 @@ export default function WorkflowBuilderPage() {
                 <Badge tone="success">Required</Badge>
               </div>
               <div className="ak-workflow-governance-row">
-                <span>Cost limit</span>
-                <strong>$2.00 / run</strong>
+                <span>Runtime source</span>
+                <strong>Job / Run Center</strong>
               </div>
               <div className="ak-workflow-governance-row">
                 <span>Human approval</span>
-                <Badge
-                  tone={
-                    selectedNode.type === "Approval" ? "warning" : "neutral"
-                  }
-                >
-                  {selectedNode.type === "Approval" ? "Mandatory" : "Inherited"}
+                <Badge tone={selectedNode.type === "Approval" || selectedNode.status === "Protected" ? "warning" : "neutral"}>
+                  {selectedNode.type === "Approval" || selectedNode.status === "Protected" ? "Mandatory" : "Inherited"}
                 </Badge>
               </div>
             </section>
 
             <section className="ak-workflow-failure">
-              <h3>Failure Handling</h3>
-
+              <h3>Safety Handling</h3>
               {[
-                [Clock, "Retry twice with backoff"],
-                [Bell, "Alert department manager"],
-                [ShieldCheck, "Escalate protected actions"]
+                [Clock, "Retries follow the controlled job runtime"],
+                [Bell, "Owner attention remains visible in Jobs"],
+                [ShieldCheck, "Protected actions remain approval-gated"]
               ].map(([Icon, label]) => {
                 const ItemIcon = Icon as typeof Clock;
-
                 return (
                   <div key={String(label)}>
                     <ItemIcon size={15} />
@@ -623,18 +673,16 @@ export default function WorkflowBuilderPage() {
             </section>
 
             <label className="ak-workflow-test-input">
-              <span>Test Input</span>
+              <span>Example Input</span>
               <textarea
                 rows={4}
-                defaultValue="Create a concise handover brief from the qualified lead evidence."
+                readOnly
+                value="Create a concise handover brief from the qualified lead evidence."
               />
             </label>
 
-            <Button
-              className="w-full"
-              onClick={() => setSavedAt("just now")}
-            >
-              Save Node Configuration
+            <Button className="w-full" disabled>
+              Save unavailable — preview only
             </Button>
           </div>
         </aside>
