@@ -15,7 +15,12 @@ import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Badge, Button, Notice, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../lib/api-client";
-import type { CommandCenterSnapshot } from "../../../../../lib/api-types";
+import type {
+  AgentStatus,
+  AIEmployeeRead,
+  AIUsageSummary,
+  CommandCenterSnapshot
+} from "../../../../../lib/api-types";
 
 function formatCurrency(valueInCents: number) {
   return new Intl.NumberFormat("en-US", {
@@ -25,14 +30,49 @@ function formatCurrency(valueInCents: number) {
   }).format(valueInCents / 100);
 }
 
+type UsagePeriod = 1 | 7 | 30 | 366;
+
+const avatarAssets = [
+  "/ui-original/dreams/assets/avatar-01-C0dz1640.jpg",
+  "/ui-original/dreams/assets/avatar-02-CrDLg8sF.jpg",
+  "/ui-original/dreams/assets/avatar-03-CMAwRMpe.jpg",
+  "/ui-original/dreams/assets/avatar-04-a9Y1EXhu.jpg",
+  "/ui-original/dreams/assets/avatar-05-C9uvGOoI.jpg",
+  "/ui-original/dreams/assets/avatar-06-Cr67UvUS.jpg"
+];
+
+function avatarFor(index: number) {
+  return avatarAssets[index % avatarAssets.length];
+}
+
+function humanStatus(status: AgentStatus) {
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+function formatAiCost(valueInMicrousd: number) {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: valueInMicrousd > 0 && valueInMicrousd < 1_000_000 ? 4 : 2,
+    maximumFractionDigits: 6
+  }).format(valueInMicrousd / 1_000_000);
+}
+
 export default function CommandCenterPage() {
   const params = useParams<{ workspace: string }>();
   const workspaceSlug = params.workspace ?? "ak-world";
-  const { user, workspace } = useAuth();
+  const { user, workspace, hasPermission } = useAuth();
+  const canViewAgents = hasPermission("agents.view");
+  const canViewUsage = hasPermission("ai.usage.view");
   const [snapshot, setSnapshot] = useState<CommandCenterSnapshot | null>(null);
+  const [agents, setAgents] = useState<AIEmployeeRead[]>([]);
+  const [usage, setUsage] = useState<AIUsageSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [agentsError, setAgentsError] = useState<string | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [period, setPeriod] = useState("Monthly");
+  const [usageLoading, setUsageLoading] = useState(canViewUsage);
+  const [periodDays, setPeriodDays] = useState<UsagePeriod>(30);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,9 +90,61 @@ export default function CommandCenterPage() {
     }
   }, [workspaceSlug]);
 
+  const loadAgents = useCallback(async () => {
+    if (!canViewAgents) {
+      setAgents([]);
+      setAgentsError(null);
+      return;
+    }
+
+    setAgentsError(null);
+    try {
+      setAgents(
+        await apiFetch<AIEmployeeRead[]>(
+          `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/agents`
+        )
+      );
+    } catch (caught) {
+      setAgents([]);
+      setAgentsError(caught instanceof Error ? caught.message : "Unable to load AI workforce data.");
+    }
+  }, [canViewAgents, workspaceSlug]);
+
+  const loadUsage = useCallback(async () => {
+    if (!canViewUsage) {
+      setUsage(null);
+      setUsageError(null);
+      setUsageLoading(false);
+      return;
+    }
+
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      setUsage(
+        await apiFetch<AIUsageSummary>(
+          `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/ai/usage?period_days=${periodDays}`
+        )
+      );
+    } catch (caught) {
+      setUsage(null);
+      setUsageError(caught instanceof Error ? caught.message : "Unable to load AI usage data.");
+    } finally {
+      setUsageLoading(false);
+    }
+  }, [canViewUsage, periodDays, workspaceSlug]);
+
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    void loadAgents();
+  }, [loadAgents]);
+
+  useEffect(() => {
+    void loadUsage();
+  }, [loadUsage]);
 
   function exportSnapshot() {
     if (!snapshot) return;
@@ -101,14 +193,27 @@ export default function CommandCenterPage() {
   const pipelineValue = metric("pipeline_value");
   const activeWork = snapshot.running_jobs + snapshot.queued_jobs;
   const firstName = user.full_name.split(" ")[0] || "Owner";
-  const successRate = snapshot.failed_jobs ? Math.max(0, 100 - snapshot.failed_jobs * 4) : 99.8;
-
-  const agents = [
-    { name: "Ava", role: "Executive AI", image: "avatar-01-C0dz1640.jpg", status: "Active" },
-    { name: "Noah", role: "Revenue Agent", image: "avatar-02-CrDLg8sF.jpg", status: "Active" },
-    { name: "Mia", role: "Research Agent", image: "avatar-03-CMAwRMpe.jpg", status: "Review" },
-    { name: "Leo", role: "Operations Agent", image: "avatar-04-a9Y1EXhu.jpg", status: "Active" }
+  const aiSuccessRate = usage && usage.execution_count > 0
+    ? Math.round((usage.successful_count / usage.execution_count) * 100)
+    : null;
+  const visibleAgents = agents.slice(0, 4);
+  const modelUsage = usage?.by_model ?? [];
+  const maxModelTokens = Math.max(1, ...modelUsage.map((item) => item.total_tokens));
+  const maxModelCost = Math.max(1, ...modelUsage.map((item) => item.cost_microusd));
+  const activityMix = [
+    { label: "Jobs", value: activeWork, color: "text-primary-600" },
+    { label: "Approvals", value: snapshot.pending_approvals, color: "text-primary-400" },
+    { label: "Tasks", value: openTasks, color: "text-primary-300" },
+    { label: "Leads", value: qualifiedLeads, color: "text-primary-200" },
+    { label: "Sources", value: brainSources, color: "text-primary-100" }
   ];
+  const maxActivity = Math.max(1, ...activityMix.map((item) => item.value));
+  const controlBreakdown = [
+    { label: "Approvals", value: snapshot.pending_approvals, color: "bg-success" },
+    { label: "Active jobs", value: activeWork, color: "bg-warning" },
+    { label: "AI executions", value: usage?.execution_count ?? 0, color: "bg-info" }
+  ];
+  const maxControlValue = Math.max(1, ...controlBreakdown.map((item) => item.value));
 
   return (
     <div className="dreams-original-dashboard">
@@ -148,7 +253,7 @@ export default function CommandCenterPage() {
             </Link>
             <Link href={`${base}/workforce/agents`} className="dreams-hero-action">
               <span><i className="ph-duotone ph-cube" aria-hidden="true" /></span>
-              New Agent <ArrowRight size={14} />
+              Manage Agents <ArrowRight size={14} />
             </Link>
           </div>
         </div>
@@ -184,12 +289,22 @@ export default function CommandCenterPage() {
                 change: activeAgents ? "Live" : "Ready"
               },
               {
-                label: "Success Rate",
-                value: `${successRate}%`,
+                label: "AI Success Rate",
+                value: !canViewUsage
+                  ? "Restricted"
+                  : usageLoading
+                    ? "…"
+                    : aiSuccessRate === null
+                      ? "—"
+                      : `${aiSuccessRate}%`,
                 icon: "ph-hand-peace",
                 card: "bg-success-gradient-100",
                 accent: "success",
-                change: "Healthy"
+                change: !canViewUsage
+                  ? "No access"
+                  : usage?.execution_count
+                    ? `${usage.execution_count} runs`
+                    : "No runs"
               },
               {
                 label: "Open Tasks",
@@ -254,81 +369,117 @@ export default function CommandCenterPage() {
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <h2 className="inline-flex items-center text-lg lg:text-[17px]">
                 <i className="ph-duotone ph-chart-area mr-2" aria-hidden="true" />
-                Cost Analytics &amp; API Usage
+                AI Usage &amp; Estimated Cost
               </h2>
               <select
-                value={period}
-                onChange={(event) => setPeriod(event.target.value)}
+                value={periodDays}
+                onChange={(event) => setPeriodDays(Number(event.target.value) as UsagePeriod)}
                 className="rounded-lg border border-border-color bg-white px-3 py-2 text-sm text-gray-900 outline-none dark:bg-[#211a2a] dark:text-white"
-                aria-label="Analytics period"
+                aria-label="AI usage period"
+                disabled={!canViewUsage}
               >
-                <option>Monthly</option>
-                <option>Weekly</option>
-                <option>Yearly</option>
-                <option>Today</option>
+                <option value={1}>Today</option>
+                <option value={7}>Last 7 days</option>
+                <option value={30}>Last 30 days</option>
+                <option value={366}>Last year</option>
               </select>
             </div>
 
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-color p-3">
-                <p>Pipeline Overview :</p>
-                <h3 className="text-xl lg:text-lg">{formatCurrency(pipelineValue)}</h3>
+                <p>Estimated AI cost:</p>
+                <h3 className="text-xl lg:text-lg">
+                  {usageLoading ? "Loading…" : formatAiCost(usage?.cost_microusd ?? 0)}
+                </h3>
                 <span className="inline-flex items-center rounded-md border border-success bg-success-50 px-2 py-1 text-[10px] font-medium text-success">
-                  <i className="ph-duotone ph-trend-up mr-1" aria-hidden="true" /> {qualifiedLeads} leads
+                  <i className="ph-duotone ph-pulse mr-1" aria-hidden="true" />
+                  {usage?.execution_count ?? 0} executions · {usage?.total_tokens ?? 0} tokens
                 </span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center rounded-md border border-border-color bg-light px-2 py-1 text-[10px] font-medium text-gray-900">
-                  <i className="ph-fill ph-circle mr-1 text-[8px] text-primary" /> Work
+                  <i className="ph-fill ph-circle mr-1 text-[8px] text-primary" /> Tokens
                 </span>
                 <span className="inline-flex items-center rounded-md border border-border-color bg-light px-2 py-1 text-[10px] font-medium text-gray-900">
-                  <i className="ph-fill ph-circle mr-1 text-[8px] text-warning" /> AI Usage
+                  <i className="ph-fill ph-circle mr-1 text-[8px] text-warning" /> Estimated cost
                 </span>
               </div>
             </div>
 
             <div className="mb-4 border-b border-border-color pb-4">
-              <div className="dreams-cost-chart" role="img" aria-label={`${period} business activity chart`}>
-                <div className="dreams-cost-chart__grid" />
-                {[62, 38, 54, 44, 74, 48, 66, 42, 72, 52, 86, 60].map((height, index) => (
-                  <div key={index} className="dreams-cost-chart__column">
-                    <span className="dreams-cost-chart__bar dreams-cost-chart__bar--primary" style={{ height: `${height}%` }} />
-                    <span className="dreams-cost-chart__bar dreams-cost-chart__bar--warning" style={{ height: `${Math.max(18, height - 22)}%` }} />
+              {!canViewUsage ? (
+                <div className="flex min-h-[220px] items-center justify-center rounded-lg border border-dashed border-border-color p-6 text-center text-sm">
+                  AI usage permission is required to view tenant token and cost evidence.
+                </div>
+              ) : usageError ? (
+                <div className="flex min-h-[220px] items-center justify-center rounded-lg border border-danger-100 bg-danger-50 p-6 text-center text-sm text-danger">
+                  {usageError}
+                </div>
+              ) : usageLoading ? (
+                <Skeleton className="h-[220px] w-full rounded-lg" />
+              ) : modelUsage.length ? (
+                <>
+                  <div className="dreams-cost-chart" role="img" aria-label={`${periodDays}-day live AI usage by model`}>
+                    <div className="dreams-cost-chart__grid" />
+                    {modelUsage.map((item) => {
+                      const tokenHeight = item.total_tokens
+                        ? Math.max(8, Math.round((item.total_tokens / maxModelTokens) * 100))
+                        : 0;
+                      const costHeight = item.cost_microusd
+                        ? Math.max(8, Math.round((item.cost_microusd / maxModelCost) * 100))
+                        : 0;
+                      return (
+                        <div
+                          key={item.model_key}
+                          className="dreams-cost-chart__column"
+                          title={`${item.model_name}: ${item.total_tokens} tokens, ${formatAiCost(item.cost_microusd)}`}
+                        >
+                          <span className="dreams-cost-chart__bar dreams-cost-chart__bar--primary" style={{ height: `${tokenHeight}%` }} />
+                          <span className="dreams-cost-chart__bar dreams-cost-chart__bar--warning" style={{ height: `${costHeight}%` }} />
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
-                <svg viewBox="0 0 720 220" preserveAspectRatio="none" aria-hidden="true">
-                  <path
-                    d="M0 155 C55 142, 70 120, 120 134 S210 92, 265 110 S350 66, 415 96 S520 52, 575 78 S650 40, 720 55"
-                    fill="none"
-                    stroke="#7a13f0"
-                    strokeWidth="3"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              </div>
+                  <div className="mt-3 flex flex-wrap justify-center gap-2">
+                    {modelUsage.map((item) => (
+                      <span key={item.model_key} className="rounded-md border border-border-color bg-light px-2 py-1 text-[10px] font-medium text-gray-900">
+                        {item.model_name} · {item.execution_count} runs
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className="flex min-h-[220px] items-center justify-center rounded-lg border border-dashed border-border-color p-6 text-center text-sm">
+                  No AI executions are recorded for this period. No usage chart has been fabricated.
+                </div>
+              )}
             </div>
 
             <div>
-              <p className="mb-2 font-semibold text-gray-900 dark:text-white">Control Breakdown</p>
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-gray-900 dark:text-white">Live Control Breakdown</p>
+                <span className="text-[10px]">Relative current volume</span>
+              </div>
               <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
-                {[
-                  ["Approvals", snapshot.pending_approvals, "bg-success", Math.min(100, snapshot.pending_approvals * 20 + 15)],
-                  ["Jobs", activeWork, "bg-warning", Math.min(100, activeWork * 15 + 20)],
-                  ["AI Agents", activeAgents, "bg-info", Math.min(100, activeAgents * 16 + 25)]
-                ].map(([label, value, color, width]) => (
-                  <div key={String(label)} className="rounded-lg border border-border-color bg-linear-gradient-200 p-3 shadow-inset">
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                      <p>{label}</p>
-                      <p className="font-semibold text-gray-900 dark:text-white">{value}</p>
+                {controlBreakdown.map((item) => {
+                  const width = item.value
+                    ? Math.max(6, Math.round((item.value / maxControlValue) * 100))
+                    : 0;
+                  return (
+                    <div key={item.label} className="rounded-lg border border-border-color bg-linear-gradient-200 p-3 shadow-inset">
+                      <div className="mb-3 flex items-center justify-between gap-2">
+                        <p>{item.label}</p>
+                        <p className="font-semibold text-gray-900 dark:text-white">{item.value}</p>
+                      </div>
+                      <div className="h-2 w-full rounded-lg bg-border-color">
+                        <div
+                          className={`h-2 rounded-lg ${item.color} bg-[linear-gradient(45deg,rgba(255,255,255,.15)_25%,transparent_25%,transparent_50%,rgba(255,255,255,.15)_50%,rgba(255,255,255,.15)_75%,transparent_75%,transparent)] bg-[length:1rem_1rem]`}
+                          style={{ width: `${width}%` }}
+                        />
+                      </div>
                     </div>
-                    <div className="h-2 w-full rounded-lg bg-border-color">
-                      <div
-                        className={`h-2 rounded-lg ${color} bg-[linear-gradient(45deg,rgba(255,255,255,.15)_25%,transparent_25%,transparent_50%,rgba(255,255,255,.15)_50%,rgba(255,255,255,.15)_75%,transparent_75%,transparent)] bg-[length:1rem_1rem]`}
-                        style={{ width: `${width}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -350,35 +501,35 @@ export default function CommandCenterPage() {
         <div className="flex xl:col-span-7 2xl:col-span-8">
           <div className="mb-6 w-full rounded-lg border border-border-color bg-white p-5 dark:bg-[#17111f]">
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="inline-flex items-center text-lg lg:text-[17px]">
-                <i className="ph-duotone ph-chart-bar mr-2" aria-hidden="true" />
-                Generated Business Activity
-              </h2>
+              <div>
+                <h2 className="inline-flex items-center text-lg lg:text-[17px]">
+                  <i className="ph-duotone ph-chart-bar mr-2" aria-hidden="true" />
+                  Current Business Activity
+                </h2>
+                <p className="mt-1 text-xs">Live command-center counts, normalized only for visual comparison</p>
+              </div>
               <Link href={`${base}/jobs`} className="dreams-small-icon-button" aria-label="Open jobs">
                 <ArrowRight size={14} />
               </Link>
             </div>
 
-            <div className="dreams-content-chart" role="img" aria-label="Generated activity chart">
-              {[48, 66, 42, 78, 58, 88, 63, 94, 72, 86, 64, 96].map((height, index) => (
-                <div key={index} className="dreams-content-chart__group">
-                  <span style={{ height: `${height}%` }} />
-                  <span style={{ height: `${Math.max(18, height - 18)}%` }} />
-                  <span style={{ height: `${Math.max(12, height - 30)}%` }} />
-                </div>
-              ))}
+            <div className="dreams-content-chart" role="img" aria-label="Current live business activity mix">
+              {activityMix.map((item) => {
+                const height = item.value
+                  ? Math.max(8, Math.round((item.value / maxActivity) * 100))
+                  : 0;
+                return (
+                  <div key={item.label} className="dreams-content-chart__group" title={`${item.label}: ${item.value}`}>
+                    <span style={{ height: `${height}%` }} />
+                  </div>
+                );
+              })}
             </div>
 
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              {[
-                ["Jobs", "text-primary-600"],
-                ["Approvals", "text-primary-400"],
-                ["Tasks", "text-primary-300"],
-                ["Leads", "text-primary-200"],
-                ["Sources", "text-primary-100"]
-              ].map(([label, color]) => (
-                <span key={label} className="inline-flex items-center rounded-md border border-border-color bg-light px-2 py-1 text-[10px] font-medium text-gray-900">
-                  <i className={`ph-fill ph-circle mr-1 text-[8px] ${color}`} /> {label}
+              {activityMix.map((item) => (
+                <span key={item.label} className="inline-flex items-center rounded-md border border-border-color bg-light px-2 py-1 text-[10px] font-medium text-gray-900">
+                  <i className={`ph-fill ph-circle mr-1 text-[8px] ${item.color}`} /> {item.label}: {item.value}
                 </span>
               ))}
             </div>
@@ -390,34 +541,61 @@ export default function CommandCenterPage() {
             <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
               <h2 className="inline-flex items-center text-lg lg:text-[17px]">
                 <i className="ph-duotone ph-brain mr-2" aria-hidden="true" />
-                Agents Status
+                Live Agents Status
               </h2>
               <Link href={`${base}/workforce/agents`} className="text-xs font-semibold text-primary hover:underline">
                 View all
               </Link>
             </div>
 
-            <div className="space-y-4">
-              {agents.map((agent, index) => (
-                <div key={agent.name} className="flex items-center gap-3 border-b border-border-color pb-4 last:border-0 last:pb-0">
-                  <div className="relative">
-                    <img
-                      src={`/ui-original/dreams/assets/${agent.image}`}
-                      alt={`${agent.name}, ${agent.role}`}
-                      className="h-11 w-11 rounded-full object-cover"
-                    />
-                    <span className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white ${index === 2 ? "bg-warning" : "bg-success"}`} />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-dark">{agent.name}</p>
-                    <p className="mt-0.5 truncate text-[11px]">{agent.role}</p>
-                  </div>
-                  <span className={`rounded-md border px-2 py-1 text-[10px] font-medium ${index === 2 ? "border-warning bg-warning-50 text-warning" : "border-success bg-success-50 text-success"}`}>
-                    {agent.status}
-                  </span>
-                </div>
-              ))}
-            </div>
+            {!canViewAgents ? (
+              <div className="rounded-lg border border-dashed border-border-color p-6 text-center text-sm">
+                Agent registry permission is required to view the AI workforce.
+              </div>
+            ) : agentsError ? (
+              <div className="rounded-lg border border-danger-100 bg-danger-50 p-4 text-center text-sm text-danger">
+                {agentsError}
+              </div>
+            ) : visibleAgents.length ? (
+              <div className="space-y-4">
+                {visibleAgents.map((agent, index) => {
+                  const attention = agent.status === "review" || agent.status === "paused";
+                  const presence = agent.status === "working"
+                    ? "bg-success"
+                    : attention
+                      ? "bg-warning"
+                      : "bg-info";
+                  const statusClass = attention
+                    ? "border-warning bg-warning-50 text-warning"
+                    : agent.status === "working"
+                      ? "border-success bg-success-50 text-success"
+                      : "border-info bg-info-50 text-info";
+                  return (
+                    <div key={agent.id} className="flex items-center gap-3 border-b border-border-color pb-4 last:border-0 last:pb-0">
+                      <div className="relative">
+                        <img
+                          src={avatarFor(index)}
+                          alt={`${agent.display_name}, ${agent.role_title}`}
+                          className="h-11 w-11 rounded-full object-cover"
+                        />
+                        <span className={`absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-white ${presence}`} />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-semibold text-dark">{agent.display_name}</p>
+                        <p className="mt-0.5 truncate text-[11px]">{agent.role_title}</p>
+                      </div>
+                      <span className={`rounded-md border px-2 py-1 text-[10px] font-medium ${statusClass}`}>
+                        {humanStatus(agent.status)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-border-color p-6 text-center text-sm">
+                No AI employee records are available for this workspace.
+              </div>
+            )}
 
             <Link href={`${base}/workforce/agents`} className="mt-5 flex h-10 items-center justify-center gap-2 rounded-lg bg-primary text-sm font-semibold text-white hover:opacity-90">
               Manage AI Workforce <ArrowRight size={15} />
