@@ -7,6 +7,7 @@ from app.core.security import hash_password
 from app.models import Membership, Permission, Role, Tenant, User
 from app.services.ai_gateway import ensure_ai_catalog
 from app.services.integrations import ensure_provider_catalog
+from app.services.prompt_templates import ensure_prompt_template_catalog
 
 
 PERMISSIONS: dict[str, str] = {
@@ -44,6 +45,8 @@ PERMISSIONS: dict[str, str] = {
     "cx.manage": "Create and update governed customer-experience records, cases and escalation state.",
     "inbox.view": "View tenant-scoped channels, conversations, messages and reply drafts.",
     "inbox.manage": "Create and update internal inbox records and governed reply drafts without external delivery.",
+    "prompts.view": "View tenant-scoped built-in and custom prompt templates.",
+    "prompts.manage": "Create, update and remove custom tenant-scoped prompt templates.",
 }
 
 ROLE_PERMISSION_CODES: dict[str, set[str]] = {
@@ -81,6 +84,8 @@ ROLE_PERMISSION_CODES: dict[str, set[str]] = {
         "cx.manage",
         "inbox.view",
         "inbox.manage",
+        "prompts.view",
+        "prompts.manage",
     },
     "member": {
         "workspace.view",
@@ -105,6 +110,8 @@ ROLE_PERMISSION_CODES: dict[str, set[str]] = {
         "cx.manage",
         "inbox.view",
         "inbox.manage",
+        "prompts.view",
+        "prompts.manage",
     },
     "viewer": {
         "workspace.view",
@@ -123,6 +130,7 @@ ROLE_PERMISSION_CODES: dict[str, set[str]] = {
         "revenue.view",
         "cx.view",
         "inbox.view",
+        "prompts.view",
     },
 }
 
@@ -205,6 +213,7 @@ def bootstrap_tenant_001(
 
     ensure_ai_catalog(db, tenant)
     ensure_provider_catalog(db)
+    ensure_prompt_template_catalog(db, tenant)
 
     db.commit()
     db.refresh(tenant)
