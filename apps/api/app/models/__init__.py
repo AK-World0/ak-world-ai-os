@@ -42,6 +42,7 @@ from app.models.knowledge import (
     KnowledgeSource,
 )
 from app.models.projects import Project, WorkTask
+from app.models.prompt_templates import PromptTemplate
 from app.models.revenue import (
     RevenueAccount,
     RevenueActivity,
@@ -97,6 +98,7 @@ __all__ = [
     "OrganizationRelation",
     "Permission",
     "Project",
+    "PromptTemplate",
     "RevenueAccount",
     "RevenueActivity",
     "RevenueContact",

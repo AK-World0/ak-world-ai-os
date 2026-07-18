@@ -1109,3 +1109,22 @@ export interface IntegrationAttachmentMetadataRead {
 export interface CalendarEventRead { id:string; connection_id:string; external_event_id:string; calendar_id:string; title:string; description:string; location:string; start_at:string; end_at:string; organizer_email:string|null; attendees:Array<Record<string,unknown>>; meeting_url:string|null; provider_status:string; visibility:string; metadata:Record<string,unknown>; }
 export interface RoutingRuleRead { id:string; rule_key:string; name:string; source_type:string; destination:string; priority:number; enabled:boolean; conditions:Record<string,unknown>; action_mode:string; requires_human_review:boolean; created_at:string; }
 export interface ConnectorMonitoringRead { total_connections:number; healthy_connections:number; degraded_connections:number; stale_connections:number; sync_runs_24h:number; failed_sync_runs_24h:number; imported_items_24h:number; calendar_events_upcoming:number; routing_decisions_24h:number; outbound_enabled:boolean; }
+
+export interface PromptTemplateRead {
+  id: string;
+  template_key: string;
+  title: string;
+  description: string;
+  category: "Text" | "Image" | "Video" | "Voice";
+  industry: "Marketing" | "Social Media" | "Technology" | "Service";
+  difficulty: "Beginner" | "Intermediate" | "Advanced";
+  variables: string[];
+  prompt: string;
+  access_tier: "Plan 1+" | "Plan 2+" | "Plan 3+" | "Plan 4+" | "Complete OS";
+  is_builtin: boolean;
+  is_active: boolean;
+  created_by_user_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
