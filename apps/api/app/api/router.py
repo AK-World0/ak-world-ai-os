@@ -13,6 +13,7 @@ from app.api.routes import (
     integrations,
     jobs,
     projects,
+    prompt_templates,
     revenue,
     workforce,
     workspaces,
@@ -28,6 +29,7 @@ api_router.include_router(audit.router)
 api_router.include_router(jobs.router)
 api_router.include_router(agents.router)
 api_router.include_router(projects.router)
+api_router.include_router(prompt_templates.router)
 api_router.include_router(revenue.router)
 api_router.include_router(customer_experience.router)
 api_router.include_router(integrations.router)
