@@ -22,6 +22,11 @@ class WorkspaceSummary(BaseModel):
     name: str
     role: str
     permissions: list[str]
+    plan_code: str | None
+    plan_name: str | None
+    subscription_status: str
+    allowed_modules: list[str]
+    limits: dict[str, int | None]
 
 
 class AuthResponse(BaseModel):

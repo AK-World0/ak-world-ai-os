@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscription
+
+
+PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "starter": {
+        "name": "Starter",
+        "description": "Core AI workspace, projects, Company Brain, CRM and calendar for a small team.",
+        "sort_order": 10,
+    },
+    "growth": {
+        "name": "Growth",
+        "description": "Adds lead generation, customer operations, integrations and workforce records.",
+        "sort_order": 20,
+    },
+    "professional": {
+        "name": "Professional",
+        "description": "Adds advanced workflows, marketing, social, creative, video, AI tools and finance evidence.",
+        "sort_order": 30,
+    },
+    "business": {
+        "name": "Business",
+        "description": "Adds executive intelligence plus website and software delivery workspaces.",
+        "sort_order": 40,
+    },
+    "enterprise": {
+        "name": "Enterprise",
+        "description": "Full AK World AI Business OS module access with custom commercial limits and integrations.",
+        "sort_order": 50,
+    },
+}
+
+VISIBLE_MODULES: set[str] = {
+    "home",
+    "executive",
+    "ai_workspace",
+    "ai_tools",
+    "ai_employees",
+    "departments",
+    "workflows",
+    "company_brain",
+    "revenue_intelligence",
+    "leads",
+    "crm",
+    "customer_experience",
+    "inbox",
+    "marketing",
+    "social",
+    "creative",
+    "video",
+    "website_builder",
+    "software_builder",
+    "projects",
+    "calendar",
+    "humans",
+    "finance",
+    "integrations",
+    "governance",
+    "approvals",
+    "jobs",
+    "prompt_templates",
+    "model_settings",
+    "billing",
+}
+
+BACKEND_MODULES: set[str] = {
+    "ai_api",
+    "agents_api",
+    "brain_api",
+    "projects_api",
+    "jobs_api",
+    "governance_api",
+    "crm_api",
+    "revenue_intelligence_api",
+    "leads_api",
+    "customer_experience_api",
+    "calendar_api",
+    "integrations_api",
+    "workforce_api",
+    "prompt_templates_api",
+}
+
+STARTER_MODULES = {
+    "home",
+    "ai_workspace",
+    "projects",
+    "calendar",
+    "company_brain",
+    "crm",
+    "governance",
+    "approvals",
+    "jobs",
+    "prompt_templates",
+    "model_settings",
+    "billing",
+    "ai_api",
+    "projects_api",
+    "brain_api",
+    "crm_api",
+    "governance_api",
+    "jobs_api",
+    "calendar_api",
+    "prompt_templates_api",
+}
+
+GROWTH_MODULES = STARTER_MODULES | {
+    "revenue_intelligence",
+    "leads",
+    "revenue_intelligence_api",
+    "leads_api",
+    "customer_experience",
+    "inbox",
+    "integrations",
+    "ai_employees",
+    "departments",
+    "humans",
+    "agents_api",
+    "customer_experience_api",
+    "workforce_api",
+    "integrations_api",
+}
+
+PROFESSIONAL_MODULES = GROWTH_MODULES | {
+    "workflows",
+    "marketing",
+    "social",
+    "creative",
+    "video",
+    "ai_tools",
+    "finance",
+}
+
+BUSINESS_MODULES = PROFESSIONAL_MODULES | {
+    "executive",
+    "website_builder",
+    "software_builder",
+}
+
+PLAN_MODULES: dict[str, set[str]] = {
+    "starter": STARTER_MODULES,
+    "growth": GROWTH_MODULES,
+    "professional": PROFESSIONAL_MODULES,
+    "business": BUSINESS_MODULES,
+    "enterprise": VISIBLE_MODULES | BACKEND_MODULES,
+}
+
+ACTIVE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
+RESTRICTED_FALLBACK_MODULES = {"home", "billing", "governance"}
+
+
+@dataclass(frozen=True)
+class EntitlementSnapshot:
+    plan_code: str | None
+    plan_name: str | None
+    subscription_status: str
+    allowed_modules: set[str]
+    limits: dict[str, int | None]
+
+
+def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
+    plans: dict[str, SubscriptionPlan] = {}
+    for code, definition in PLAN_DEFINITIONS.items():
+        plan = db.scalar(select(SubscriptionPlan).where(SubscriptionPlan.code == code))
+        if plan is None:
+            plan = SubscriptionPlan(
+                code=code,
+                name=definition["name"],
+                description=definition["description"],
+                status="active",
+                sort_order=definition["sort_order"],
+                is_public=True,
+                plan_metadata={"pricing_status": "configure_before_launch"},
+            )
+            db.add(plan)
+            db.flush()
+        else:
+            plan.name = definition["name"]
+            plan.description = definition["description"]
+            plan.sort_order = definition["sort_order"]
+            plan.status = "active"
+
+        enabled = PLAN_MODULES[code]
+        existing = {
+            item.module_key: item
+            for item in db.scalars(select(PlanEntitlement).where(PlanEntitlement.plan_id == plan.id)).all()
+        }
+        for module_key in sorted(VISIBLE_MODULES | BACKEND_MODULES):
+            item = existing.get(module_key)
+            if item is None:
+                item = PlanEntitlement(
+                    plan_id=plan.id,
+                    module_key=module_key,
+                    enabled=module_key in enabled,
+                    entitlement_metadata={},
+                )
+                db.add(item)
+            else:
+                item.enabled = module_key in enabled
+        plans[code] = plan
+    db.flush()
+    return plans
+
+
+def ensure_tenant_subscription(
+    db: Session,
+    *,
+    tenant_id: str,
+    plan_code: str,
+    status: str = "active",
+    provider: str = "manual",
+    billing_cycle: str = "manual",
+    force_plan: bool = False,
+) -> TenantSubscription:
+    plans = ensure_plan_catalog(db)
+    if plan_code not in plans:
+        raise ValueError(f"Unknown subscription plan: {plan_code}")
+    item = db.scalar(select(TenantSubscription).where(TenantSubscription.tenant_id == tenant_id))
+    if item is None:
+        item = TenantSubscription(
+            tenant_id=tenant_id,
+            plan_id=plans[plan_code].id,
+            status=status,
+            provider=provider,
+            billing_cycle=billing_cycle,
+            subscription_metadata={"source": "bootstrap_or_admin"},
+        )
+        db.add(item)
+        db.flush()
+    else:
+        if force_plan:
+            item.plan_id = plans[plan_code].id
+        if item.provider == "manual":
+            item.status = status
+            item.billing_cycle = billing_cycle
+    return item
+
+
+def set_tenant_subscription(
+    db: Session,
+    *,
+    tenant_id: str,
+    plan_code: str,
+    status: str,
+    billing_cycle: str = "manual",
+) -> TenantSubscription:
+    plans = ensure_plan_catalog(db)
+    plan = plans.get(plan_code)
+    if plan is None:
+        raise ValueError(f"Unknown subscription plan: {plan_code}")
+    item = db.scalar(select(TenantSubscription).where(TenantSubscription.tenant_id == tenant_id))
+    if item is None:
+        item = TenantSubscription(
+            tenant_id=tenant_id,
+            plan_id=plan.id,
+            status=status,
+            provider="manual",
+            billing_cycle=billing_cycle,
+            subscription_metadata={"source": "platform_admin"},
+        )
+        db.add(item)
+    else:
+        item.plan_id = plan.id
+        item.status = status
+        item.provider = "manual"
+        item.billing_cycle = billing_cycle
+        item.provider_customer_id = None
+        item.provider_subscription_id = None
+    db.flush()
+    return item
+
+
+def get_entitlement_snapshot(db: Session, tenant_id: str) -> EntitlementSnapshot:
+    row = db.execute(
+        select(TenantSubscription, SubscriptionPlan)
+        .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+        .where(TenantSubscription.tenant_id == tenant_id)
+    ).first()
+
+    if row is None:
+        return EntitlementSnapshot(
+            plan_code=None,
+            plan_name=None,
+            subscription_status="unconfigured",
+            allowed_modules=set(RESTRICTED_FALLBACK_MODULES),
+            limits={},
+        )
+
+    subscription, plan = row
+    modules = {
+        item.module_key
+        for item in db.scalars(
+            select(PlanEntitlement).where(
+                PlanEntitlement.plan_id == plan.id,
+                PlanEntitlement.enabled.is_(True),
+            )
+        ).all()
+    }
+    if subscription.status not in ACTIVE_SUBSCRIPTION_STATUSES:
+        modules = set(RESTRICTED_FALLBACK_MODULES)
+
+    limits = {
+        "users": plan.user_limit,
+        "agents": plan.agent_limit,
+        "integrations": plan.integration_limit,
+        "ai_credits_monthly": plan.ai_credits_monthly,
+        "storage_mb": plan.storage_mb,
+    }
+    return EntitlementSnapshot(
+        plan_code=plan.code,
+        plan_name=plan.name,
+        subscription_status=subscription.status,
+        allowed_modules=modules,
+        limits=limits,
+    )
+
+
+def tenant_has_module(db: Session, *, tenant_id: str, module_key: str) -> bool:
+    return module_key in get_entitlement_snapshot(db, tenant_id).allowed_modules
+
+
+def module_key_for_api_path(path: str) -> str | None:
+    marker = "/workspaces/"
+    if marker not in path:
+        return None
+    tail = path.split(marker, 1)[1]
+    parts = [part for part in tail.split("/") if part]
+    if len(parts) < 2:
+        return None
+
+    segment = parts[1]
+    remainder = parts[2:]
+
+    if segment == "revenue":
+        resource = remainder[0] if remainder else "overview"
+        if resource == "signals":
+            return "revenue_intelligence_api"
+        if resource == "leads":
+            return "leads_api"
+        return "crm_api"
+
+    if segment == "integrations":
+        joined = "/".join(remainder)
+        calendar_read_surfaces = {"connections", "routing-rules", "monitoring", "live-readonly-status"}
+        if joined in calendar_read_surfaces or joined.startswith("calendar/") or "/calendar/" in joined:
+            return "calendar_api"
+        return "integrations_api"
+
+    mapping = {
+        "command-center": "home",
+        "ai": "ai_api",
+        "agents": "agents_api",
+        "approvals": "governance_api",
+        "audit": "governance_api",
+        "jobs": "jobs_api",
+        "brain": "brain_api",
+        "projects": "projects_api",
+        "tasks": "projects_api",
+        "prompt-templates": "prompt_templates_api",
+        "customer-experience": "customer_experience_api",
+        "workforce": "workforce_api",
+    }
+    return mapping.get(segment)

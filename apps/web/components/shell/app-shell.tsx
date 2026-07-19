@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, usePathname } from "next/navigation";
+import { useParams, usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "@phosphor-icons/react/ArrowRight";
 import { Bell } from "@phosphor-icons/react/Bell";
@@ -20,6 +20,7 @@ import { X } from "@phosphor-icons/react/X";
 import { Avatar, Badge, Button, cn } from "@ak-world/ui";
 import { useAuth } from "../auth/auth-provider";
 import { apiFetch, formatRelativeTime } from "../../lib/api-client";
+import { moduleKeyForHref } from "../../lib/entitlements";
 import type { ApprovalRead, JobRead } from "../../lib/api-types";
 import { flattenedNavigation, getNavigationItemByPath, navigationGroups } from "../../lib/navigation";
 
@@ -56,7 +57,8 @@ const railItems = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const params = useParams<{ workspace: string }>();
-  const { user, workspace: workspaceContext, workspaces, logout } = useAuth();
+  const router = useRouter();
+  const { user, workspace: workspaceContext, workspaces, logout, hasModule } = useAuth();
   const workspace = params.workspace ?? workspaceContext.slug;
   const base = getWorkspaceBase(workspace);
 
@@ -73,14 +75,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pendingApprovals = approvalPreview.filter((item) => item.status === "pending");
   const runningJobs = jobPreview.filter((item) => item.status === "running");
   const attentionJobs = jobPreview.filter((item) => item.status === "failed");
+  const accessibleNavigation = useMemo(
+    () => flattenedNavigation.filter((item) => hasModule(moduleKeyForHref(item.href))),
+    [hasModule]
+  );
 
   const searchResults = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return flattenedNavigation.slice(0, 8);
-    return flattenedNavigation
+    if (!query) return accessibleNavigation.slice(0, 8);
+    return accessibleNavigation
       .filter((item) => `${item.label} ${item.group} ${item.module ?? ""}`.toLowerCase().includes(query))
       .slice(0, 12);
-  }, [searchQuery]);
+  }, [accessibleNavigation, searchQuery]);
 
   const loadControlData = useCallback(async () => {
     setControlLoading(true);
@@ -191,7 +197,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Link>
 
           <nav className="dreams-live-rail__items" aria-label="Quick navigation">
-            {railItems.map((item) => {
+            {railItems.filter((item) => hasModule(moduleKeyForHref(item.href))).map((item) => {
               const href = `${base}${item.href}`;
               const active = pathname === href || (item.href !== "/home" && pathname.startsWith(href));
               return (
@@ -269,13 +275,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           {workspaces.length > 1 ? (
-            <p className="px-4 pb-2 text-[10px] text-[#8b8494]">
-              Additional workspace switching is coming in the multi-tenant sprint.
-            </p>
+            <div className="px-4 pb-3">
+              <label htmlFor="workspace-switcher" className="sr-only">Switch workspace</label>
+              <select
+                id="workspace-switcher"
+                value={workspaceContext.slug}
+                onChange={(event) => router.push(`/app/${encodeURIComponent(event.target.value)}/home`)}
+                className="h-9 w-full rounded-lg border border-[#ded8e4] bg-white px-2 text-[11px] font-semibold text-[#2f1d44] outline-none dark:border-[#3a3244] dark:bg-[#211b29] dark:text-white"
+              >
+                {workspaces.map((item) => (
+                  <option key={item.id} value={item.slug}>
+                    {item.name} · {item.plan_name ?? "Unconfigured"}
+                  </option>
+                ))}
+              </select>
+            </div>
           ) : null}
 
           <nav className="dreams-live-menu__nav ak-scrollbar">
-            {navigationGroups.map((group) => (
+            {navigationGroups.map((group) => ({ ...group, items: group.items.filter((item) => hasModule(moduleKeyForHref(item.href))) })).filter((group) => group.items.length > 0).map((group) => (
               <div key={group.label} className="dreams-live-menu__group">
                 <p className="dreams-live-menu__title">{group.label}</p>
                 <div className="space-y-1">
@@ -309,8 +327,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="dreams-live-plan">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[11px] text-[#7c7188]">Current mode</p>
-                <p className="mt-0.5 text-xs font-semibold text-[#2f1d44] dark:text-white">Governed workspace</p>
+                <p className="text-[11px] text-[#7c7188]">Current plan</p>
+                <p className="mt-0.5 text-xs font-semibold text-[#2f1d44] dark:text-white">{workspaceContext.plan_name ?? "Unconfigured"}</p>
               </div>
               <Sparkle size={18} weight="fill" className="text-[#7a13f0]" />
             </div>
@@ -320,7 +338,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ))}
             </div>
             <p className="mt-3 text-[10px] leading-4 text-[#7c7188]">
-              Authentication, approvals, jobs, Gmail and Calendar read-only controls are connected.
+              {workspaceContext.subscription_status} subscription · {workspaceContext.allowed_modules.filter((item) => !item.endsWith("_api")).length} module surfaces enabled.
             </p>
           </div>
         </div>
@@ -349,16 +367,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <span className="dreams-live-kbd"><Command size={11} /> K</span>
             </button>
 
-            <Link href={`${base}/creative`} className="dreams-live-toplink hidden xl:inline-flex">
-              AI Studio <CaretDown size={12} />
-            </Link>
-            <Link href={`${base}/ai-tools`} className="dreams-live-toplink hidden xl:inline-flex">
-              AI Tools <CaretDown size={12} />
-            </Link>
+            {hasModule("creative") ? (
+              <Link href={`${base}/creative`} className="dreams-live-toplink hidden xl:inline-flex">
+                AI Studio <CaretDown size={12} />
+              </Link>
+            ) : null}
+            {hasModule("ai_tools") ? (
+              <Link href={`${base}/ai-tools`} className="dreams-live-toplink hidden xl:inline-flex">
+                AI Tools <CaretDown size={12} />
+              </Link>
+            ) : null}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <Link href={`${base}/finance`} className="dreams-live-upgrade hidden sm:inline-flex">
+            <Link href={`${base}/billing`} className="dreams-live-upgrade hidden sm:inline-flex">
               <i className="ph-duotone ph-crown" aria-hidden="true" /> Upgrade
             </Link>
             <button
@@ -589,6 +611,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <div className="mt-3 flex flex-wrap gap-2">
                       <Badge tone="brand">{workspaceContext.tenant_number}</Badge>
                       <Badge>{roleLabel(workspaceContext.role)}</Badge>
+                      <Badge tone="info">{workspaceContext.plan_name ?? "Unconfigured plan"}</Badge>
                       {user.is_platform_admin ? <Badge tone="warning">Platform admin</Badge> : null}
                     </div>
                     <p className="mt-3 text-xs text-[#716a7a] dark:text-[#bbb4c4]">

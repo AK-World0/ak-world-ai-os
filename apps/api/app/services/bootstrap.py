@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.security import hash_password
 from app.models import Membership, Permission, Role, Tenant, User
 from app.services.ai_gateway import ensure_ai_catalog
+from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscription
 from app.services.integrations import ensure_provider_catalog
 from app.services.prompt_templates import ensure_prompt_template_catalog
 
@@ -143,13 +144,7 @@ ROLE_NAMES = {
 }
 
 
-def bootstrap_tenant_001(
-    db: Session,
-    *,
-    admin_email: str,
-    admin_password: str,
-    admin_name: str = "AK World Owner",
-) -> tuple[Tenant, User]:
+def ensure_permission_catalog(db: Session) -> dict[str, Permission]:
     permission_by_code: dict[str, Permission] = {}
     for code, description in PERMISSIONS.items():
         permission = db.scalar(select(Permission).where(Permission.code == code))
@@ -158,18 +153,14 @@ def bootstrap_tenant_001(
             db.add(permission)
             db.flush()
         permission_by_code[code] = permission
+    return permission_by_code
 
-    tenant = db.scalar(select(Tenant).where(Tenant.slug == "ak-world"))
-    if tenant is None:
-        tenant = Tenant(tenant_number="TNT-001", slug="ak-world", name="AK World", status="active")
-        db.add(tenant)
-        db.flush()
 
+def ensure_tenant_roles(db: Session, tenant: Tenant) -> dict[str, Role]:
+    permission_by_code = ensure_permission_catalog(db)
     roles: dict[str, Role] = {}
     for role_code, permission_codes in ROLE_PERMISSION_CODES.items():
-        role = db.scalar(
-            select(Role).where(Role.tenant_id == tenant.id, Role.code == role_code)
-        )
+        role = db.scalar(select(Role).where(Role.tenant_id == tenant.id, Role.code == role_code))
         if role is None:
             role = Role(
                 tenant_id=tenant.id,
@@ -182,6 +173,23 @@ def bootstrap_tenant_001(
             db.flush()
         role.permissions = [permission_by_code[code] for code in sorted(permission_codes)]
         roles[role_code] = role
+    return roles
+
+
+def bootstrap_tenant_001(
+    db: Session,
+    *,
+    admin_email: str,
+    admin_password: str,
+    admin_name: str = "AK World Owner",
+) -> tuple[Tenant, User]:
+    tenant = db.scalar(select(Tenant).where(Tenant.slug == "ak-world"))
+    if tenant is None:
+        tenant = Tenant(tenant_number="TNT-001", slug="ak-world", name="AK World", status="active")
+        db.add(tenant)
+        db.flush()
+
+    roles = ensure_tenant_roles(db, tenant)
 
     normalized_email = admin_email.strip().lower()
     user = db.scalar(select(User).where(User.email == normalized_email))
@@ -211,6 +219,16 @@ def bootstrap_tenant_001(
         membership.role_id = roles["owner"].id
         membership.status = "active"
 
+    ensure_plan_catalog(db)
+    ensure_tenant_subscription(
+        db,
+        tenant_id=tenant.id,
+        plan_code="enterprise",
+        status="active",
+        provider="manual",
+        billing_cycle="manual",
+        force_plan=True,
+    )
     ensure_ai_catalog(db, tenant)
     ensure_provider_catalog(db)
     ensure_prompt_template_catalog(db, tenant)

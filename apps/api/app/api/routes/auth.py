@@ -43,10 +43,10 @@ def login(payload: LoginRequest, db: DbSession) -> AuthResponse:
     return AuthResponse(
         access_token=create_access_token(user_id=user.id),
         user=serialize_user(user),
-        workspaces=serialize_workspaces(user),
+        workspaces=serialize_workspaces(db, user),
     )
 
 
 @router.get("/me", response_model=MeResponse)
-def me(current_user: CurrentUser) -> MeResponse:
-    return MeResponse(user=serialize_user(current_user), workspaces=serialize_workspaces(current_user))
+def me(current_user: CurrentUser, db: DbSession) -> MeResponse:
+    return MeResponse(user=serialize_user(current_user), workspaces=serialize_workspaces(db, current_user))

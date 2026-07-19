@@ -5,6 +5,7 @@ import { useParams, usePathname, useRouter } from "next/navigation";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Button, Card, Skeleton } from "@ak-world/ui";
 import { apiFetch, ApiClientError } from "../../lib/api-client";
+import { moduleKeyForWorkspacePath, moduleLabel } from "../../lib/entitlements";
 import type { SessionResponse, UserSummary, WorkspaceContext, WorkspaceSummary } from "../../lib/api-types";
 
 interface AuthContextValue {
@@ -12,6 +13,7 @@ interface AuthContextValue {
   workspaces: WorkspaceSummary[];
   workspace: WorkspaceContext;
   hasPermission: (permission: string) => boolean;
+  hasModule: (moduleKey: string | null) => boolean;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -62,6 +64,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       workspaces: data.session.workspaces,
       workspace: data.workspace,
       hasPermission: (permission) => data.workspace.permissions.includes(permission) || data.session.user.is_platform_admin,
+      hasModule: (moduleKey) => !moduleKey || data.workspace.allowed_modules.includes(moduleKey),
       logout: async () => {
         await fetch("/api/session/logout", { method: "POST" });
         router.replace("/login");
@@ -90,6 +93,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           <h1 className="mt-4 text-xl font-bold">Workspace connection failed</h1>
           <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">{error ?? "The secure workspace session could not be loaded."}</p>
           <div className="mt-6 flex justify-center gap-2"><Button variant="secondary" onClick={() => void fetch("/api/session/logout", { method: "POST" }).then(() => router.replace("/login"))}>Sign out</Button><Button onClick={() => void load()}>Retry</Button></div>
+        </Card>
+      </main>
+    );
+  }
+
+  const requiredModule = moduleKeyForWorkspacePath(pathname, workspaceSlug);
+  if (requiredModule && !value.hasModule(requiredModule)) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-[var(--surface-canvas)] p-5">
+        <Card className="w-full max-w-xl p-7 text-center">
+          <WarningCircle size={38} weight="duotone" className="mx-auto text-[var(--warning-text)]" />
+          <h1 className="mt-4 text-xl font-bold">Plan access required</h1>
+          <p className="mt-2 text-sm leading-6 text-[var(--text-secondary)]">
+            {moduleLabel(requiredModule)} is not included in the current {value.workspace.plan_name ?? "workspace"} subscription.
+          </p>
+          <p className="mt-2 text-xs text-[var(--text-tertiary)]">
+            Current status: {value.workspace.subscription_status}. Module access is enforced by the workspace subscription.
+          </p>
+          <div className="mt-6 flex justify-center gap-2">
+            <Button variant="secondary" onClick={() => router.replace(`/app/${encodeURIComponent(workspaceSlug)}/home`)}>Back to Home</Button>
+            <Button onClick={() => router.replace(`/app/${encodeURIComponent(workspaceSlug)}/billing`)}>View Plan</Button>
+          </div>
         </Card>
       </main>
     );

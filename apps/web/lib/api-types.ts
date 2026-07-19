@@ -12,6 +12,11 @@ export interface WorkspaceSummary {
   name: string;
   role: string;
   permissions: string[];
+  plan_code: string | null;
+  plan_name: string | null;
+  subscription_status: string;
+  allowed_modules: string[];
+  limits: Record<string, number | null>;
 }
 
 export interface SessionResponse {
@@ -27,6 +32,50 @@ export interface WorkspaceContext {
   status: string;
   role: string;
   permissions: string[];
+  plan_code: string | null;
+  plan_name: string | null;
+  subscription_status: string;
+  allowed_modules: string[];
+  limits: Record<string, number | null>;
+}
+
+export interface SubscriptionPlanRead {
+  code: string;
+  name: string;
+  description: string;
+  status: string;
+  sort_order: number;
+  monthly_price_cents: number | null;
+  annual_price_cents: number | null;
+  limits: Record<string, number | null>;
+  allowed_modules: string[];
+  pricing_status: string;
+}
+
+export interface TenantSubscriptionRead {
+  id: string;
+  tenant_id: string;
+  plan_code: string;
+  plan_name: string;
+  status: string;
+  billing_cycle: string;
+  provider: string;
+  provider_customer_id: string | null;
+  provider_subscription_id: string | null;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+}
+
+export interface BillingSummaryRead {
+  subscription: TenantSubscriptionRead | null;
+  plan: SubscriptionPlanRead | null;
+  allowed_modules: string[];
+  limits: Record<string, number | null>;
+  paypal_enabled: boolean;
+  paypal_environment: string;
+  paypal_configured: boolean;
+  live_checkout_available: boolean;
 }
 
 export interface ApprovalRead {
