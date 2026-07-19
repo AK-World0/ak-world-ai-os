@@ -1,84 +1,114 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams } from "next/navigation";
 import { Brain } from "@phosphor-icons/react/Brain";
 import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
 import { Cpu } from "@phosphor-icons/react/Cpu";
 import { ImageSquare } from "@phosphor-icons/react/ImageSquare";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
-import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { X } from "@phosphor-icons/react/X";
 import { Badge } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
+import { apiFetch } from "../../../../../lib/api-client";
+import type {
+  AIGatewayStatus,
+  AIProviderRead,
+  AIRoutePolicyRead
+} from "../../../../../lib/api-types";
 
-type ModelSettings = {
-  textModel: string;
-  imageModel: string;
-  embeddingModel: string;
-  creativity: number;
-  maxTokens: string;
-  systemPrompt: string;
-  safetyMode: "Strict" | "Balanced" | "Flexible";
-};
-
-const defaultSettings: ModelSettings = {
-  textModel: "OpenAI-compatible default",
-  imageModel: "Image provider default",
-  embeddingModel: "Embedding provider default",
-  creativity: 0.4,
-  maxTokens: "4000",
-  systemPrompt:
-    "You are an AK World AI assistant. Give clear, accurate and relevant responses. Use approved company knowledge, avoid unsupported claims and respect permission boundaries.",
-  safetyMode: "Strict"
-};
-
-const providerProfiles = [
-  {
-    name: "Text generation",
-    detail: "OpenAI-compatible, Anthropic-compatible, Google-compatible or private gateway",
-    icon: Brain
-  },
-  {
-    name: "Image generation",
-    detail: "Approved image provider configured through the backend connection layer",
-    icon: ImageSquare
-  },
-  {
-    name: "Embeddings",
-    detail: "Knowledge search and vector indexing provider selected by workspace policy",
-    icon: Cpu
-  }
-];
+interface AIModelRead {
+  id: string;
+  provider_id: string;
+  provider_key: string;
+  model_key: string;
+  display_name: string;
+  capability_class: string;
+  status: string;
+  context_window: number;
+  max_output_tokens: number;
+  input_cost_microusd_per_1k: number;
+  output_cost_microusd_per_1k: number;
+  supports_json: boolean;
+  supports_tools: boolean;
+  metadata: Record<string, unknown>;
+}
 
 export default function ModelSettingsPage() {
+  const params = useParams<{ workspace: string }>();
+  const workspace = params.workspace ?? "ak-world";
   const { hasPermission } = useAuth();
   const canExecute = hasPermission("ai.execute");
   const canViewUsage = hasPermission("ai.usage.view");
 
-  const [settings, setSettings] = useState<ModelSettings>(defaultSettings);
-  const [savedSettings, setSavedSettings] = useState<ModelSettings>(defaultSettings);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [gateway, setGateway] = useState<AIGatewayStatus | null>(null);
+  const [providers, setProviders] = useState<AIProviderRead[]>([]);
+  const [models, setModels] = useState<AIModelRead[]>([]);
+  const [routes, setRoutes] = useState<AIRoutePolicyRead[]>([]);
+  const [loading, setLoading] = useState(canViewUsage);
+  const [error, setError] = useState<string | null>(null);
 
-  const isDirty = useMemo(
-    () => JSON.stringify(settings) !== JSON.stringify(savedSettings),
-    [savedSettings, settings]
+  const load = useCallback(async () => {
+    if (!canViewUsage) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const base = `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/ai`;
+      const [gatewayData, providerData, modelData, routeData] = await Promise.all([
+        apiFetch<AIGatewayStatus>(`${base}/status`),
+        apiFetch<AIProviderRead[]>(`${base}/providers`),
+        apiFetch<AIModelRead[]>(`${base}/models`),
+        apiFetch<AIRoutePolicyRead[]>(`${base}/routes`)
+      ]);
+
+      setGateway(gatewayData);
+      setProviders(providerData);
+      setModels(modelData);
+      setRoutes(routeData);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to load live AI configuration evidence.");
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewUsage, workspace]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const activeModel = useMemo(
+    () => models.find((model) => model.status === "active") ?? null,
+    [models]
   );
 
-  function savePreview() {
-    setSavedSettings(settings);
-    setNotice("Model settings saved for this browser session only.");
-  }
+  const activeRoute = useMemo(
+    () => routes.find((route) => route.enabled) ?? null,
+    [routes]
+  );
 
-  function discardChanges() {
-    setSettings(savedSettings);
-    setNotice("Unsaved changes discarded.");
-  }
+  const externalProviderReady = Boolean(gateway?.external_provider_execution_enabled);
+  const productionQualityModel = activeModel?.metadata?.production_quality_model === true;
 
-  function restoreDefaults() {
-    setSettings(defaultSettings);
-    setNotice("Recommended preview defaults restored. Save to keep them in this session.");
-  }
+  const textModelLabel = activeModel
+    ? `${activeModel.display_name} (${activeModel.model_key})`
+    : loading
+      ? "Loading live model evidence..."
+      : "No active text model";
+
+  const modelStatusLabel = activeModel
+    ? productionQualityModel
+      ? "Production-quality model"
+      : "Internal safe model · non-production"
+    : "No active model";
+
+  const routeLabel = activeRoute
+    ? `${activeRoute.task_type} → ${activeRoute.primary_model_key}`
+    : "No enabled route";
 
   return (
     <div className="ak-model-settings-page">
@@ -91,16 +121,16 @@ export default function ModelSettingsPage() {
           <Badge tone="brand">Dreams AI Suite</Badge>
           <h1>Model Settings</h1>
           <p>
-            Choose workspace model profiles and response controls without exposing
-            API keys or mixing AI configuration into TailAdmin business modules.
+            Live, read-only evidence from the governed AI gateway. Provider, model and
+            routing changes remain unavailable until the external-provider integration phase.
           </p>
         </div>
         <article>
           <span><ShieldCheck size={22} weight="duotone" /></span>
           <div>
             <small>Current mode</small>
-            <strong>Safe configuration preview</strong>
-            <p>No provider connection or API-key action is performed here.</p>
+            <strong>{externalProviderReady ? "External provider execution enabled" : "Safe internal runtime only"}</strong>
+            <p>No API key, billing or provider configuration can be changed from this screen.</p>
           </div>
         </article>
       </section>
@@ -108,23 +138,45 @@ export default function ModelSettingsPage() {
       <section className="ak-model-settings-status">
         <article>
           <span className="is-purple"><Cpu size={20} weight="duotone" /></span>
-          <div><small>Providers</small><strong>Not connected</strong></div>
+          <div>
+            <small>Provider catalog</small>
+            <strong>
+              {loading
+                ? "Loading..."
+                : gateway
+                  ? `${gateway.active_provider_count}/${gateway.provider_count} active`
+                  : canViewUsage
+                    ? "Unavailable"
+                    : "Restricted"}
+            </strong>
+          </div>
         </article>
         <article>
           <span className="is-green"><CheckCircle size={20} weight="duotone" /></span>
-          <div><small>AI permission</small><strong>{canExecute ? "Execution permission available" : "Preview only"}</strong></div>
+          <div>
+            <small>External AI execution</small>
+            <strong>{externalProviderReady ? "Enabled" : "Disabled"}</strong>
+          </div>
         </article>
         <article>
           <span className="is-blue"><Brain size={20} weight="duotone" /></span>
-          <div><small>Usage visibility</small><strong>{canViewUsage ? "Usage access available" : "Restricted"}</strong></div>
+          <div>
+            <small>Workspace access</small>
+            <strong>
+              {canViewUsage
+                ? canExecute
+                  ? "View + execute permissions"
+                  : "Read-only AI evidence"
+                : "AI usage evidence restricted"}
+            </strong>
+          </div>
         </article>
       </section>
 
-      {notice ? (
-        <div className="ak-model-settings-notice" role="status">
-          <CheckCircle size={17} weight="fill" />
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss notice"><X size={15} /></button>
+      {error ? (
+        <div className="ak-model-settings-notice" role="alert">
+          <WarningCircle size={17} weight="fill" />
+          <span>{error}</span>
         </div>
       ) : null}
 
@@ -134,131 +186,39 @@ export default function ModelSettingsPage() {
             <div>
               <span><Cpu size={19} weight="duotone" /></span>
               <div>
-                <h2>Default Models</h2>
-                <p>Workspace-level provider profiles used when backend connections are enabled.</p>
+                <h2>Live Model Evidence</h2>
+                <p>Current backend catalog state. These values are not editable from the browser.</p>
               </div>
             </div>
-            <Badge>{isDirty ? "Unsaved changes" : "Session saved"}</Badge>
+            <Badge>{loading ? "Loading" : "Read only"}</Badge>
           </header>
 
           <main>
             <div className="ak-model-settings-grid">
               <label>
                 <span>Text generation</span>
-                <select
-                  value={settings.textModel}
-                  onChange={(event) => setSettings({ ...settings, textModel: event.target.value })}
-                >
-                  <option>OpenAI-compatible default</option>
-                  <option>Anthropic-compatible default</option>
-                  <option>Google-compatible default</option>
-                  <option>Private model gateway</option>
+                <select disabled aria-disabled="true">
+                  <option>{textModelLabel}</option>
                 </select>
-                <small>Used for chat, writing and reasoning tasks.</small>
+                <small>{modelStatusLabel}</small>
               </label>
 
               <label>
                 <span>Image generation</span>
-                <select
-                  value={settings.imageModel}
-                  onChange={(event) => setSettings({ ...settings, imageModel: event.target.value })}
-                >
-                  <option>Image provider default</option>
-                  <option>Brand-safe image profile</option>
-                  <option>Private creative gateway</option>
+                <select disabled aria-disabled="true">
+                  <option>Not connected in current runtime</option>
                 </select>
-                <small>Provider access will be controlled by subscription and workspace policy.</small>
+                <small>No live image-provider model is exposed by the governed AI catalog.</small>
               </label>
 
               <label>
                 <span>Embeddings</span>
-                <select
-                  value={settings.embeddingModel}
-                  onChange={(event) => setSettings({ ...settings, embeddingModel: event.target.value })}
-                >
-                  <option>Embedding provider default</option>
-                  <option>High-accuracy retrieval profile</option>
-                  <option>Private vector gateway</option>
+                <select disabled aria-disabled="true">
+                  <option>Not connected in current runtime</option>
                 </select>
-                <small>Used for knowledge-base search and retrieval.</small>
+                <small>No live embedding-provider model is exposed by the governed AI catalog.</small>
               </label>
             </div>
-          </main>
-        </section>
-
-        <section className="ak-model-settings-card">
-          <header>
-            <div>
-              <span><Sparkle size={19} weight="duotone" /></span>
-              <div>
-                <h2>Model Parameters</h2>
-                <p>Control response style and output boundaries for this workspace.</p>
-              </div>
-            </div>
-          </header>
-
-          <main>
-            <label className="ak-model-settings-range">
-              <div>
-                <span>Creativity level</span>
-                <strong>{settings.creativity.toFixed(1)}</strong>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="1"
-                step="0.1"
-                value={settings.creativity}
-                onChange={(event) =>
-                  setSettings({ ...settings, creativity: Number(event.target.value) })
-                }
-              />
-              <small>Lower values are more consistent; higher values allow more variation.</small>
-            </label>
-
-            <div className="ak-model-settings-grid is-two">
-              <label>
-                <span>Maximum output tokens</span>
-                <select
-                  value={settings.maxTokens}
-                  onChange={(event) => setSettings({ ...settings, maxTokens: event.target.value })}
-                >
-                  <option value="2000">2,000</option>
-                  <option value="4000">4,000</option>
-                  <option value="8000">8,000</option>
-                  <option value="16000">16,000</option>
-                </select>
-                <small>Actual provider limits will be enforced by the backend.</small>
-              </label>
-
-              <label>
-                <span>Safety mode</span>
-                <select
-                  value={settings.safetyMode}
-                  onChange={(event) =>
-                    setSettings({
-                      ...settings,
-                      safetyMode: event.target.value as ModelSettings["safetyMode"]
-                    })
-                  }
-                >
-                  <option>Strict</option>
-                  <option>Balanced</option>
-                  <option>Flexible</option>
-                </select>
-                <small>Strict is recommended for company-wide default behavior.</small>
-              </label>
-            </div>
-
-            <label className="ak-model-settings-prompt">
-              <span>Default system prompt</span>
-              <textarea
-                rows={6}
-                value={settings.systemPrompt}
-                onChange={(event) => setSettings({ ...settings, systemPrompt: event.target.value })}
-              />
-              <small>Defines the default behavior, evidence standard and permission boundaries.</small>
-            </label>
           </main>
         </section>
 
@@ -267,29 +227,127 @@ export default function ModelSettingsPage() {
             <div>
               <span><ShieldCheck size={19} weight="duotone" /></span>
               <div>
+                <h2>Active Runtime Boundaries</h2>
+                <p>Evidence from the current model catalog and workspace routing policy.</p>
+              </div>
+            </div>
+          </header>
+
+          <main>
+            <div className="ak-model-settings-grid is-two">
+              <label>
+                <span>Active route</span>
+                <select disabled aria-disabled="true">
+                  <option>{routeLabel}</option>
+                </select>
+                <small>
+                  {activeRoute
+                    ? `Capability: ${activeRoute.capability_class}`
+                    : "No enabled route is currently available."}
+                </small>
+              </label>
+
+              <label>
+                <span>Maximum output tokens</span>
+                <select disabled aria-disabled="true">
+                  <option>{activeRoute?.max_output_tokens ?? activeModel?.max_output_tokens ?? 0}</option>
+                </select>
+                <small>Enforced by the live backend route/model boundary.</small>
+              </label>
+
+              <label>
+                <span>Context window</span>
+                <select disabled aria-disabled="true">
+                  <option>{activeModel?.context_window ?? 0}</option>
+                </select>
+                <small>Reported by the active backend model catalog entry.</small>
+              </label>
+
+              <label>
+                <span>Tool execution</span>
+                <select disabled aria-disabled="true">
+                  <option>{activeModel?.supports_tools ? "Supported" : "Disabled"}</option>
+                </select>
+                <small>External tools and business actions remain protected.</small>
+              </label>
+            </div>
+
+            <label className="ak-model-settings-prompt">
+              <span>Configuration boundary</span>
+              <textarea
+                rows={5}
+                readOnly
+                value={
+                  gateway?.safety_rules?.join("\n") ||
+                  "No editable workspace system prompt or provider configuration is persisted by this screen. Runtime instructions, routing and safety controls are enforced by the backend."
+                }
+              />
+              <small>Displayed from live gateway policy where access is available.</small>
+            </label>
+          </main>
+        </section>
+
+        <section className="ak-model-settings-card">
+          <header>
+            <div>
+              <span><ImageSquare size={19} weight="duotone" /></span>
+              <div>
                 <h2>Provider Connection Boundary</h2>
-                <p>Connection state is displayed clearly so preview controls are not mistaken for live setup.</p>
+                <p>Live provider catalog evidence with external-execution capability shown explicitly.</p>
               </div>
             </div>
           </header>
 
           <main className="ak-model-provider-list">
-            {providerProfiles.map((provider) => {
-              const Icon = provider.icon;
-              return (
-                <article key={provider.name}>
-                  <span><Icon size={20} weight="duotone" /></span>
-                  <div>
-                    <strong>{provider.name}</strong>
-                    <p>{provider.detail}</p>
-                  </div>
-                  <Badge>Not connected</Badge>
-                </article>
-              );
-            })}
+            {providers.length ? providers.map((provider) => (
+              <article key={provider.id}>
+                <span><Brain size={20} weight="duotone" /></span>
+                <div>
+                  <strong>{provider.display_name}</strong>
+                  <p>
+                    {provider.adapter_type} · {provider.external_execution
+                      ? "external execution capable"
+                      : "internal/non-external execution"}
+                  </p>
+                </div>
+                <Badge>
+                  {provider.external_execution
+                    ? provider.status
+                    : provider.status === "active"
+                      ? "Internal active"
+                      : provider.status}
+                </Badge>
+              </article>
+            )) : (
+              <article>
+                <span><WarningCircle size={20} weight="duotone" /></span>
+                <div>
+                  <strong>{loading ? "Loading provider catalog" : "No provider evidence available"}</strong>
+                  <p>
+                    {canViewUsage
+                      ? "The live backend did not return provider catalog entries."
+                      : "The current user does not have permission to view AI usage evidence."}
+                  </p>
+                </div>
+                <Badge>{loading ? "Loading" : "Read only"}</Badge>
+              </article>
+            )}
+
+            <article>
+              <span><ShieldCheck size={20} weight="duotone" /></span>
+              <div>
+                <strong>External provider execution</strong>
+                <p>
+                  {externalProviderReady
+                    ? "The backend currently reports external provider execution as enabled."
+                    : "No external provider network execution is enabled in the current runtime."}
+                </p>
+              </div>
+              <Badge>{externalProviderReady ? "Enabled" : "Not connected"}</Badge>
+            </article>
 
             <button type="button" disabled aria-disabled="true">
-              Provider connection opens in the backend integrations phase
+              External provider setup is deferred to the provider integration phase
             </button>
           </main>
         </section>
@@ -298,14 +356,15 @@ export default function ModelSettingsPage() {
           <div>
             <WarningCircle size={19} weight="duotone" />
             <p>
-              Save Preview stores settings only in this browser session. No secret,
-              provider, billing or external service is changed.
+              This screen is read-only live evidence. Model selection, API keys, billing,
+              routing changes and provider setup are intentionally unavailable until the
+              external-provider integration phase.
             </p>
           </div>
           <div>
-            <button type="button" onClick={restoreDefaults}>Restore Defaults</button>
-            <button type="button" onClick={discardChanges} disabled={!isDirty}>Discard</button>
-            <button type="button" onClick={savePreview} disabled={!isDirty}>Save Preview</button>
+            <button type="button" disabled aria-disabled="true">
+              Configuration changes unavailable
+            </button>
           </div>
         </section>
       </div>
