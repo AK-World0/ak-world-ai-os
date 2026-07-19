@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, EmailStr, Field
 
 
@@ -39,3 +41,23 @@ class AuthResponse(BaseModel):
 class MeResponse(BaseModel):
     user: UserSummary
     workspaces: list[WorkspaceSummary]
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=256)
+
+
+class RevokeSessionsRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+
+
+class AccountSecurityRead(BaseModel):
+    password_changed_at: datetime | None
+    access_token_minutes: int
+    all_sessions_revocable: bool = True
+
+
+class SecurityActionResponse(BaseModel):
+    ok: bool = True
+    reauthentication_required: bool = True

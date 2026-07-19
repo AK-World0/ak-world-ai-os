@@ -50,6 +50,14 @@ def get_current_user(
     user = load_user_with_memberships(db, str(payload["sub"]))
     if user is None or not user.is_active:
         raise credentials_error
+
+    try:
+        token_session_version = int(payload.get("sv"))
+    except (TypeError, ValueError):
+        raise credentials_error
+    if token_session_version != user.session_version:
+        raise credentials_error
+
     return user
 
 

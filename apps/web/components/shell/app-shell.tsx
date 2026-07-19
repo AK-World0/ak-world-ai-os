@@ -13,6 +13,7 @@ import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { Moon } from "@phosphor-icons/react/Moon";
 import { Pulse } from "@phosphor-icons/react/Pulse";
 import { SignOut } from "@phosphor-icons/react/SignOut";
+import { LockKey } from "@phosphor-icons/react/LockKey";
 import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { Sun } from "@phosphor-icons/react/Sun";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
@@ -672,6 +673,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       {workspaceContext.permissions.length} active permissions loaded from the backend.
                     </p>
                   </div>
+                  <Link href={`${base}/account-security`} className="dreams-live-secondary-link" onClick={() => setDrawer(null)}>
+                    <LockKey size={16} /> Account security
+                  </Link>
                   <Button variant="secondary" className="w-full" onClick={() => void logout()}>
                     <SignOut size={16} /> Sign out securely
                   </Button>
