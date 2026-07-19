@@ -16,6 +16,7 @@ import { VideoCamera } from "@phosphor-icons/react/VideoCamera";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Badge, Card, CardHeader, EmptyState, KpiCard, Notice, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
+import { CreatorWorkItemPanel } from "../../../../../components/creator-work-item-panel";
 import { apiFetch, formatRelativeTime } from "../../../../../lib/api-client";
 import type {
   AIExecutionRead,
@@ -78,6 +79,7 @@ export default function VideoStudioPage() {
   const { hasPermission } = useAuth();
 
   const canViewProjects = hasPermission("projects.view");
+  const canManageProjects = hasPermission("projects.manage");
   const canViewJobs = hasPermission("jobs.view");
   const canViewApprovals = hasPermission("approvals.view");
   const canViewAIUsage = hasPermission("ai.usage.view");
@@ -187,13 +189,26 @@ export default function VideoStudioPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link href={`${base}/projects`} className="inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-4 text-sm font-semibold transition hover:border-[var(--ak-brand-300)] hover:text-[var(--ak-brand-700)]"><Briefcase size={16} /> Open video delivery</Link>
-          <div aria-disabled="true" className="inline-flex min-h-10 cursor-not-allowed items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] px-4 text-sm font-semibold text-[var(--text-tertiary)]"><Plus size={16} /> New video project unavailable</div>
+          <div aria-disabled="true" className="inline-flex min-h-10 cursor-not-allowed items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] px-4 text-sm font-semibold text-[var(--text-tertiary)]"><Plus size={16} /> Video rendering unavailable</div>
         </div>
       </div>
+      <CreatorWorkItemPanel
+        workspace={workspace}
+        moduleKey="video"
+        moduleLabel="video production"
+        projects={projects}
+        canManage={canManageProjects}
+        defaultTitle="Video production brief"
+        defaultDescription="Persistent video production planning brief. This creates governed project/task evidence only; storyboarding, rendering, voiceover, subtitles, export and publishing remain unavailable."
+        labels={["video", "production", "media"]}
+        onProjectCreated={(project) => setProjects((current) => [project, ...current])}
+        onTaskCreated={(task) => setTasks((current) => [task, ...current])}
+      />
+
 
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Video evidence could not be loaded">{error}</Notice> : null}
       {!canViewProjects || !canViewJobs || !canViewApprovals || !canViewAIUsage || !canViewBrain ? <Notice tone="warning" icon={<LockKey size={19} />} title="Permission-limited evidence">This page only requests data allowed by your current role. Restricted sections stay empty instead of showing fabricated project, render, cost or media states.</Notice> : null}
-      <Notice tone="info" icon={<LockKey size={19} />} title="Governed video boundary">This sprint is read-only. Video projects, storyboards, rendering, voiceover, subtitles, media-library management, downloads, exports and publishing are not connected.</Notice>
+      <Notice tone="info" icon={<LockKey size={19} />} title="Governed video boundary">Persistent video delivery work items can now be created through the governed Projects & Tasks API. Dedicated video schemas, storyboards, rendering, voiceover, subtitles, media-library management, downloads, exports and publishing are not connected.</Notice>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard label="Open video work" value={canViewProjects ? String(openWork) : "Restricted"} change={canViewProjects ? `${videoProjects.length} projects · ${videoTasks.length} tasks` : "Requires projects.view"} icon={<Briefcase size={20} weight="duotone" />} />
@@ -238,7 +253,7 @@ export default function VideoStudioPage() {
         </Card>
         <Card>
           <CardHeader title="Unavailable video capabilities" description="These controls remain intentionally absent until dedicated media schemas, provider services and approval flows exist." />
-          <div className="grid gap-3 p-5 sm:grid-cols-2">{[["Video projects", "No create, edit, scene or timeline API"], ["Rendering pipeline", "No video generation, transcode or media-provider call"], ["Voice and subtitles", "No narration, subtitle generation or audio-mixing action"], ["Output delivery", "No preview, download, export or publishing action"]].map(([title, detail]) => <div key={title} className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] p-4"><div className="flex items-center gap-2"><LockKey size={17} className="text-[var(--text-tertiary)]" /><p className="text-sm font-semibold">{title}</p></div><p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{detail}</p></div>)}</div>
+          <div className="grid gap-3 p-5 sm:grid-cols-2">{[["Dedicated video objects", "No dedicated video schema, scene or timeline API; planning uses Projects & Tasks"], ["Rendering pipeline", "No video generation, transcode or media-provider call"], ["Voice and subtitles", "No narration, subtitle generation or audio-mixing action"], ["Output delivery", "No preview, download, export or publishing action"]].map(([title, detail]) => <div key={title} className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] p-4"><div className="flex items-center gap-2"><LockKey size={17} className="text-[var(--text-tertiary)]" /><p className="text-sm font-semibold">{title}</p></div><p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{detail}</p></div>)}</div>
         </Card>
       </div>
 

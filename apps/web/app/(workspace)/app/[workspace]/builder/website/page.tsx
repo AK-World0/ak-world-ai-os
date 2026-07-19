@@ -22,6 +22,7 @@ import { Stack } from "@phosphor-icons/react/Stack";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Badge, Card, CardHeader, KpiCard, Notice, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
+import { CreatorWorkItemPanel } from "../../../../../../components/creator-work-item-panel";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../../lib/api-client";
 import type {
   AIExecutionRead,
@@ -84,6 +85,7 @@ export default function WebsiteBuilderPage() {
   const { hasPermission } = useAuth();
 
   const canViewProjects = hasPermission("projects.view");
+  const canManageProjects = hasPermission("projects.manage");
   const canViewJobs = hasPermission("jobs.view");
   const canViewApprovals = hasPermission("approvals.view");
   const canViewAiUsage = hasPermission("ai.usage.view");
@@ -254,6 +256,19 @@ export default function WebsiteBuilderPage() {
           </Link>
         </div>
       </div>
+      <CreatorWorkItemPanel
+        workspace={workspace}
+        moduleKey="website-builder"
+        moduleLabel="website delivery"
+        projects={projects}
+        canManage={canManageProjects}
+        defaultTitle="Website delivery task"
+        defaultDescription="Persistent website delivery planning record. This creates governed project/task evidence only; it does not generate website source, connect domains, change hosting or deploy a site."
+        labels={["website", "builder", "web"]}
+        onProjectCreated={(project) => setProjects((current) => [project, ...current])}
+        onTaskCreated={(task) => setTasks((current) => [task, ...current])}
+      />
+
 
       {error ? (
         <Notice tone="danger" icon={<WarningCircle size={19} />} title="Website delivery evidence unavailable">
@@ -271,7 +286,8 @@ export default function WebsiteBuilderPage() {
       ) : null}
 
       <Notice tone="warning" icon={<LockKey size={19} />} title="Governed website-builder boundary">
-        This page is read-only. It does not create or edit source files, render a website build,
+        Persistent website delivery work items can now be created through the governed Projects & Tasks API.
+        Website output surfaces remain read-only: this module does not create or edit source files, render a website build,
         connect a domain, change hosting, publish content or deploy to staging or production.
         The visual concept below is explicitly reference-only and is not a persisted website artifact.
       </Notice>

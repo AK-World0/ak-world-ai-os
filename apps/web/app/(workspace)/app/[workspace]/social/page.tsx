@@ -20,6 +20,7 @@ import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { YoutubeLogo } from "@phosphor-icons/react/YoutubeLogo";
 import { Badge, Card, CardHeader, EmptyState, KpiCard, Notice, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
+import { CreatorWorkItemPanel } from "../../../../../components/creator-work-item-panel";
 import { apiFetch, formatRelativeTime } from "../../../../../lib/api-client";
 import type {
   AIExecutionRead,
@@ -100,6 +101,7 @@ export default function SocialMediaStudioPage() {
   const { hasPermission } = useAuth();
   const canViewRevenue = hasPermission("revenue.view");
   const canViewProjects = hasPermission("projects.view");
+  const canManageProjects = hasPermission("projects.manage");
   const canViewJobs = hasPermission("jobs.view");
   const canViewApprovals = hasPermission("approvals.view");
   const canViewAIUsage = hasPermission("ai.usage.view");
@@ -380,10 +382,23 @@ export default function SocialMediaStudioPage() {
             className="inline-flex min-h-10 cursor-not-allowed items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] px-4 text-sm font-semibold text-[var(--text-tertiary)]"
           >
             <Plus size={16} />
-            Content creation unavailable
+            Content generation unavailable
           </div>
         </div>
       </div>
+      <CreatorWorkItemPanel
+        workspace={workspace}
+        moduleKey="social"
+        moduleLabel="social content"
+        projects={projects}
+        canManage={canManageProjects}
+        defaultTitle="Social content work item"
+        defaultDescription="Persistent social content planning record. This creates governed project/task evidence only; content generation, platform scheduling, publishing and community replies remain unavailable."
+        labels={["social", "content"]}
+        onProjectCreated={(project) => setProjects((current) => [project, ...current])}
+        onTaskCreated={(task) => setTasks((current) => [task, ...current])}
+      />
+
 
       {error ? (
         <Notice tone="danger" icon={<WarningCircle size={19} />} title="Social evidence could not be loaded">
@@ -398,7 +413,7 @@ export default function SocialMediaStudioPage() {
       ) : null}
 
       <Notice tone="info" icon={<LockKey size={19} />} title="Governed social boundary">
-        This sprint is read-only. Content creation, platform scheduling, publishing, community replies, audience changes, paid promotion and external analytics are not connected.
+        Persistent social delivery work items can now be created through the governed Projects & Tasks API. Dedicated content generation, platform scheduling, publishing, community replies, audience changes, paid promotion and external analytics are not connected.
       </Notice>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
