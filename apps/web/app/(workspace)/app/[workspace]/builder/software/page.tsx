@@ -19,6 +19,7 @@ import { Stack } from "@phosphor-icons/react/Stack";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Badge, Card, CardHeader, KpiCard, Notice, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
+import { CreatorWorkItemPanel } from "../../../../../../components/creator-work-item-panel";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../../lib/api-client";
 import type {
   AIExecutionRead,
@@ -74,6 +75,7 @@ export default function SoftwareBuilderPage() {
   const { hasPermission } = useAuth();
 
   const canViewProjects = hasPermission("projects.view");
+  const canManageProjects = hasPermission("projects.manage");
   const canViewJobs = hasPermission("jobs.view");
   const canViewApprovals = hasPermission("approvals.view");
   const canViewAiUsage = hasPermission("ai.usage.view");
@@ -201,6 +203,19 @@ export default function SoftwareBuilderPage() {
           </Link>
         </div>
       </div>
+      <CreatorWorkItemPanel
+        workspace={workspace}
+        moduleKey="software-builder"
+        moduleLabel="software delivery"
+        projects={projects}
+        canManage={canManageProjects}
+        defaultTitle="Software delivery task"
+        defaultDescription="Persistent software delivery planning record. This creates governed project/task evidence only; it does not generate source code, modify repositories or deploy software."
+        labels={["software", "builder", "engineering"]}
+        onProjectCreated={(project) => setProjects((current) => [project, ...current])}
+        onTaskCreated={(task) => setTasks((current) => [task, ...current])}
+      />
+
 
       {error ? (
         <Notice tone="danger" icon={<WarningCircle size={19} />} title="Delivery evidence unavailable">
@@ -218,7 +233,8 @@ export default function SoftwareBuilderPage() {
       ) : null}
 
       <Notice tone="warning" icon={<LockKey size={19} />} title="Governed builder boundary">
-        This page is read-only. It does not generate source code, modify repositories, run tests,
+        Persistent delivery work items can now be created through the governed Projects & Tasks API.
+        Builder output surfaces remain read-only: this module does not generate source code, modify repositories, run tests,
         create releases or deploy software. Reference architecture and preview surfaces are explicitly
         labelled and are not persisted build artifacts.
       </Notice>

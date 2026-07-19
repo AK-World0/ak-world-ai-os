@@ -19,6 +19,7 @@ import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
 import { Badge, Card, CardHeader, EmptyState, KpiCard, Notice, Progress, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
+import { CreatorWorkItemPanel } from "../../../../../components/creator-work-item-panel";
 import { apiFetch, formatRelativeTime } from "../../../../../lib/api-client";
 import type {
   AIExecutionRead,
@@ -101,6 +102,7 @@ export default function CreativeStudioPage() {
 
   const { hasPermission } = useAuth();
   const canViewProjects = hasPermission("projects.view");
+  const canManageProjects = hasPermission("projects.manage");
   const canViewJobs = hasPermission("jobs.view");
   const canViewApprovals = hasPermission("approvals.view");
   const canViewAIUsage = hasPermission("ai.usage.view");
@@ -297,10 +299,23 @@ export default function CreativeStudioPage() {
             <Briefcase size={16} /> Open creative delivery
           </Link>
           <div aria-disabled="true" className="inline-flex min-h-10 cursor-not-allowed items-center gap-2 rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] px-4 text-sm font-semibold text-[var(--text-tertiary)]">
-            <Plus size={16} /> New creative brief unavailable
+            <Plus size={16} /> Creative generation unavailable
           </div>
         </div>
       </div>
+      <CreatorWorkItemPanel
+        workspace={workspace}
+        moduleKey="creative"
+        moduleLabel="creative"
+        projects={projects}
+        canManage={canManageProjects}
+        defaultTitle="Creative brief"
+        defaultDescription="Persistent creative planning brief. This creates governed project/task evidence only; image, copy, presentation, voice and asset generation remain unavailable."
+        labels={["creative", "design", "brief"]}
+        onProjectCreated={(project) => setProjects((current) => [project, ...current])}
+        onTaskCreated={(task) => setTasks((current) => [task, ...current])}
+      />
+
 
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Creative evidence could not be loaded">{error}</Notice> : null}
 
@@ -311,7 +326,7 @@ export default function CreativeStudioPage() {
       ) : null}
 
       <Notice tone="info" icon={<LockKey size={19} />} title="Governed creative boundary">
-        This sprint is read-only. Creative briefs, image or copy generation, presentation rendering, voice production, asset-library management, downloads and exports are not connected.
+        Persistent creative planning work items can now be created through the governed Projects & Tasks API. Dedicated image or copy generation, presentation rendering, voice production, asset-library management, downloads and exports are not connected.
       </Notice>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -447,7 +462,7 @@ export default function CreativeStudioPage() {
           <CardHeader title="Unavailable creative capabilities" description="Controls remain absent until dedicated schemas, media services and approval flows exist." />
           <div className="grid gap-3 p-5 sm:grid-cols-2">
             {[
-              ["Creative briefs", "No create, edit or version API"],
+              ["Dedicated creative objects", "No dedicated creative schema, version or asset API; planning uses Projects & Tasks"],
               ["Media generation", "No image, slide, copy, voice or audio generator"],
               ["Asset management", "No preview, crop, metadata, revision or library API"],
               ["Output delivery", "No render, download, export or publish action"]
