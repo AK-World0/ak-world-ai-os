@@ -8,6 +8,7 @@ from app.models import Membership, Permission, Role, Tenant, User
 from app.services.ai_gateway import ensure_ai_catalog
 from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscription
 from app.services.integrations import ensure_provider_catalog
+from app.services.operating_team import ensure_ak_world_operating_team
 from app.services.prompt_templates import ensure_prompt_template_catalog
 
 
@@ -232,6 +233,7 @@ def bootstrap_tenant_001(
     ensure_ai_catalog(db, tenant)
     ensure_provider_catalog(db)
     ensure_prompt_template_catalog(db, tenant)
+    ensure_ak_world_operating_team(db, tenant)
 
     db.commit()
     db.refresh(tenant)

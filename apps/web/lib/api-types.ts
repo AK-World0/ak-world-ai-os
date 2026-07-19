@@ -220,6 +220,27 @@ export interface AIEmployeeRead {
   updated_at: string;
 }
 
+export interface OperatingTeamMemberRead {
+  agent_key: string;
+  display_name: string;
+  role_title: string;
+  department: string;
+  status: string;
+  schedule_key: string;
+  schedule_enabled: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+}
+
+export interface OperatingTeamRead {
+  configured: boolean;
+  runtime_mode: string;
+  external_ai_connected: boolean;
+  outbound_enabled: boolean;
+  members: OperatingTeamMemberRead[];
+}
+
+
 export type ProjectStatus = "planned" | "active" | "on_hold" | "completed" | "archived";
 export type TaskStatus = "todo" | "in_progress" | "review" | "done" | "blocked";
 

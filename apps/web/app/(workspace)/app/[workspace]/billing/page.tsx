@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
 import { CreditCard } from "@phosphor-icons/react/CreditCard";
 import { LockKey } from "@phosphor-icons/react/LockKey";
@@ -22,7 +22,8 @@ function priceLabel(cents: number | null, cycle: "month" | "year") {
 export default function BillingPage() {
   const params = useParams<{ workspace: string }>();
   const workspace = params.workspace ?? "ak-world";
-  const { user, workspace: workspaceContext, refresh } = useAuth();
+  const router = useRouter();
+  const { user, workspace: workspaceContext, workspaces, refresh } = useAuth();
 
   const [summary, setSummary] = useState<BillingSummaryRead | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlanRead[]>([]);
@@ -210,6 +211,40 @@ export default function BillingPage() {
               <Button type="submit" disabled={acting === "onboard"}><Plus size={16} /> {acting === "onboard" ? "Creating workspace..." : "Create client workspace"}</Button>
             </div>
           </form>
+        </Card>
+      ) : null}
+
+      {user.is_platform_admin ? (
+        <Card>
+          <CardHeader
+            title="Client workspace management"
+            description="Switch between tenant-isolated client workspaces and review each workspace plan without mixing company data."
+            action={<Badge tone="info">{workspaces.length} accessible workspaces</Badge>}
+          />
+          <div className="divide-y divide-[var(--border-subtle)]">
+            {workspaces.map((item) => (
+              <div key={item.id} className="flex flex-col gap-3 p-5 md:flex-row md:items-center md:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-bold">{item.name}</p>
+                    {item.slug === "ak-world" ? <Badge tone="brand">Internal company</Badge> : <Badge>Client tenant</Badge>}
+                    <Badge tone={item.subscription_status === "active" ? "success" : "warning"}>{item.subscription_status}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    {item.tenant_number} · {item.plan_name ?? "Unconfigured plan"} · {item.allowed_modules.filter((key) => !key.endsWith("_api")).length} module surfaces
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant={item.slug === workspace ? "secondary" : undefined}
+                  disabled={item.slug === workspace}
+                  onClick={() => router.push(`/app/${encodeURIComponent(item.slug)}/home`)}
+                >
+                  {item.slug === workspace ? "Current workspace" : "Open workspace"}
+                </Button>
+              </div>
+            ))}
+          </div>
         </Card>
       ) : null}
 
