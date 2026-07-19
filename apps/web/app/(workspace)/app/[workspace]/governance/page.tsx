@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { ArrowsClockwise } from "@phosphor-icons/react/ArrowsClockwise";
 import { ChartLineUp } from "@phosphor-icons/react/ChartLineUp";
 import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
@@ -68,6 +68,7 @@ function resourceLabel(event: AuditEventRead) {
 
 export default function GovernancePage() {
   const params = useParams<{ workspace: string }>();
+  const router = useRouter();
   const workspace = params.workspace ?? "ak-world";
   const { hasPermission, workspace: workspaceContext } = useAuth();
   const canViewAudit = hasPermission("audit.view");
@@ -114,6 +115,30 @@ export default function GovernancePage() {
   const pendingApprovals = useMemo(() => approvals.filter((item) => item.status === "pending"), [approvals]);
   const resolvedApprovals = useMemo(() => approvals.filter((item) => item.status !== "pending"), [approvals]);
 
+  function exportAuditCsv() {
+    const rows = [
+      ["created_at", "actor_user_id", "action", "resource_type", "resource_id", "outcome"],
+      ...auditEvents.map((event) => [
+        event.created_at,
+        event.actor_user_id ?? "",
+        event.action,
+        event.resource_type,
+        event.resource_id ?? "",
+        event.outcome
+      ])
+    ];
+    const csv = rows.map((row) => row.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${workspace}-audit-evidence.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
   if (loading) {
     return (
       <div className="space-y-6">
@@ -133,7 +158,7 @@ export default function GovernancePage() {
         actions={
           <div className="ak-tail-governance-header-actions">
             <Button variant="secondary" onClick={() => void load()}><ArrowsClockwise size={16} /> Refresh</Button>
-            <Button variant="secondary" disabled className="disabled:!cursor-not-allowed disabled:!opacity-60"><Pulse size={16} /> Export unavailable</Button>
+            <Button variant="secondary" disabled={!canViewAudit || !auditEvents.length} onClick={exportAuditCsv}><Pulse size={16} /> Export CSV</Button>
           </div>
         }
       />
@@ -147,7 +172,7 @@ export default function GovernancePage() {
         </Notice>
       ) : null}
       <Notice tone="info" icon={<LockKey size={19} />} title="Governed safety boundary">
-        API-key management, active-session administration, permission changes, billing changes and evidence export are not exposed as live controls until their governed backend workflows are implemented.
+        Workspace membership and built-in role assignment are live through Team & Access, while provider secrets remain server-side and active-session administration is reserved for the final security-hardening batch.
       </Notice>
 
       <div className="ak-tail-governance-kpis">
@@ -161,8 +186,8 @@ export default function GovernancePage() {
         <Card className="ak-tail-governance-access">
           <CardHeader
             title="Human & AI access model"
-            description="Policy reference showing intended identity, scope and autonomy boundaries. It is not a live role assignment editor."
-            action={<Button variant="secondary" disabled className="disabled:!cursor-not-allowed disabled:!opacity-60"><Key size={15} /> Permission console unavailable</Button>}
+            description="Policy reference plus a live tenant-scoped member and built-in role administration surface."
+            action={<Button variant="secondary" onClick={() => router.push(`/app/${encodeURIComponent(workspace)}/team-access`)}><Key size={15} /> Open Team & Access</Button>}
           />
           <div className="overflow-x-auto">
             <table className="min-w-full text-left text-sm">
@@ -252,7 +277,7 @@ export default function GovernancePage() {
             <div className="ak-tail-governance-control"><CheckCircle size={19} /><div><p>Secrets remain masked</p><span>Credential payloads must not appear in normal logs, audit summaries or agent prompts.</span></div></div>
             <div className="ak-tail-governance-control"><WarningCircle size={19} /><div><p>Critical actions require approval</p><span>Payments, destructive changes, billing/security changes and protected production actions cannot auto-execute.</span></div></div>
             <div className="ak-tail-governance-control"><Robot size={19} /><div><p>Agent and automation pause boundary</p><span>Runtime controls preserve configuration and audit history when execution is paused.</span></div></div>
-            <div className="ak-tail-governance-control"><LockKey size={19} /><div><p>Unavailable controls stay disabled</p><span>API keys, sessions, permission writes, billing changes and exports are not presented as active workflows.</span></div></div>
+            <div className="ak-tail-governance-control"><LockKey size={19} /><div><p>Restricted controls stay server-governed</p><span>Provider secrets and active-session administration remain server-controlled; membership, audit export and billing controls stay permission-gated.</span></div></div>
           </div>
         </Card>
       </div>

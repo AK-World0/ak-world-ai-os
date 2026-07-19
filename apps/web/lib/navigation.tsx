@@ -50,7 +50,8 @@ export const navigationGroups: NavigationGroup[] = [
     label: "System Control",
     items: [
       { label: "Approval Center", href: "/approvals", icon: Gavel },
-      { label: "Job / Run Center", href: "/jobs", icon: Pulse }
+      { label: "Job / Run Center", href: "/jobs", icon: Pulse },
+      { label: "Team & Access", href: "/team-access", icon: ShieldCheck }
     ]
   },
   {

@@ -39,10 +39,33 @@ SAFE_HANDLER_KEYS = {
     "internal.system_snapshot",
     "internal.safe_fail_once",
     "internal.agent_operational_review",
+    "internal.workflow_evidence_review",
     "brain.ingest_document",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
+
+
+
+
+USER_CONFIGURABLE_HANDLER_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "handler_key": "internal.workflow_evidence_review",
+        "display_name": "Governed evidence review",
+        "description": "Creates a tenant-scoped operational evidence digest without external actions.",
+        "metadata_fields": ["focus"],
+        "allowed_focus": ["operations", "revenue", "customer", "executive"],
+        "external_execution": False,
+    },
+    {
+        "handler_key": "internal.system_snapshot",
+        "display_name": "System snapshot",
+        "description": "Captures tenant-scoped workforce, project, task, Company Brain and audit counts.",
+        "metadata_fields": [],
+        "allowed_focus": [],
+        "external_execution": False,
+    },
+)
 
 
 class ControlledJobError(RuntimeError):
@@ -108,6 +131,65 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             evidence={"handler": job.handler_key, "retry_verified": True},
         )
 
+
+    if job.handler_key == "internal.workflow_evidence_review":
+        focus = str(job.run_metadata.get("focus") or "operations").strip().lower()
+        allowed_focus = {"operations", "revenue", "customer", "executive"}
+        if focus not in allowed_focus:
+            raise ControlledJobError(f"Unsupported workflow evidence focus: {focus}")
+
+        def count_status(model: type[Any], field: Any, values: set[str]) -> int:
+            return int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(model)
+                    .where(model.tenant_id == job.tenant_id, field.in_(values))
+                )
+                or 0
+            )
+
+        evidence: dict[str, Any] = {
+            "focus": focus,
+            "generated_at": utc_now().isoformat(),
+            "external_execution": False,
+            "outbound_enabled": False,
+        }
+        if focus in {"operations", "executive"}:
+            evidence.update({
+                "projects": _count(db, Project, job.tenant_id),
+                "tasks": _count(db, WorkTask, job.tenant_id),
+                "pending_approvals": count_status(ApprovalRequest, ApprovalRequest.status, {"pending"}),
+                "active_jobs": count_status(JobRun, JobRun.status, {"queued", "scheduled", "running", "waiting_approval"}),
+            })
+        if focus in {"revenue", "executive"}:
+            evidence.update({
+                "revenue_signals": _count(db, RevenueSignal, job.tenant_id),
+                "leads": _count(db, RevenueLead, job.tenant_id),
+                "accounts": _count(db, RevenueAccount, job.tenant_id),
+                "opportunities": _count(db, RevenueOpportunity, job.tenant_id),
+                "followups": _count(db, RevenueFollowUp, job.tenant_id),
+            })
+        if focus in {"customer", "executive"}:
+            evidence.update({
+                "conversations": _count(db, CustomerConversation, job.tenant_id),
+                "upcoming_calendar_events": int(
+                    db.scalar(
+                        select(func.count())
+                        .select_from(CalendarEventMirror)
+                        .where(
+                            CalendarEventMirror.tenant_id == job.tenant_id,
+                            CalendarEventMirror.start_at >= utc_now(),
+                        )
+                    )
+                    or 0
+                ),
+            })
+
+        return HandlerResult(
+            message=f"Governed {focus} workflow evidence review completed.",
+            result={"focus": focus, "evidence": evidence, "external_execution": False, "outbound_enabled": False},
+            evidence=evidence,
+        )
 
     if job.handler_key == "internal.agent_operational_review":
         agent_key = str(job.run_metadata.get("agent_key") or "").strip()
@@ -432,7 +514,7 @@ def materialize_due_schedules(db: Session, *, now: datetime | None = None) -> li
                 approval_request_id=approval.id if approval else None,
                 max_attempts=schedule.max_attempts,
                 next_run_at=occurrence,
-                run_metadata={**schedule.job_payload, "schedule_id": schedule.id},
+                run_metadata={**(schedule.job_payload or {}), "schedule_id": schedule.id},
             )
             db.add(job)
             db.flush()

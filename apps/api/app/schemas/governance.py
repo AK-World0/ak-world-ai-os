@@ -122,6 +122,15 @@ class RuntimeRead(BaseModel):
     workers: list[WorkerHeartbeatRead]
 
 
+class SafeHandlerRead(BaseModel):
+    handler_key: str
+    display_name: str
+    description: str
+    metadata_fields: list[str] = Field(default_factory=list)
+    allowed_focus: list[str] = Field(default_factory=list)
+    external_execution: bool = False
+
+
 class ScheduleCreate(BaseModel):
     schedule_key: str = Field(min_length=3, max_length=160)
     name: str = Field(min_length=3, max_length=220)
@@ -133,6 +142,15 @@ class ScheduleCreate(BaseModel):
     max_attempts: int = Field(default=3, ge=1, le=20)
     requires_approval: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=3, max_length=220)
+    interval_seconds: int | None = Field(default=None, ge=60, le=31_536_000)
+    enabled: bool | None = None
+    requires_approval: bool | None = None
+    max_attempts: int | None = Field(default=None, ge=1, le=20)
+    metadata: dict[str, Any] | None = None
 
 
 class ScheduleAction(BaseModel):

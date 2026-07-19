@@ -39,6 +39,28 @@ export interface WorkspaceContext {
   limits: Record<string, number | null>;
 }
 
+
+
+export interface WorkspaceRoleRead {
+  id: string;
+  code: "owner" | "admin" | "manager" | "member" | "viewer";
+  name: string;
+  description: string;
+  permission_codes: string[];
+}
+
+export interface WorkspaceMemberRead {
+  membership_id: string;
+  user_id: string;
+  email: string;
+  full_name: string;
+  role_code: "owner" | "admin" | "manager" | "member" | "viewer";
+  role_name: string;
+  status: string;
+  is_platform_admin: boolean;
+  created_at: string;
+}
+
 export interface SubscriptionPlanRead {
   code: string;
   name: string;
@@ -201,6 +223,17 @@ export interface JobRuntimeRead {
   broker_detail: string;
   queue_name: string;
   workers: WorkerHeartbeatRead[];
+}
+
+
+
+export interface SafeHandlerRead {
+  handler_key: string;
+  display_name: string;
+  description: string;
+  metadata_fields: string[];
+  allowed_focus: string[];
+  external_execution: boolean;
 }
 
 export interface JobScheduleRead {
