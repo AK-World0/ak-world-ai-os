@@ -32,11 +32,39 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = 20
     ai_max_input_chars: int = 12000
     ai_external_providers_enabled: bool = False
+    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google"] = "internal"
+    openai_enabled: bool = False
+    openai_api_key: str = ""
+    openai_api_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = ""
+    openai_context_window: int = Field(default=0, ge=0)
+    anthropic_enabled: bool = False
+    anthropic_api_key: str = ""
+    anthropic_api_base_url: str = "https://api.anthropic.com/v1"
+    anthropic_model: str = ""
+    anthropic_context_window: int = Field(default=0, ge=0)
+    anthropic_version: str = "2023-06-01"
+    google_ai_enabled: bool = False
+    google_ai_api_key: str = ""
+    google_ai_api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    google_ai_model: str = ""
+    google_ai_context_window: int = Field(default=0, ge=0)
+    public_base_url: str = "http://localhost:3000"
     paypal_enabled: bool = False
     paypal_environment: Literal["sandbox", "live"] = "sandbox"
     paypal_client_id: str = ""
     paypal_client_secret: str = ""
     paypal_webhook_id: str = ""
+    paypal_starter_monthly_plan_id: str = ""
+    paypal_starter_annual_plan_id: str = ""
+    paypal_growth_monthly_plan_id: str = ""
+    paypal_growth_annual_plan_id: str = ""
+    paypal_professional_monthly_plan_id: str = ""
+    paypal_professional_annual_plan_id: str = ""
+    paypal_business_monthly_plan_id: str = ""
+    paypal_business_annual_plan_id: str = ""
+    paypal_enterprise_monthly_plan_id: str = ""
+    paypal_enterprise_annual_plan_id: str = ""
     integration_secret_key: str = "dev-integration-secret-change-me"
     integration_webhook_replay_window_seconds: int = 300
     gmail_live_readonly_enabled: bool = False
@@ -113,6 +141,24 @@ class Settings(BaseSettings):
                 raise ValueError("CORS origins must use HTTPS in staging and production")
             if not self.trusted_hosts:
                 raise ValueError("TRUSTED_HOSTS must contain at least one host")
+        if self.ai_external_providers_enabled:
+            provider_ready = {
+                "openai": self.openai_enabled and bool(self.openai_api_key and self.openai_model),
+                "anthropic": self.anthropic_enabled and bool(self.anthropic_api_key and self.anthropic_model),
+                "google": self.google_ai_enabled and bool(self.google_ai_api_key and self.google_ai_model),
+            }
+            if self.ai_primary_text_provider == "internal":
+                raise ValueError("AI_PRIMARY_TEXT_PROVIDER must select an external provider when AI_EXTERNAL_PROVIDERS_ENABLED=true")
+            if not provider_ready.get(self.ai_primary_text_provider, False):
+                raise ValueError("Selected AI primary text provider is not fully configured")
+        if self.openai_enabled and (not self.openai_api_key or not self.openai_model):
+            raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY and OPENAI_MODEL")
+        if self.anthropic_enabled and (not self.anthropic_api_key or not self.anthropic_model):
+            raise ValueError("ANTHROPIC_ENABLED requires ANTHROPIC_API_KEY and ANTHROPIC_MODEL")
+        if self.google_ai_enabled and (not self.google_ai_api_key or not self.google_ai_model):
+            raise ValueError("GOOGLE_AI_ENABLED requires GOOGLE_AI_API_KEY and GOOGLE_AI_MODEL")
+        if self.app_env in {"staging", "production"} and not self.public_base_url.startswith("https://"):
+            raise ValueError("PUBLIC_BASE_URL must use HTTPS in staging and production")
         if self.paypal_enabled:
             if not self.paypal_client_id or not self.paypal_client_secret or not self.paypal_webhook_id:
                 raise ValueError("PayPal billing requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET and PAYPAL_WEBHOOK_ID")

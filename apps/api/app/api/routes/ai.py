@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, KnowledgeCitation
 from app.schemas.ai import AIExecutionCreate, AIExecutionRead, AIGatewayStatus, AIModelRead, AIProviderRead, AIRoutePolicyRead, AIUsageSummary
-from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis, usage_summary
+from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis, external_provider_execution_enabled, usage_summary
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
 
@@ -36,7 +36,24 @@ def serialize_execution(db: Session, item: AIExecution) -> AIExecutionRead:
 
 @router.get("/status", response_model=AIGatewayStatus)
 def gateway_status(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))]) -> AIGatewayStatus:
-    return AIGatewayStatus(gateway_status="safe_internal_only", safe_task_types=["text.safe_analysis", "text.company_brain_analysis"], external_provider_execution_enabled=False, provider_count=int(db.scalar(select(func.count()).select_from(AIProvider)) or 0), active_provider_count=int(db.scalar(select(func.count()).select_from(AIProvider).where(AIProvider.status == "active")) or 0), model_count=int(db.scalar(select(func.count()).select_from(AIModelCatalog)) or 0), active_model_count=int(db.scalar(select(func.count()).select_from(AIModelCatalog).where(AIModelCatalog.status == "active")) or 0), routing_policy_count=int(db.scalar(select(func.count()).select_from(AIRoutePolicy).where(AIRoutePolicy.tenant_id == access.membership.tenant_id, AIRoutePolicy.enabled.is_(True))) or 0), safety_rules=["No external provider network call is enabled.", "Permission-aware Company Brain retrieval is available only from approved, indexed sources with citations.", "No tools, browser actions, messaging, publishing, purchases or destructive actions are available.", "Inputs are stored as a hash and short preview; full prompt persistence is disabled.", "Every successful execution creates token and estimated-cost ledger records plus an audit event."])
+    external_enabled = external_provider_execution_enabled()
+    return AIGatewayStatus(
+        gateway_status="external_text_ready" if external_enabled else "safe_internal_only",
+        safe_task_types=["text.safe_analysis", "text.company_brain_analysis"],
+        external_provider_execution_enabled=external_enabled,
+        provider_count=int(db.scalar(select(func.count()).select_from(AIProvider)) or 0),
+        active_provider_count=int(db.scalar(select(func.count()).select_from(AIProvider).where(AIProvider.status == "active")) or 0),
+        model_count=int(db.scalar(select(func.count()).select_from(AIModelCatalog)) or 0),
+        active_model_count=int(db.scalar(select(func.count()).select_from(AIModelCatalog).where(AIModelCatalog.status == "active")) or 0),
+        routing_policy_count=int(db.scalar(select(func.count()).select_from(AIRoutePolicy).where(AIRoutePolicy.tenant_id == access.membership.tenant_id, AIRoutePolicy.enabled.is_(True))) or 0),
+        safety_rules=[
+            "External model calls are allowed only when the global provider gate and a fully configured primary text provider are both enabled." if external_enabled else "No external provider network call is enabled.",
+            "Permission-aware Company Brain retrieval is available only from approved, indexed sources with citations.",
+            "Model providers receive text context only; browser actions, messaging, publishing, purchases and destructive tools remain unavailable.",
+            "Inputs are stored as a hash and short preview; full prompt persistence is disabled.",
+            "Successful executions create provider/model usage ledger records and an audit event. Monetary cost remains unpriced until current provider rates are explicitly configured.",
+        ],
+    )
 
 
 @router.get("/providers", response_model=list[AIProviderRead])

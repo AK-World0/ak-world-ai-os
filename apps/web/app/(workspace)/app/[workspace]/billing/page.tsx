@@ -12,7 +12,7 @@ import { Badge, Button, Card, CardHeader, Input, Notice, Skeleton } from "@ak-wo
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch } from "../../../../../lib/api-client";
 import { moduleLabel } from "../../../../../lib/entitlements";
-import type { BillingSummaryRead, SubscriptionPlanRead, WorkspaceSummary } from "../../../../../lib/api-types";
+import type { BillingSummaryRead, PayPalCheckoutRead, SubscriptionPlanRead, WorkspaceSummary } from "../../../../../lib/api-types";
 
 function priceLabel(cents: number | null, cycle: "month" | "year") {
   if (cents == null) return "Pricing to be configured";
@@ -83,6 +83,25 @@ export default function BillingPage() {
     }
   }
 
+  async function beginPaypalCheckout(planCode: string, billingCycle: "monthly" | "annual" = "monthly") {
+    setActing(`paypal-${planCode}-${billingCycle}`);
+    setMessage(null);
+    setError(null);
+    try {
+      const checkout = await apiFetch<PayPalCheckoutRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/checkout/paypal`,
+        {
+          method: "POST",
+          body: JSON.stringify({ plan_code: planCode, billing_cycle: billingCycle })
+        }
+      );
+      window.location.assign(checkout.approval_url);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to start PayPal checkout.");
+      setActing(null);
+    }
+  }
+
   async function onboardWorkspace(event: FormEvent) {
     event.preventDefault();
     setActing("onboard");
@@ -124,7 +143,7 @@ export default function BillingPage() {
         </div>
         <h1 className="mt-3 text-2xl font-bold tracking-tight md:text-3xl">Plan & Billing</h1>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--text-secondary)]">
-          Review the current workspace subscription, module entitlements and PayPal readiness. Pricing and live PayPal checkout remain disabled until approved credentials and plan IDs are configured.
+          Review the current workspace subscription, module entitlements and PayPal readiness. Live checkout activates only when approved PayPal credentials, verified webhook configuration and plan IDs are present.
         </p>
       </div>
 
@@ -180,7 +199,15 @@ export default function BillingPage() {
                   <Button className="mt-4 w-full" variant={current ? "secondary" : undefined} disabled={current || acting === plan.code} onClick={() => void assignPlan(plan.code)}>
                     {acting === plan.code ? "Updating..." : current ? "Current plan" : "Assign for testing"}
                   </Button>
-                ) : null}
+                ) : (
+                  <Button
+                    className="mt-4 w-full"
+                    disabled={!summary?.live_checkout_available || acting === `paypal-${plan.code}-monthly`}
+                    onClick={() => void beginPaypalCheckout(plan.code, "monthly")}
+                  >
+                    {acting === `paypal-${plan.code}-monthly` ? "Opening PayPal..." : summary?.live_checkout_available ? "Subscribe with PayPal" : "PayPal setup pending"}
+                  </Button>
+                )}
               </div>
             );
           })}
@@ -264,7 +291,7 @@ export default function BillingPage() {
       <Card>
         <CardHeader title="Commercial safety boundary" description="This batch activates plan-aware access and onboarding foundations without fabricating payment success." />
         <div className="p-5 text-sm leading-6 text-[var(--text-secondary)]">
-          Subscription lifecycle states, quota evidence and the provider-event ledger are active. Real PayPal checkout, verified webhooks, renewals and automatic payment-driven activation will be enabled only after approved credentials, live plan IDs and signature verification are configured.
+          Subscription lifecycle states, quota evidence and the provider-event ledger are active. The server-side PayPal checkout and verified webhook flow are wired but remain configuration-gated; no payment-driven entitlement change occurs before a verified provider event is processed.
         </div>
       </Card>
     </div>

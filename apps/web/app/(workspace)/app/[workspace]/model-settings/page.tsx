@@ -121,8 +121,7 @@ export default function ModelSettingsPage() {
           <Badge tone="brand">Dreams AI Suite</Badge>
           <h1>Model Settings</h1>
           <p>
-            Live, read-only evidence from the governed AI gateway. Provider, model and
-            routing changes remain unavailable until the external-provider integration phase.
+            Live, read-only evidence from the governed AI gateway. External providers are configuration-gated and activate only through secure server-side environment settings.
           </p>
         </div>
         <article>
@@ -258,9 +257,9 @@ export default function ModelSettingsPage() {
               <label>
                 <span>Context window</span>
                 <select disabled aria-disabled="true">
-                  <option>{activeModel?.context_window ?? 0}</option>
+                  <option>{activeModel?.context_window ? activeModel.context_window : "Not configured"}</option>
                 </select>
-                <small>Reported by the active backend model catalog entry.</small>
+                <small>Shown only when the exact selected model context window is explicitly configured server-side.</small>
               </label>
 
               <label>
@@ -347,7 +346,7 @@ export default function ModelSettingsPage() {
             </article>
 
             <button type="button" disabled aria-disabled="true">
-              External provider setup is deferred to the provider integration phase
+              External provider setup is available through secure server-side configuration
             </button>
           </main>
         </section>
@@ -356,9 +355,7 @@ export default function ModelSettingsPage() {
           <div>
             <WarningCircle size={19} weight="duotone" />
             <p>
-              This screen is read-only live evidence. Model selection, API keys, billing,
-              routing changes and provider setup are intentionally unavailable until the
-              external-provider integration phase.
+              This screen is read-only live evidence. API keys and provider routing are intentionally configured on the server, never exposed or edited in the browser.
             </p>
           </div>
           <div>

@@ -110,3 +110,23 @@ class PayPalReadiness(BaseModel):
     lifecycle_event_ledger_ready: bool
     webhook_verification_ready: bool
     message: str
+
+class PayPalCheckoutCreate(BaseModel):
+    plan_code: PlanCode
+    billing_cycle: Literal["monthly", "annual"] = "monthly"
+
+
+class PayPalCheckoutRead(BaseModel):
+    provider_subscription_id: str
+    provider_status: str
+    plan_code: str
+    billing_cycle: str
+    approval_url: str
+
+
+class PayPalWebhookAck(BaseModel):
+    accepted: bool
+    verification_status: str
+    provider_event_id: str | None = None
+    provider_event_type: str | None = None
+    processing_status: str

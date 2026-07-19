@@ -87,6 +87,15 @@ export interface BillingSummaryRead {
   paypal_webhook_verification_ready: boolean;
 }
 
+
+export interface PayPalCheckoutRead {
+  provider_subscription_id: string;
+  provider_status: string;
+  plan_code: string;
+  billing_cycle: "monthly" | "annual";
+  approval_url: string;
+}
+
 export interface PlatformTenantRead {
   id: string;
   tenant_number: string;

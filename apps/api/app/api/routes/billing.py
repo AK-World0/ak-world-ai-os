@@ -2,105 +2,512 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import or_, select
 
 from app.core.config import get_settings
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import Membership, PlanEntitlement, Role, SubscriptionEvent, SubscriptionPlan, Tenant, TenantSubscription, User
-from app.schemas.billing import AdminProviderEventRequest, AdminSubscriptionUpdate, BillingSummary, PlanRead, PlatformTenantRead, QuotaRead, SubscriptionEventRead, SubscriptionRead
+from app.schemas.billing import (
+    AdminProviderEventRequest,
+    AdminSubscriptionUpdate,
+    BillingSummary,
+    PayPalCheckoutCreate,
+    PayPalCheckoutRead,
+    PayPalWebhookAck,
+    PlanRead,
+    PlatformTenantRead,
+    QuotaRead,
+    SubscriptionEventRead,
+    SubscriptionRead,
+)
 from app.services.audit import record_audit_event
 from app.services.entitlements import ensure_plan_catalog, get_entitlement_snapshot
+from app.services.paypal_billing import (
+    PAYPAL_EVENT_MAP,
+    PayPalBillingError,
+    PayPalClient,
+    paypal_checkout_ready,
+    paypal_plan_id,
+)
 from app.services.quotas import get_quota_snapshot
-from app.services.subscription_lifecycle import apply_admin_subscription_update, process_verified_subscription_event
+from app.services.subscription_lifecycle import (
+    apply_admin_subscription_update,
+    process_verified_subscription_event,
+    record_subscription_event,
+)
 
 router = APIRouter(prefix="/workspaces/{workspace}/billing", tags=["billing"])
+public_router = APIRouter(prefix="/billing/webhooks", tags=["billing-webhooks"])
 settings = get_settings()
+
 
 def _require_platform_admin(access: WorkspaceAccess) -> None:
     if not access.user.is_platform_admin:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="AK World platform administrator access required")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="AK World platform administrator access required",
+        )
+
 
 def serialize_plan(db: DbSession, item: SubscriptionPlan) -> PlanRead:
-    snapshot_modules = [row.module_key for row in db.scalars(select(PlanEntitlement).where(PlanEntitlement.plan_id == item.id, PlanEntitlement.enabled.is_(True)).order_by(PlanEntitlement.module_key)).all()]
-    return PlanRead(code=item.code, name=item.name, description=item.description, status=item.status, sort_order=item.sort_order, monthly_price_cents=item.monthly_price_cents, annual_price_cents=item.annual_price_cents, limits={"users": item.user_limit, "agents": item.agent_limit, "integrations": item.integration_limit, "ai_credits_monthly": item.ai_credits_monthly, "storage_mb": item.storage_mb}, allowed_modules=snapshot_modules, pricing_status=str(item.plan_metadata.get("pricing_status", "configure_before_launch")))
+    snapshot_modules = [
+        row.module_key
+        for row in db.scalars(
+            select(PlanEntitlement)
+            .where(PlanEntitlement.plan_id == item.id, PlanEntitlement.enabled.is_(True))
+            .order_by(PlanEntitlement.module_key)
+        ).all()
+    ]
+    return PlanRead(
+        code=item.code,
+        name=item.name,
+        description=item.description,
+        status=item.status,
+        sort_order=item.sort_order,
+        monthly_price_cents=item.monthly_price_cents,
+        annual_price_cents=item.annual_price_cents,
+        limits={
+            "users": item.user_limit,
+            "agents": item.agent_limit,
+            "integrations": item.integration_limit,
+            "ai_credits_monthly": item.ai_credits_monthly,
+            "storage_mb": item.storage_mb,
+        },
+        allowed_modules=snapshot_modules,
+        pricing_status=str(item.plan_metadata.get("pricing_status", "configure_before_launch")),
+    )
+
 
 def serialize_subscription(item: TenantSubscription, plan: SubscriptionPlan) -> SubscriptionRead:
-    return SubscriptionRead(id=item.id, tenant_id=item.tenant_id, plan_code=plan.code, plan_name=plan.name, status=item.status, billing_cycle=item.billing_cycle, provider=item.provider, provider_customer_id=item.provider_customer_id, provider_subscription_id=item.provider_subscription_id, current_period_start=item.current_period_start, current_period_end=item.current_period_end, cancel_at_period_end=item.cancel_at_period_end)
+    return SubscriptionRead(
+        id=item.id,
+        tenant_id=item.tenant_id,
+        plan_code=plan.code,
+        plan_name=plan.name,
+        status=item.status,
+        billing_cycle=item.billing_cycle,
+        provider=item.provider,
+        provider_customer_id=item.provider_customer_id,
+        provider_subscription_id=item.provider_subscription_id,
+        current_period_start=item.current_period_start,
+        current_period_end=item.current_period_end,
+        cancel_at_period_end=item.cancel_at_period_end,
+    )
+
 
 def serialize_quota(db: DbSession, tenant_id: str) -> QuotaRead:
     quota = get_quota_snapshot(db, tenant_id)
     return QuotaRead(limits=quota.limits, usage=quota.usage, remaining=quota.remaining)
 
+
 def serialize_event(item: SubscriptionEvent) -> SubscriptionEventRead:
-    return SubscriptionEventRead(id=item.id, tenant_id=item.tenant_id, subscription_id=item.subscription_id, provider=item.provider, provider_event_id=item.provider_event_id, event_type=item.event_type, processing_status=item.processing_status, payload_hash=item.payload_hash, occurred_at=item.occurred_at, processed_at=item.processed_at, created_at=item.created_at)
+    return SubscriptionEventRead(
+        id=item.id,
+        tenant_id=item.tenant_id,
+        subscription_id=item.subscription_id,
+        provider=item.provider,
+        provider_event_id=item.provider_event_id,
+        event_type=item.event_type,
+        processing_status=item.processing_status,
+        payload_hash=item.payload_hash,
+        occurred_at=item.occurred_at,
+        processed_at=item.processed_at,
+        created_at=item.created_at,
+    )
+
 
 def build_billing_summary(db: DbSession, tenant_id: str) -> BillingSummary:
-    ensure_plan_catalog(db)
+    plans = ensure_plan_catalog(db)
     snapshot = get_entitlement_snapshot(db, tenant_id)
-    row = db.execute(select(TenantSubscription, SubscriptionPlan).join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id).where(TenantSubscription.tenant_id == tenant_id)).first()
+    row = db.execute(
+        select(TenantSubscription, SubscriptionPlan)
+        .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+        .where(TenantSubscription.tenant_id == tenant_id)
+    ).first()
     subscription = serialize_subscription(row[0], row[1]) if row else None
     plan = serialize_plan(db, row[1]) if row else None
     paypal_configured = bool(settings.paypal_client_id and settings.paypal_client_secret and settings.paypal_webhook_id)
-    return BillingSummary(subscription=subscription, plan=plan, allowed_modules=sorted(snapshot.allowed_modules), limits=snapshot.limits, quotas=serialize_quota(db, tenant_id), paypal_enabled=settings.paypal_enabled, paypal_environment=settings.paypal_environment, paypal_configured=paypal_configured, live_checkout_available=settings.paypal_enabled and paypal_configured, lifecycle_event_ledger_ready=True, paypal_webhook_verification_ready=False)
+    paypal_ready = paypal_checkout_ready(settings, list(plans.values()))
+    return BillingSummary(
+        subscription=subscription,
+        plan=plan,
+        allowed_modules=sorted(snapshot.allowed_modules),
+        limits=snapshot.limits,
+        quotas=serialize_quota(db, tenant_id),
+        paypal_enabled=settings.paypal_enabled,
+        paypal_environment=settings.paypal_environment,
+        paypal_configured=paypal_configured,
+        live_checkout_available=paypal_ready,
+        lifecycle_event_ledger_ready=True,
+        paypal_webhook_verification_ready=bool(settings.paypal_enabled and paypal_configured),
+    )
+
 
 @router.get("/plans", response_model=list[PlanRead])
-def list_plans(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))]) -> list[PlanRead]:
-    ensure_plan_catalog(db); db.flush()
-    items = db.scalars(select(SubscriptionPlan).where(SubscriptionPlan.status == "active", SubscriptionPlan.is_public.is_(True)).order_by(SubscriptionPlan.sort_order)).all()
+def list_plans(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+) -> list[PlanRead]:
+    del access
+    ensure_plan_catalog(db)
+    db.flush()
+    items = db.scalars(
+        select(SubscriptionPlan)
+        .where(SubscriptionPlan.status == "active", SubscriptionPlan.is_public.is_(True))
+        .order_by(SubscriptionPlan.sort_order)
+    ).all()
     return [serialize_plan(db, item) for item in items]
 
+
 @router.get("/summary", response_model=BillingSummary)
-def billing_summary(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))]) -> BillingSummary:
+def billing_summary(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+) -> BillingSummary:
     return build_billing_summary(db, access.membership.tenant_id)
 
+
+@router.post("/checkout/paypal", response_model=PayPalCheckoutRead, status_code=status.HTTP_201_CREATED)
+def create_paypal_checkout(
+    payload: PayPalCheckoutCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalCheckoutRead:
+    if not settings.paypal_enabled:
+        raise HTTPException(status_code=503, detail="PayPal checkout is disabled by configuration")
+    plans = ensure_plan_catalog(db)
+    plan = plans.get(payload.plan_code)
+    if plan is None or plan.status != "active":
+        raise HTTPException(status_code=404, detail="Subscription plan not found")
+    provider_plan_id = paypal_plan_id(plan, payload.billing_cycle)
+    if not provider_plan_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"PayPal {payload.billing_cycle} plan ID is not configured for {plan.name}",
+        )
+    base = settings.public_base_url.rstrip("/")
+    workspace_slug = access.membership.tenant.slug
+    try:
+        checkout = PayPalClient(settings).create_subscription(
+            plan_id=provider_plan_id,
+            custom_id=access.membership.tenant_id,
+            return_url=f"{base}/app/{workspace_slug}/billing?paypal=approved",
+            cancel_url=f"{base}/app/{workspace_slug}/billing?paypal=cancelled",
+        )
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    subscription = db.scalar(
+        select(TenantSubscription).where(TenantSubscription.tenant_id == access.membership.tenant_id)
+    )
+    if subscription is None:
+        raise HTTPException(status_code=409, detail="Workspace subscription record is missing")
+    metadata = dict(subscription.subscription_metadata or {})
+    metadata.update({
+        "pending_paypal_plan_code": payload.plan_code,
+        "pending_paypal_billing_cycle": payload.billing_cycle,
+        "pending_paypal_status": checkout.status,
+    })
+    subscription.provider = "paypal_pending"
+    subscription.provider_subscription_id = checkout.subscription_id
+    subscription.subscription_metadata = metadata
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.paypal.checkout_created",
+        resource_type="tenant_subscription",
+        resource_id=subscription.id,
+        metadata={
+            "plan_code": payload.plan_code,
+            "billing_cycle": payload.billing_cycle,
+            "provider_subscription_id": checkout.subscription_id,
+            "provider_status": checkout.status,
+            "entitlements_changed_before_verification": False,
+        },
+    )
+    db.commit()
+    return PayPalCheckoutRead(
+        provider_subscription_id=checkout.subscription_id,
+        provider_status=checkout.status,
+        plan_code=payload.plan_code,
+        billing_cycle=payload.billing_cycle,
+        approval_url=checkout.approval_url,
+    )
+
+
 @router.post("/admin/subscription", response_model=BillingSummary)
-def update_subscription(payload: AdminSubscriptionUpdate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))]) -> BillingSummary:
+def update_subscription(
+    payload: AdminSubscriptionUpdate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> BillingSummary:
     _require_platform_admin(access)
-    item = apply_admin_subscription_update(db, tenant_id=access.membership.tenant_id, plan_code=payload.plan_code, status=payload.status, billing_cycle=payload.billing_cycle, cancel_at_period_end=payload.cancel_at_period_end, note=payload.note)
-    record_audit_event(db, tenant_id=access.membership.tenant_id, actor_user_id=access.user.id, action="billing.subscription.admin_updated", resource_type="tenant_subscription", resource_id=item.id, metadata={"plan_code": payload.plan_code, "status": payload.status, "billing_cycle": payload.billing_cycle, "cancel_at_period_end": payload.cancel_at_period_end, "provider": "manual"})
+    item = apply_admin_subscription_update(
+        db,
+        tenant_id=access.membership.tenant_id,
+        plan_code=payload.plan_code,
+        status=payload.status,
+        billing_cycle=payload.billing_cycle,
+        cancel_at_period_end=payload.cancel_at_period_end,
+        note=payload.note,
+    )
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.subscription.admin_updated",
+        resource_type="tenant_subscription",
+        resource_id=item.id,
+        metadata={
+            "plan_code": payload.plan_code,
+            "status": payload.status,
+            "billing_cycle": payload.billing_cycle,
+            "cancel_at_period_end": payload.cancel_at_period_end,
+            "provider": "manual",
+        },
+    )
     db.commit()
     return build_billing_summary(db, access.membership.tenant_id)
 
+
 @router.get("/admin/tenants", response_model=list[PlatformTenantRead])
-def list_platform_tenants(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))]) -> list[PlatformTenantRead]:
+def list_platform_tenants(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> list[PlatformTenantRead]:
     _require_platform_admin(access)
     tenants = db.scalars(select(Tenant).order_by(Tenant.tenant_number)).all()
     rows: list[PlatformTenantRead] = []
     for tenant in tenants:
-        sub_row = db.execute(select(TenantSubscription, SubscriptionPlan).join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id).where(TenantSubscription.tenant_id == tenant.id)).first()
+        sub_row = db.execute(
+            select(TenantSubscription, SubscriptionPlan)
+            .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+            .where(TenantSubscription.tenant_id == tenant.id)
+        ).first()
         snapshot = get_entitlement_snapshot(db, tenant.id)
-        owner_row = db.execute(select(User).join(Membership, Membership.user_id == User.id).join(Role, Role.id == Membership.role_id).where(Membership.tenant_id == tenant.id, Membership.status == "active", Role.code == "owner").order_by(Membership.created_at)).first()
+        owner_row = db.execute(
+            select(User)
+            .join(Membership, Membership.user_id == User.id)
+            .join(Role, Role.id == Membership.role_id)
+            .where(Membership.tenant_id == tenant.id, Membership.status == "active", Role.code == "owner")
+            .order_by(Membership.created_at)
+        ).first()
         owner = owner_row[0] if owner_row else None
         subscription = sub_row[0] if sub_row else None
         plan = sub_row[1] if sub_row else None
-        rows.append(PlatformTenantRead(id=tenant.id, tenant_number=tenant.tenant_number, slug=tenant.slug, name=tenant.name, tenant_status=tenant.status, owner_email=owner.email if owner else None, owner_name=owner.full_name if owner else None, plan_code=plan.code if plan else None, plan_name=plan.name if plan else None, subscription_status=subscription.status if subscription else "unconfigured", billing_cycle=subscription.billing_cycle if subscription else None, provider=subscription.provider if subscription else None, cancel_at_period_end=subscription.cancel_at_period_end if subscription else False, allowed_module_count=len([key for key in snapshot.allowed_modules if not key.endswith("_api")]), quotas=serialize_quota(db, tenant.id), created_at=tenant.created_at))
+        rows.append(PlatformTenantRead(
+            id=tenant.id,
+            tenant_number=tenant.tenant_number,
+            slug=tenant.slug,
+            name=tenant.name,
+            tenant_status=tenant.status,
+            owner_email=owner.email if owner else None,
+            owner_name=owner.full_name if owner else None,
+            plan_code=plan.code if plan else None,
+            plan_name=plan.name if plan else None,
+            subscription_status=subscription.status if subscription else "unconfigured",
+            billing_cycle=subscription.billing_cycle if subscription else None,
+            provider=subscription.provider if subscription else None,
+            cancel_at_period_end=subscription.cancel_at_period_end if subscription else False,
+            allowed_module_count=len([key for key in snapshot.allowed_modules if not key.endswith("_api")]),
+            quotas=serialize_quota(db, tenant.id),
+            created_at=tenant.created_at,
+        ))
     return rows
 
+
 @router.post("/admin/tenants/{tenant_id}/subscription", response_model=PlatformTenantRead)
-def update_tenant_subscription(tenant_id: str, payload: AdminSubscriptionUpdate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))]) -> PlatformTenantRead:
+def update_tenant_subscription(
+    tenant_id: str,
+    payload: AdminSubscriptionUpdate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PlatformTenantRead:
     _require_platform_admin(access)
     tenant = db.scalar(select(Tenant).where(Tenant.id == tenant_id))
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
-    item = apply_admin_subscription_update(db, tenant_id=tenant.id, plan_code=payload.plan_code, status=payload.status, billing_cycle=payload.billing_cycle, cancel_at_period_end=payload.cancel_at_period_end, note=payload.note)
-    record_audit_event(db, tenant_id=tenant.id, actor_user_id=access.user.id, action="billing.subscription.platform_admin_updated", resource_type="tenant_subscription", resource_id=item.id, metadata={"plan_code": payload.plan_code, "status": payload.status, "billing_cycle": payload.billing_cycle, "cancel_at_period_end": payload.cancel_at_period_end, "managed_from_workspace": access.membership.tenant.slug})
+    item = apply_admin_subscription_update(
+        db,
+        tenant_id=tenant.id,
+        plan_code=payload.plan_code,
+        status=payload.status,
+        billing_cycle=payload.billing_cycle,
+        cancel_at_period_end=payload.cancel_at_period_end,
+        note=payload.note,
+    )
+    record_audit_event(
+        db,
+        tenant_id=tenant.id,
+        actor_user_id=access.user.id,
+        action="billing.subscription.platform_admin_updated",
+        resource_type="tenant_subscription",
+        resource_id=item.id,
+        metadata={
+            "plan_code": payload.plan_code,
+            "status": payload.status,
+            "billing_cycle": payload.billing_cycle,
+            "cancel_at_period_end": payload.cancel_at_period_end,
+            "managed_from_workspace": access.membership.tenant.slug,
+        },
+    )
     db.commit()
     return next(row for row in list_platform_tenants(db, access) if row.id == tenant.id)
 
+
 @router.get("/admin/events", response_model=list[SubscriptionEventRead])
-def list_subscription_events(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))], limit: int = Query(default=50, ge=1, le=200)) -> list[SubscriptionEventRead]:
+def list_subscription_events(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[SubscriptionEventRead]:
     _require_platform_admin(access)
     items = db.scalars(select(SubscriptionEvent).order_by(SubscriptionEvent.created_at.desc()).limit(limit)).all()
     return [serialize_event(item) for item in items]
 
+
 @router.post("/admin/provider-events/simulate", response_model=SubscriptionEventRead)
-def simulate_verified_provider_event(payload: AdminProviderEventRequest, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))]) -> SubscriptionEventRead:
+def simulate_verified_provider_event(
+    payload: AdminProviderEventRequest,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> SubscriptionEventRead:
     _require_platform_admin(access)
     tenant = db.scalar(select(Tenant).where(Tenant.id == payload.tenant_id))
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
-    event, subscription = process_verified_subscription_event(db, provider="manual_simulation", provider_event_id=payload.provider_event_id, event_type=payload.event_type, payload=payload.payload, tenant_id=tenant.id, plan_code=payload.plan_code)
-    record_audit_event(db, tenant_id=tenant.id, actor_user_id=access.user.id, action="billing.provider_event.simulated", resource_type="subscription_event", resource_id=event.id, metadata={"event_type": payload.event_type, "processing_status": event.processing_status, "subscription_id": subscription.id if subscription else None, "external_provider_call": False})
+    event, subscription = process_verified_subscription_event(
+        db,
+        provider="manual_simulation",
+        provider_event_id=payload.provider_event_id,
+        event_type=payload.event_type,
+        payload=payload.payload,
+        tenant_id=tenant.id,
+        plan_code=payload.plan_code,
+    )
+    record_audit_event(
+        db,
+        tenant_id=tenant.id,
+        actor_user_id=access.user.id,
+        action="billing.provider_event.simulated",
+        resource_type="subscription_event",
+        resource_id=event.id,
+        metadata={
+            "event_type": payload.event_type,
+            "processing_status": event.processing_status,
+            "subscription_id": subscription.id if subscription else None,
+            "external_provider_call": False,
+        },
+    )
     db.commit()
     return serialize_event(event)
+
+
+@public_router.post("/paypal", response_model=PayPalWebhookAck)
+async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
+    if not settings.paypal_enabled:
+        raise HTTPException(status_code=503, detail="PayPal webhook processing is disabled by configuration")
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid PayPal webhook JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid PayPal webhook payload")
+    normalized_headers = {key.lower(): value for key, value in request.headers.items()}
+    try:
+        verified = PayPalClient(settings).verify_webhook(headers=normalized_headers, event=payload)
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if not verified:
+        raise HTTPException(status_code=400, detail="PayPal webhook signature verification failed")
+
+    provider_event_id = str(payload.get("id") or "").strip()
+    provider_event_type = str(payload.get("event_type") or "").strip()
+    if not provider_event_id or not provider_event_type:
+        raise HTTPException(status_code=400, detail="PayPal webhook is missing event ID or event type")
+    resource = payload.get("resource") if isinstance(payload.get("resource"), dict) else {}
+    provider_subscription_id = str(
+        resource.get("id")
+        or resource.get("billing_agreement_id")
+        or resource.get("subscription_id")
+        or ""
+    ).strip() or None
+    provider_plan_id = str(resource.get("plan_id") or "").strip() or None
+    plan_code: str | None = None
+    if provider_plan_id:
+        plan = db.scalar(
+            select(SubscriptionPlan).where(
+                or_(
+                    SubscriptionPlan.paypal_monthly_plan_id == provider_plan_id,
+                    SubscriptionPlan.paypal_annual_plan_id == provider_plan_id,
+                )
+            )
+        )
+        plan_code = plan.code if plan else None
+
+    internal_event_type = PAYPAL_EVENT_MAP.get(provider_event_type)
+    if internal_event_type is None:
+        event = record_subscription_event(
+            db,
+            provider="paypal",
+            provider_event_id=provider_event_id,
+            event_type=f"paypal.{provider_event_type}",
+            payload=payload,
+            verified=True,
+        )
+        event.processing_status = "ignored_verified_event"
+        db.commit()
+        return PayPalWebhookAck(
+            accepted=True,
+            verification_status="SUCCESS",
+            provider_event_id=provider_event_id,
+            provider_event_type=provider_event_type,
+            processing_status=event.processing_status,
+        )
+
+    event, subscription = process_verified_subscription_event(
+        db,
+        provider="paypal",
+        provider_event_id=provider_event_id,
+        event_type=internal_event_type,
+        payload=payload,
+        provider_subscription_id=provider_subscription_id,
+        plan_code=plan_code,
+    )
+    if subscription is not None:
+        metadata = dict(subscription.subscription_metadata or {})
+        metadata.pop("pending_paypal_plan_code", None)
+        metadata.pop("pending_paypal_billing_cycle", None)
+        metadata.pop("pending_paypal_status", None)
+        subscription.subscription_metadata = metadata
+        if provider_plan_id:
+            if subscription.plan_id and plan_code:
+                subscription.billing_cycle = (
+                    "annual"
+                    if db.scalar(select(SubscriptionPlan.paypal_annual_plan_id).where(SubscriptionPlan.id == subscription.plan_id)) == provider_plan_id
+                    else "monthly"
+                )
+        record_audit_event(
+            db,
+            tenant_id=subscription.tenant_id,
+            actor_user_id=None,
+            action="billing.paypal.webhook_processed",
+            resource_type="subscription_event",
+            resource_id=event.id,
+            metadata={
+                "provider_event_type": provider_event_type,
+                "internal_event_type": internal_event_type,
+                "processing_status": event.processing_status,
+                "signature_verified": True,
+            },
+        )
+    db.commit()
+    return PayPalWebhookAck(
+        accepted=True,
+        verification_status="SUCCESS",
+        provider_event_id=provider_event_id,
+        provider_event_type=provider_event_type,
+        processing_status=event.processing_status,
+    )
