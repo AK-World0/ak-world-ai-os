@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Annotated, Callable
 
-from fastapi import Depends, HTTPException, Path, status
+from fastapi import Depends, HTTPException, Path, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -12,6 +12,7 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models import Membership, User
 from app.services.access import get_membership_for_workspace, load_user_with_memberships
+from app.services.entitlements import module_key_for_api_path, tenant_has_module
 
 
 settings = get_settings()
@@ -55,6 +56,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 def get_workspace_access(
+    request: Request,
     workspace: Annotated[str, Path(min_length=2, max_length=80)],
     current_user: CurrentUser,
     db: DbSession,
@@ -62,6 +64,15 @@ def get_workspace_access(
     membership = get_membership_for_workspace(db, user_id=current_user.id, workspace_slug=workspace)
     if membership is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+
+    if not current_user.is_platform_admin:
+        module_key = module_key_for_api_path(request.url.path)
+        if module_key and not tenant_has_module(db, tenant_id=membership.tenant_id, module_key=module_key):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Current subscription does not include module access: {module_key}",
+            )
+
     return WorkspaceAccess(user=current_user, membership=membership)
 
 

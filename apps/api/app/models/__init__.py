@@ -1,3 +1,4 @@
+from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscription
 from app.models.integrations import (
     IntegrationAttachmentMetadata,
     IntegrationConnection,
@@ -57,6 +58,9 @@ from app.models.revenue import (
 from app.models.workforce import AIEmployee, Department, HumanEmployee, OrganizationRelation, WorkHandoff
 
 __all__ = [
+    "PlanEntitlement",
+    "SubscriptionPlan",
+    "TenantSubscription",
     "AIEmployee",
     "IntegrationAttachmentMetadata",
     "IntegrationConnection",

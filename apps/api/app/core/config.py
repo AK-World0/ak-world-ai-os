@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = 20
     ai_max_input_chars: int = 12000
     ai_external_providers_enabled: bool = False
+    paypal_enabled: bool = False
+    paypal_environment: Literal["sandbox", "live"] = "sandbox"
+    paypal_client_id: str = ""
+    paypal_client_secret: str = ""
+    paypal_webhook_id: str = ""
     integration_secret_key: str = "dev-integration-secret-change-me"
     integration_webhook_replay_window_seconds: int = 300
     gmail_live_readonly_enabled: bool = False
@@ -108,6 +113,11 @@ class Settings(BaseSettings):
                 raise ValueError("CORS origins must use HTTPS in staging and production")
             if not self.trusted_hosts:
                 raise ValueError("TRUSTED_HOSTS must contain at least one host")
+        if self.paypal_enabled:
+            if not self.paypal_client_id or not self.paypal_client_secret or not self.paypal_webhook_id:
+                raise ValueError("PayPal billing requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET and PAYPAL_WEBHOOK_ID")
+            if self.app_env == "production" and self.paypal_environment != "live":
+                raise ValueError("Production PayPal billing must use PAYPAL_ENVIRONMENT=live")
         if self.gmail_live_readonly_enabled:
             if not self.gmail_oauth_client_id or not self.gmail_oauth_client_secret:
                 raise ValueError("Gmail live read-only mode requires GMAIL_OAUTH_CLIENT_ID and GMAIL_OAUTH_CLIENT_SECRET")
