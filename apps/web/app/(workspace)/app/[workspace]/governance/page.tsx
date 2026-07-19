@@ -14,10 +14,10 @@ import { Robot } from "@phosphor-icons/react/Robot";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
 import { Users } from "@phosphor-icons/react/Users";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { Badge, Button, Card, CardHeader, EmptyState, Notice, PageHeader, Progress, Skeleton } from "@ak-world/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Notice, PageHeader, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../lib/api-client";
-import type { AIUsageSummary } from "../../../../../lib/api-types";
+import type { AIUsageSummary, ApprovalRead } from "../../../../../lib/api-types";
 
 type Tone = "neutral" | "brand" | "success" | "warning" | "danger" | "info";
 
@@ -46,13 +46,6 @@ const autonomyRules = [
   ["High-risk approval", "Level 4", "Human approval mandatory before execution", "warning"]
 ] as const;
 
-const entitlementPreview = [
-  { label: "AI credit allowance", used: 68, detail: "Preview policy — not connected to billing enforcement" },
-  { label: "Storage allowance", used: 31, detail: "Preview policy — storage metering endpoint not connected" },
-  { label: "Automation runs", used: 54, detail: "Preview policy — plan quota enforcement pending" },
-  { label: "Human seats", used: 40, detail: "Preview policy — commercial seat billing pending" }
-] as const;
-
 function toneForOutcome(outcome: string): Tone {
   const value = outcome.toLowerCase();
   if (["success", "allowed", "completed", "approved"].some((item) => value.includes(item))) return "success";
@@ -76,12 +69,14 @@ function resourceLabel(event: AuditEventRead) {
 export default function GovernancePage() {
   const params = useParams<{ workspace: string }>();
   const workspace = params.workspace ?? "ak-world";
-  const { hasPermission } = useAuth();
+  const { hasPermission, workspace: workspaceContext } = useAuth();
   const canViewAudit = hasPermission("audit.view");
   const canViewUsage = hasPermission("ai.usage.view");
+  const canViewApprovals = hasPermission("approvals.view");
 
   const [auditEvents, setAuditEvents] = useState<AuditEventRead[]>([]);
   const [usage, setUsage] = useState<AIUsageSummary | null>(null);
+  const [approvals, setApprovals] = useState<ApprovalRead[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -89,22 +84,26 @@ export default function GovernancePage() {
     setLoading(true);
     setError(null);
     try {
-      const [auditData, usageData] = await Promise.all([
+      const [auditData, usageData, approvalData] = await Promise.all([
         canViewAudit
           ? apiFetch<AuditEventRead[]>(`/api/backend/api/v1/workspaces/${workspace}/audit?limit=20`)
           : Promise.resolve([]),
         canViewUsage
           ? apiFetch<AIUsageSummary>(`/api/backend/api/v1/workspaces/${workspace}/ai/usage?period_days=30`)
-          : Promise.resolve(null)
+          : Promise.resolve(null),
+        canViewApprovals
+          ? apiFetch<ApprovalRead[]>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/approvals`)
+          : Promise.resolve([])
       ]);
       setAuditEvents(auditData);
       setUsage(usageData);
+      setApprovals(approvalData);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load security and usage evidence.");
     } finally {
       setLoading(false);
     }
-  }, [canViewAudit, canViewUsage, workspace]);
+  }, [canViewApprovals, canViewAudit, canViewUsage, workspace]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -112,6 +111,8 @@ export default function GovernancePage() {
     () => auditEvents.filter((event) => ["failed", "failure", "blocked", "denied", "error"].some((item) => event.outcome.toLowerCase().includes(item))).length,
     [auditEvents]
   );
+  const pendingApprovals = useMemo(() => approvals.filter((item) => item.status === "pending"), [approvals]);
+  const resolvedApprovals = useMemo(() => approvals.filter((item) => item.status !== "pending"), [approvals]);
 
   if (loading) {
     return (
@@ -126,7 +127,7 @@ export default function GovernancePage() {
   return (
     <div className="ak-tail-governance space-y-6">
       <PageHeader
-        badges={<><Badge tone="brand">Module 24</Badge><Badge tone="success">Live audit + AI usage</Badge><Badge>Policy previews labeled</Badge></>}
+        badges={<><Badge tone="brand">Module 24</Badge><Badge tone="success">Live audit + AI usage</Badge><Badge tone="info">Live approvals + workspace access</Badge></>}
         title="Security, Audit & Usage"
         description="Review tenant-scoped audit evidence, AI token and estimated-cost usage, and the governance boundaries that separate observation, preparation, governed execution and human approval."
         actions={
@@ -138,10 +139,11 @@ export default function GovernancePage() {
       />
 
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Governance data could not load">{error}</Notice> : null}
-      {!canViewAudit || !canViewUsage ? (
+      {!canViewAudit || !canViewUsage || !canViewApprovals ? (
         <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Permission-limited view">
           {!canViewAudit ? "Audit evidence requires audit.view. " : ""}
-          {!canViewUsage ? "AI usage evidence requires ai.usage.view." : ""}
+          {!canViewUsage ? "AI usage evidence requires ai.usage.view. " : ""}
+          {!canViewApprovals ? "Approval evidence requires approvals.view." : ""}
         </Notice>
       ) : null}
       <Notice tone="info" icon={<LockKey size={19} />} title="Governed safety boundary">
@@ -159,7 +161,7 @@ export default function GovernancePage() {
         <Card className="ak-tail-governance-access">
           <CardHeader
             title="Human & AI access model"
-            description="Policy preview showing intended identity, scope and autonomy boundaries."
+            description="Policy reference showing intended identity, scope and autonomy boundaries. It is not a live role assignment editor."
             action={<Button variant="secondary" disabled className="disabled:!cursor-not-allowed disabled:!opacity-60"><Key size={15} /> Permission console unavailable</Button>}
           />
           <div className="overflow-x-auto">
@@ -183,7 +185,7 @@ export default function GovernancePage() {
         </Card>
 
         <Card className="ak-tail-governance-autonomy">
-          <CardHeader title="Four autonomy levels" description="Policy model preview — not a live permission editor." action={<Badge>Preview</Badge>} />
+          <CardHeader title="Four autonomy levels" description="Governance policy reference — not a live permission editor." action={<Badge>Policy reference</Badge>} />
           <div className="space-y-3 p-5">
             {autonomyRules.map(([name, level, detail, tone]) => (
               <div key={name} className="ak-tail-governance-rule">
@@ -256,15 +258,30 @@ export default function GovernancePage() {
       </div>
 
       <Card className="ak-tail-governance-entitlements">
-        <CardHeader title="Plan entitlements preview" description="Commercial policy preview only — billing and quota enforcement are not connected on this page." action={<Badge tone="warning">Preview data</Badge>} />
+        <CardHeader title="Workspace governance evidence" description="Live role, permission scope and approval evidence for the current tenant. Commercial billing and quota data are not fabricated here." action={<Badge tone="success">Live evidence</Badge>} />
         <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-4">
-          {entitlementPreview.map((item) => (
-            <div key={item.label} className="ak-tail-governance-entitlement">
-              <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">{item.label}</p><span className="text-sm font-bold">{item.used}%</span></div>
-              <p className="mt-1 text-xs leading-5 text-[var(--text-secondary)]">{item.detail}</p>
-              <div className="mt-3"><Progress value={item.used} /></div>
-            </div>
-          ))}
+          <div className="ak-tail-governance-entitlement">
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">Workspace role</p><Badge tone="brand">{workspaceContext.role}</Badge></div>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{workspaceContext.name} · {workspaceContext.status}</p>
+          </div>
+          <div className="ak-tail-governance-entitlement">
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">Granted permissions</p><span className="text-sm font-bold">{workspaceContext.permissions.length}</span></div>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">Live permission codes resolved for the current workspace membership.</p>
+          </div>
+          <div className="ak-tail-governance-entitlement">
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">Pending approvals</p><span className="text-sm font-bold">{canViewApprovals ? pendingApprovals.length : "Restricted"}</span></div>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{canViewApprovals ? "Tenant-scoped requests awaiting a human decision." : "approvals.view permission is required."}</p>
+          </div>
+          <div className="ak-tail-governance-entitlement">
+            <div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold">Resolved approvals</p><span className="text-sm font-bold">{canViewApprovals ? resolvedApprovals.length : "Restricted"}</span></div>
+            <p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{canViewApprovals ? "Recorded approved or rejected decisions from the live approval service." : "approvals.view permission is required."}</p>
+          </div>
+        </div>
+        <div className="border-t border-[var(--border-subtle)] px-5 py-4">
+          <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-[var(--text-tertiary)]">Current permission codes</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {workspaceContext.permissions.length ? workspaceContext.permissions.map((permission) => <Badge key={permission}>{permission}</Badge>) : <span className="text-xs text-[var(--text-secondary)]">No permission codes returned for this workspace membership.</span>}
+          </div>
         </div>
       </Card>
 
