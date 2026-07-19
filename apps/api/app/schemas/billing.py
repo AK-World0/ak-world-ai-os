@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+PlanCode = Literal["starter", "growth", "professional", "business", "enterprise"]
+SubscriptionStatus = Literal["trialing", "active", "past_due", "suspended", "cancelled"]
+BillingCycle = Literal["manual", "monthly", "annual"]
 
 class PlanRead(BaseModel):
     code: str
@@ -17,7 +20,6 @@ class PlanRead(BaseModel):
     limits: dict[str, int | None]
     allowed_modules: list[str]
     pricing_status: str
-
 
 class SubscriptionRead(BaseModel):
     id: str
@@ -33,27 +35,78 @@ class SubscriptionRead(BaseModel):
     current_period_end: datetime | None
     cancel_at_period_end: bool
 
+class QuotaRead(BaseModel):
+    limits: dict[str, int | None]
+    usage: dict[str, int]
+    remaining: dict[str, int | None]
 
 class BillingSummary(BaseModel):
     subscription: SubscriptionRead | None
     plan: PlanRead | None
     allowed_modules: list[str]
     limits: dict[str, int | None]
+    quotas: QuotaRead
     paypal_enabled: bool
     paypal_environment: str
     paypal_configured: bool
     live_checkout_available: bool
-
+    lifecycle_event_ledger_ready: bool
+    paypal_webhook_verification_ready: bool
 
 class AdminSubscriptionUpdate(BaseModel):
-    plan_code: Literal["starter", "growth", "professional", "business", "enterprise"]
-    status: Literal["trialing", "active", "past_due", "suspended", "cancelled"] = "active"
-    billing_cycle: Literal["manual", "monthly", "annual"] = "manual"
+    plan_code: PlanCode
+    status: SubscriptionStatus = "active"
+    billing_cycle: BillingCycle = "manual"
+    cancel_at_period_end: bool = False
+    note: str = Field(default="", max_length=500)
 
+class PlatformTenantRead(BaseModel):
+    id: str
+    tenant_number: str
+    slug: str
+    name: str
+    tenant_status: str
+    owner_email: str | None
+    owner_name: str | None
+    plan_code: str | None
+    plan_name: str | None
+    subscription_status: str
+    billing_cycle: str | None
+    provider: str | None
+    cancel_at_period_end: bool
+    allowed_module_count: int
+    quotas: QuotaRead
+    created_at: datetime
+
+class SubscriptionEventRead(BaseModel):
+    id: str
+    tenant_id: str | None
+    subscription_id: str | None
+    provider: str
+    provider_event_id: str
+    event_type: str
+    processing_status: str
+    payload_hash: str
+    occurred_at: datetime | None
+    processed_at: datetime | None
+    created_at: datetime
+
+class AdminProviderEventRequest(BaseModel):
+    tenant_id: str = Field(min_length=36, max_length=36)
+    provider_event_id: str = Field(min_length=3, max_length=180)
+    event_type: Literal[
+        "subscription.trial_started", "subscription.activated", "subscription.payment_failed",
+        "subscription.suspended", "subscription.cancelled", "subscription.reactivated",
+        "subscription.cancel_at_period_end",
+    ]
+    plan_code: PlanCode | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 class PayPalReadiness(BaseModel):
     enabled: bool
     environment: str
     configured: bool
     live_checkout_available: bool
+    lifecycle_event_ledger_ready: bool
+    webhook_verification_ready: bool
     message: str

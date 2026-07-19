@@ -380,6 +380,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
+            {user.is_platform_admin ? (
+              <Link href={`${base}/platform-admin`} className="dreams-live-toplink hidden xl:inline-flex">
+                Platform Admin
+              </Link>
+            ) : null}
             <Link href={`${base}/billing`} className="dreams-live-upgrade hidden sm:inline-flex">
               <i className="ph-duotone ph-crown" aria-hidden="true" /> Upgrade
             </Link>

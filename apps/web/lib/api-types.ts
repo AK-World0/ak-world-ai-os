@@ -67,15 +67,57 @@ export interface TenantSubscriptionRead {
   cancel_at_period_end: boolean;
 }
 
+export interface QuotaRead {
+  limits: Record<string, number | null>;
+  usage: Record<string, number>;
+  remaining: Record<string, number | null>;
+}
+
 export interface BillingSummaryRead {
   subscription: TenantSubscriptionRead | null;
   plan: SubscriptionPlanRead | null;
   allowed_modules: string[];
   limits: Record<string, number | null>;
+  quotas: QuotaRead;
   paypal_enabled: boolean;
   paypal_environment: string;
   paypal_configured: boolean;
   live_checkout_available: boolean;
+  lifecycle_event_ledger_ready: boolean;
+  paypal_webhook_verification_ready: boolean;
+}
+
+export interface PlatformTenantRead {
+  id: string;
+  tenant_number: string;
+  slug: string;
+  name: string;
+  tenant_status: string;
+  owner_email: string | null;
+  owner_name: string | null;
+  plan_code: string | null;
+  plan_name: string | null;
+  subscription_status: string;
+  billing_cycle: string | null;
+  provider: string | null;
+  cancel_at_period_end: boolean;
+  allowed_module_count: number;
+  quotas: QuotaRead;
+  created_at: string;
+}
+
+export interface SubscriptionEventRead {
+  id: string;
+  tenant_id: string | null;
+  subscription_id: string | null;
+  provider: string;
+  provider_event_id: string;
+  event_type: string;
+  processing_status: string;
+  payload_hash: string;
+  occurred_at: string | null;
+  processed_at: string | null;
+  created_at: string;
 }
 
 export interface ApprovalRead {

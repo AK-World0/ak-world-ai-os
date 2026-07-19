@@ -71,6 +71,7 @@ from app.services.integration_security import (
     verify_webhook_signature,
 )
 from app.services.integrations import ensure_provider_catalog, ingest_sandbox_events
+from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 router = APIRouter(prefix="/workspaces/{workspace}/integrations", tags=["integrations"])
 public_router = APIRouter(prefix="/integrations/webhooks", tags=["integration-webhooks"])
@@ -214,6 +215,10 @@ def list_connections(db: DbSession, access: Annotated[WorkspaceAccess, Depends(r
 def create_connection(payload: ConnectionCreate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("integrations.manage"))]) -> ConnectionRead:
     ensure_provider_catalog(db)
     tenant = tenant_id(access)
+    try:
+        ensure_quota_available(db, tenant_id=tenant, resource="integrations")
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     provider = db.scalar(select(IntegrationProvider).where(IntegrationProvider.provider_key == payload.provider_key, IntegrationProvider.is_active.is_(True)))
     if provider is None:
         raise not_found("Provider")

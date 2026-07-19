@@ -150,6 +150,19 @@ export default function BillingPage() {
       </div>
 
       <Card>
+        <CardHeader title="Plan usage & limits" description="Usage is calculated from tenant-isolated records. One AI execution currently counts as one commercial AI credit." action={user.is_platform_admin ? <Button size="sm" variant="secondary" onClick={() => router.push(`/app/${encodeURIComponent(workspace)}/platform-admin`)}>Open Platform Admin</Button> : undefined} />
+        <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-5">
+          {[
+            ["Users", "users"], ["AI agents", "agents"], ["Integrations", "integrations"], ["AI credits this month", "ai_credits_monthly"], ["Storage (MB)", "storage_mb"]
+          ].map(([label, key]) => {
+            const used = summary?.quotas.usage[key] ?? 0;
+            const limit = summary?.quotas.limits[key] ?? null;
+            return <div key={key} className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-4"><p className="text-xs text-[var(--text-tertiary)]">{label}</p><p className="mt-2 text-lg font-bold">{used} / {limit ?? "∞"}</p></div>;
+          })}
+        </div>
+      </Card>
+
+      <Card>
         <CardHeader title="Available subscription plans" description="Module access is live. Public pricing remains intentionally unconfigured until AK World approves launch prices." />
         <div className="grid gap-4 p-5 xl:grid-cols-5">
           {plans.map((plan) => {
@@ -251,7 +264,7 @@ export default function BillingPage() {
       <Card>
         <CardHeader title="Commercial safety boundary" description="This batch activates plan-aware access and onboarding foundations without fabricating payment success." />
         <div className="p-5 text-sm leading-6 text-[var(--text-secondary)]">
-          PayPal subscriptions, renewal webhooks, cancellation handling, invoice evidence and automatic payment-driven activation will be connected only after the approved PayPal credentials and live plan IDs are provided.
+          Subscription lifecycle states, quota evidence and the provider-event ledger are active. Real PayPal checkout, verified webhooks, renewals and automatic payment-driven activation will be enabled only after approved credentials, live plan IDs and signature verification are configured.
         </div>
       </Card>
     </div>
