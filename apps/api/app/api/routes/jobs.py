@@ -16,16 +16,26 @@ from app.schemas.governance import (
     JobEventRead,
     JobRead,
     RuntimeRead,
+    SafeHandlerRead,
     ScheduleAction,
     ScheduleCreate,
     ScheduleRead,
+    ScheduleUpdate,
     WorkerHeartbeatRead,
 )
 from app.services.audit import record_audit_event
-from app.services.job_runtime import SAFE_HANDLER_KEYS, append_job_event
+from app.services.entitlements import tenant_has_module
+from app.services.job_runtime import SAFE_HANDLER_KEYS, USER_CONFIGURABLE_HANDLER_CATALOG, append_job_event
 from app.services.queue_broker import RedisQueueBroker
 
 router = APIRouter(prefix="/workspaces/{workspace}/jobs", tags=["jobs"])
+
+
+def _require_workflow_entitlement(db: DbSession, access: WorkspaceAccess) -> None:
+    if access.user.is_platform_admin:
+        return
+    if not tenant_has_module(db, tenant_id=access.membership.tenant_id, module_key="workflows"):
+        raise HTTPException(status_code=403, detail="Current subscription does not include workflow automation")
 
 
 def serialize_job(item: JobRun) -> JobRead:
@@ -118,6 +128,14 @@ def runtime_status(db: DbSession, access: Annotated[WorkspaceAccess, Depends(req
     )
 
 
+@router.get("/handlers", response_model=list[SafeHandlerRead])
+def list_safe_handlers(
+    access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.view"))],
+) -> list[SafeHandlerRead]:
+    del access
+    return [SafeHandlerRead(**item) for item in USER_CONFIGURABLE_HANDLER_CATALOG]
+
+
 @router.get("/schedules", response_model=list[ScheduleRead])
 def list_schedules(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.view"))]) -> list[ScheduleRead]:
     items = db.scalars(
@@ -128,6 +146,18 @@ def list_schedules(db: DbSession, access: Annotated[WorkspaceAccess, Depends(req
 
 @router.post("/schedules", response_model=ScheduleRead, status_code=status.HTTP_201_CREATED)
 def create_schedule(payload: ScheduleCreate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.manage"))]) -> ScheduleRead:
+    schedule_metadata = dict(payload.metadata)
+    if schedule_metadata.get("workflow_builder") is True:
+        _require_workflow_entitlement(db, access)
+        configurable = {entry["handler_key"]: entry for entry in USER_CONFIGURABLE_HANDLER_CATALOG}
+        definition = configurable.get(payload.handler_key)
+        if definition is None:
+            raise HTTPException(status_code=400, detail="Handler is not available to the Workflow Builder")
+        focus = schedule_metadata.get("focus")
+        allowed_focus = set(definition.get("allowed_focus") or [])
+        if allowed_focus and focus not in allowed_focus:
+            raise HTTPException(status_code=400, detail="Unsupported workflow evidence focus")
+        schedule_metadata.update({"workflow_builder": True, "external_execution": False, "outbound_enabled": False})
     if payload.handler_key not in SAFE_HANDLER_KEYS:
         raise HTTPException(status_code=400, detail="Handler is not enabled in the controlled worker registry")
     item = JobSchedule(
@@ -141,7 +171,7 @@ def create_schedule(payload: ScheduleCreate, db: DbSession, access: Annotated[Wo
         next_run_at=payload.next_run_at,
         max_attempts=payload.max_attempts,
         requires_approval=payload.requires_approval,
-        job_payload=payload.metadata,
+        job_payload=schedule_metadata,
     )
     db.add(item)
     try:
@@ -154,11 +184,76 @@ def create_schedule(payload: ScheduleCreate, db: DbSession, access: Annotated[Wo
     return serialize_schedule(item)
 
 
+@router.patch("/schedules/{schedule_id}", response_model=ScheduleRead)
+def update_schedule(
+    schedule_id: str,
+    payload: ScheduleUpdate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.manage"))],
+) -> ScheduleRead:
+    item = db.scalar(
+        select(JobSchedule).where(
+            JobSchedule.id == schedule_id,
+            JobSchedule.tenant_id == access.membership.tenant_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    if (item.job_payload or {}).get("workflow_builder") is not True:
+        raise HTTPException(status_code=409, detail="System-managed schedules cannot be edited from the workflow builder")
+    _require_workflow_entitlement(db, access)
+    if item.handler_key not in {entry["handler_key"] for entry in USER_CONFIGURABLE_HANDLER_CATALOG}:
+        raise HTTPException(status_code=409, detail="System-managed schedules cannot be edited from the workflow builder")
+
+    if payload.name is not None:
+        item.name = payload.name
+    if payload.interval_seconds is not None:
+        item.interval_seconds = payload.interval_seconds
+    if payload.enabled is not None:
+        item.enabled = payload.enabled
+    if payload.requires_approval is not None:
+        item.requires_approval = payload.requires_approval
+    if payload.max_attempts is not None:
+        item.max_attempts = payload.max_attempts
+    if payload.metadata is not None:
+        definition = next((entry for entry in USER_CONFIGURABLE_HANDLER_CATALOG if entry["handler_key"] == item.handler_key), None)
+        allowed_focus = set(definition.get("allowed_focus") or []) if definition else set()
+        focus = payload.metadata.get("focus")
+        if allowed_focus and focus not in allowed_focus:
+            raise HTTPException(status_code=400, detail="Unsupported workflow evidence focus")
+        item.job_payload = {
+            **payload.metadata,
+            "workflow_builder": True,
+            "external_execution": False,
+            "outbound_enabled": False,
+        }
+
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="job_schedule.updated",
+        resource_type="job_schedule",
+        resource_id=item.id,
+        metadata={
+            "schedule_key": item.schedule_key,
+            "enabled": item.enabled,
+            "requires_approval": item.requires_approval,
+            "interval_seconds": item.interval_seconds,
+        },
+    )
+    db.commit()
+    db.refresh(item)
+    return serialize_schedule(item)
+
+
 @router.post("/schedules/{schedule_id}/action", response_model=ScheduleRead)
 def act_on_schedule(schedule_id: str, payload: ScheduleAction, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.manage"))]) -> ScheduleRead:
     item = db.scalar(select(JobSchedule).where(JobSchedule.id == schedule_id, JobSchedule.tenant_id == access.membership.tenant_id))
     if item is None:
         raise HTTPException(status_code=404, detail="Schedule not found")
+    if (item.job_payload or {}).get("workflow_builder") is True:
+        _require_workflow_entitlement(db, access)
     if payload.action == "enable": item.enabled = True
     elif payload.action == "disable": item.enabled = False
     elif payload.action == "run_now": item.next_run_at = datetime.now(UTC); item.enabled = True

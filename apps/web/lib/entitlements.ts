@@ -28,7 +28,8 @@ export const MODULE_LABELS: Record<string, string> = {
   jobs: "Jobs",
   prompt_templates: "Prompt Templates",
   model_settings: "Model Settings",
-  billing: "Plan & Billing"
+  billing: "Plan & Billing",
+  governance_api: "Team & Access"
 };
 
 const PATH_MODULES: Array<[string, string]> = [
@@ -46,6 +47,7 @@ const PATH_MODULES: Array<[string, string]> = [
   ["/ai-tools", "ai_tools"],
   ["/workflows", "workflows"],
   ["/integrations", "integrations"],
+  ["/team-access", "governance_api"],
   ["/governance", "governance"],
   ["/approvals", "approvals"],
   ["/projects", "projects"],

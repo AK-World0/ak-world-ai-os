@@ -392,5 +392,7 @@ def module_key_for_api_path(path: str) -> str | None:
         "prompt-templates": "prompt_templates_api",
         "customer-experience": "customer_experience_api",
         "workforce": "workforce_api",
+        "members": "governance_api",
+        "roles": "governance_api",
     }
     return mapping.get(segment)

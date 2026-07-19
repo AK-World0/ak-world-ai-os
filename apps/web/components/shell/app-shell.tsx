@@ -21,7 +21,7 @@ import { Avatar, Badge, Button, cn } from "@ak-world/ui";
 import { useAuth } from "../auth/auth-provider";
 import { apiFetch, formatRelativeTime } from "../../lib/api-client";
 import { moduleKeyForHref } from "../../lib/entitlements";
-import type { ApprovalRead, JobRead } from "../../lib/api-types";
+import type { AIExecutionRead, ApprovalRead, JobRead } from "../../lib/api-types";
 import { flattenedNavigation, getNavigationItemByPath, navigationGroups } from "../../lib/navigation";
 
 type Drawer = "search" | "notifications" | "approvals" | "copilot" | "account" | null;
@@ -58,7 +58,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const params = useParams<{ workspace: string }>();
   const router = useRouter();
-  const { user, workspace: workspaceContext, workspaces, logout, hasModule } = useAuth();
+  const { user, workspace: workspaceContext, workspaces, logout, hasModule, hasPermission } = useAuth();
   const workspace = params.workspace ?? workspaceContext.slug;
   const base = getWorkspaceBase(workspace);
 
@@ -69,6 +69,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [approvalPreview, setApprovalPreview] = useState<ApprovalRead[]>([]);
   const [jobPreview, setJobPreview] = useState<JobRead[]>([]);
   const [controlLoading, setControlLoading] = useState(false);
+  const [copilotPrompt, setCopilotPrompt] = useState("");
+  const [copilotResult, setCopilotResult] = useState<AIExecutionRead | null>(null);
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotError, setCopilotError] = useState<string | null>(null);
 
   const currentItem = useMemo(() => getNavigationItemByPath(pathname, base), [base, pathname]);
   const currentLabel = currentItem?.label ?? "AI Dashboard";
@@ -160,6 +164,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (next !== "search") setSearchQuery("");
     if (next === "approvals" || next === "notifications") void loadControlData();
   }
+
+  async function runGlobalCopilot() {
+    const prompt = copilotPrompt.trim();
+    if (!prompt || copilotLoading) return;
+    setCopilotLoading(true);
+    setCopilotError(null);
+    setCopilotResult(null);
+    try {
+      const execution = await apiFetch<AIExecutionRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/ai/execute`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            task_type: "text.safe_analysis",
+            input_text: prompt,
+            instruction: `Act as the AK World Global AI Copilot for the ${currentLabel} workspace. Analyze the request using the current business context label only. Do not claim access to data that was not provided and do not perform external actions.`,
+            idempotency_key: `global-copilot-${Date.now()}`,
+            max_output_tokens: 700,
+            metadata: {
+              surface: "global_copilot",
+              workspace_label: currentLabel,
+              external_actions_requested: false
+            }
+          })
+        }
+      );
+      setCopilotResult(execution);
+    } catch (caught) {
+      setCopilotError(caught instanceof Error ? caught.message : "Global AI Copilot execution failed.");
+    } finally {
+      setCopilotLoading(false);
+    }
+  }
+
+  const copilotAvailable = hasModule("ai_workspace") && hasPermission("ai.execute");
 
   return (
     <div className="dreams-live-shell min-h-screen text-[var(--text-primary)]">
@@ -526,18 +565,28 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               ) : drawer === "copilot" ? (
                 <div className="space-y-4">
-                  <Badge tone="brand">Global AI Copilot</Badge>
+                  <div className="flex flex-wrap items-center gap-2"><Badge tone="brand">Global AI Copilot</Badge><Badge tone={copilotAvailable ? "success" : "warning"}>{copilotAvailable ? "Governed runtime ready" : "Plan or permission required"}</Badge></div>
                   <h2 className="text-lg font-bold">Ask across the current business context</h2>
                   <p className="text-sm leading-6 text-[#716a7a] dark:text-[#bbb4c4]">
-                    The session and workspace are real. Model routing, Company Brain retrieval and tool execution remain disabled until the AI runtime phase.
+                    Runs through the same governed AI Gateway as AI Workspace. External tools and business actions remain blocked; provider routing automatically uses the approved internal or configured external text provider.
                   </p>
                   <label htmlFor="global-copilot-prompt" className="text-xs font-semibold">Request</label>
                   <textarea
                     id="global-copilot-prompt"
                     className="min-h-36 w-full rounded-lg border border-[#ded8e4] bg-white p-3 text-sm outline-none dark:border-[#3a3244] dark:bg-[#211b29]"
                     placeholder={`Ask about ${currentLabel.toLowerCase()}...`}
+                    value={copilotPrompt}
+                    onChange={(event) => setCopilotPrompt(event.target.value)}
                   />
-                  <Button className="w-full" disabled><Sparkle size={16} weight="fill" /> AI runtime not connected</Button>
+                  <Button className="w-full" disabled={!copilotAvailable || !copilotPrompt.trim() || copilotLoading} onClick={() => void runGlobalCopilot()}><Sparkle size={16} weight="fill" /> {copilotLoading ? "Analyzing..." : "Run governed analysis"}</Button>
+                  {copilotError ? <div className="rounded-lg border border-[#f1b7b7] bg-[#fff3f3] p-3 text-xs leading-5 text-[#9f2d2d]">{copilotError}</div> : null}
+                  {copilotResult?.output_text ? (
+                    <div className="rounded-xl border border-[#ded8e4] bg-white p-4 dark:border-[#3a3244] dark:bg-[#211b29]">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-bold">Copilot result</p><Badge>{copilotResult.provider_name ?? "Governed provider"}</Badge></div>
+                      <p className="mt-3 whitespace-pre-wrap text-xs leading-6 text-[#625a6b] dark:text-[#c8c1cf]">{copilotResult.output_text}</p>
+                      <p className="mt-3 text-[10px] text-[#8b8494]">{copilotResult.total_tokens} tokens · External actions {copilotResult.external_actions_allowed ? "allowed" : "blocked"}</p>
+                    </div>
+                  ) : null}
                 </div>
               ) : drawer === "approvals" ? (
                 <div className="space-y-4">

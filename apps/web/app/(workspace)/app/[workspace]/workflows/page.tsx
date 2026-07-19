@@ -1,131 +1,31 @@
 "use client";
 
-import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { ArrowRight } from "@phosphor-icons/react/ArrowRight";
-import { Bell } from "@phosphor-icons/react/Bell";
-import { BracketsCurly } from "@phosphor-icons/react/BracketsCurly";
+import { ArrowsClockwise } from "@phosphor-icons/react/ArrowsClockwise";
 import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
 import { Clock } from "@phosphor-icons/react/Clock";
-import { DiamondsFour } from "@phosphor-icons/react/DiamondsFour";
 import { FlowArrow } from "@phosphor-icons/react/FlowArrow";
-import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { Pause } from "@phosphor-icons/react/Pause";
 import { Play } from "@phosphor-icons/react/Play";
 import { Plus } from "@phosphor-icons/react/Plus";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { X } from "@phosphor-icons/react/X";
-import { Badge, Button, Input, Notice, Skeleton } from "@ak-world/ui";
+import { Badge, Button, Card, CardHeader, EmptyState, Input, Notice, PageHeader, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch, formatRelativeTime, humanizeAction } from "../../../../../lib/api-client";
-import type {
-  ApprovalRead,
-  JobRead,
-  JobRuntimeRead,
-  JobScheduleRead
-} from "../../../../../lib/api-types";
+import type { JobRead, JobRuntimeRead, JobScheduleRead, SafeHandlerRead } from "../../../../../lib/api-types";
 
-type WorkflowNodeType =
-  | "Trigger"
-  | "AI Agent"
-  | "Condition"
-  | "Approval"
-  | "Human Task"
-  | "Integration";
+const selectClass = "h-10 w-full rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm";
+const focusOptions = [
+  ["operations", "Operations"],
+  ["revenue", "Revenue"],
+  ["customer", "Customer"],
+  ["executive", "Executive"]
+] as const;
 
-interface WorkflowNode {
-  id: string;
-  type: WorkflowNodeType;
-  title: string;
-  detail: string;
-  status: "Ready" | "Waiting" | "Protected";
-}
-
-interface WorkflowBlueprint {
-  id: string;
-  name: string;
-  category: string;
-  description: string;
-  nodes: WorkflowNode[];
-}
-
-const workflowBlueprints: WorkflowBlueprint[] = [
-  {
-    id: "lead",
-    name: "Qualified Lead Handoff",
-    category: "Revenue",
-    description: "Inspect a governed lead-to-sales handoff pattern with AI analysis, approval and human ownership.",
-    nodes: [
-      { id: "lead-trigger", type: "Trigger", title: "Qualified lead signal", detail: "Starts when a lead reaches the qualified stage.", status: "Ready" },
-      { id: "lead-agent", type: "AI Agent", title: "Research & scoring", detail: "Prepares account context and a concise evidence-backed score.", status: "Ready" },
-      { id: "lead-condition", type: "Condition", title: "Threshold check", detail: "Routes only leads that meet the approved qualification threshold.", status: "Ready" },
-      { id: "lead-approval", type: "Approval", title: "Owner approval", detail: "Requires human review before any protected external follow-up.", status: "Protected" },
-      { id: "lead-human", type: "Human Task", title: "Sales handoff", detail: "Assigns an accountable human owner and records the handoff evidence.", status: "Waiting" },
-      { id: "lead-integration", type: "Integration", title: "CRM evidence", detail: "Represents a future governed CRM update after approval.", status: "Protected" }
-    ]
-  },
-  {
-    id: "inbox",
-    name: "Customer Inbox Triage",
-    category: "Customer Experience",
-    description: "Inspect a safe classification, drafting and escalation pattern for incoming customer messages.",
-    nodes: [
-      { id: "inbox-trigger", type: "Trigger", title: "Inbound message", detail: "Starts from a tenant-scoped customer conversation event.", status: "Ready" },
-      { id: "inbox-agent", type: "AI Agent", title: "Intent classification", detail: "Classifies topic, urgency and evidence requirements.", status: "Ready" },
-      { id: "inbox-condition", type: "Condition", title: "Risk routing", detail: "Separates routine requests from sensitive or urgent cases.", status: "Ready" },
-      { id: "inbox-approval", type: "Approval", title: "Sensitive reply review", detail: "Protects external communication that exceeds agent authority.", status: "Protected" },
-      { id: "inbox-human", type: "Human Task", title: "Case ownership", detail: "Escalates the conversation to an accountable human.", status: "Waiting" },
-      { id: "inbox-integration", type: "Integration", title: "Reply channel", detail: "Represents future outbound delivery after approval.", status: "Protected" }
-    ]
-  },
-  {
-    id: "calendar",
-    name: "Calendar Operations Review",
-    category: "Operations",
-    description: "Inspect the read-only calendar evidence flow and the approval boundary for future scheduling actions.",
-    nodes: [
-      { id: "calendar-trigger", type: "Trigger", title: "Calendar sync", detail: "Starts from the existing read-only Google Calendar synchronization.", status: "Ready" },
-      { id: "calendar-agent", type: "AI Agent", title: "Meeting analysis", detail: "Summarizes upcoming meetings and preparation needs.", status: "Ready" },
-      { id: "calendar-condition", type: "Condition", title: "Conflict check", detail: "Flags timing conflicts and missing preparation evidence.", status: "Ready" },
-      { id: "calendar-approval", type: "Approval", title: "Schedule change review", detail: "Future create, edit, invite or RSVP actions remain approval-gated and unavailable.", status: "Protected" },
-      { id: "calendar-human", type: "Human Task", title: "Owner follow-up", detail: "Assigns preparation or conflict resolution to a human owner.", status: "Waiting" },
-      { id: "calendar-integration", type: "Integration", title: "Calendar provider", detail: "Current provider connection remains read-only.", status: "Protected" }
-    ]
-  },
-  {
-    id: "brain",
-    name: "Company Brain Ingestion",
-    category: "Knowledge",
-    description: "Inspect a governed document ingestion, review and retrieval preparation pattern.",
-    nodes: [
-      { id: "brain-trigger", type: "Trigger", title: "Document submitted", detail: "Starts after an authenticated workspace document upload.", status: "Ready" },
-      { id: "brain-agent", type: "AI Agent", title: "Extraction & indexing", detail: "Processes text and prepares tenant-scoped retrieval evidence.", status: "Ready" },
-      { id: "brain-condition", type: "Condition", title: "Safety validation", detail: "Checks malware, sensitivity and ingestion status.", status: "Ready" },
-      { id: "brain-approval", type: "Approval", title: "Restricted-source review", detail: "Requires human judgment for restricted or exceptional material.", status: "Protected" },
-      { id: "brain-human", type: "Human Task", title: "Knowledge owner review", detail: "Routes review work to an accountable knowledge owner.", status: "Waiting" },
-      { id: "brain-integration", type: "Integration", title: "Retrieval index", detail: "Represents the existing controlled Company Brain index.", status: "Ready" }
-    ]
-  }
-];
-
-function nodeIcon(type: WorkflowNodeType) {
-  if (type === "Trigger") return Play;
-  if (type === "AI Agent") return DiamondsFour;
-  if (type === "Condition") return FlowArrow;
-  if (type === "Approval") return ShieldCheck;
-  if (type === "Human Task") return Bell;
-  return BracketsCurly;
-}
-
-function nodeClass(type: WorkflowNodeType) {
-  if (type === "Trigger") return "is-trigger";
-  if (type === "AI Agent") return "is-agent";
-  if (type === "Condition") return "is-condition";
-  if (type === "Approval") return "is-approval";
-  if (type === "Human Task") return "is-human";
-  return "is-integration";
+function scheduleTone(enabled: boolean): "success" | "warning" {
+  return enabled ? "success" : "warning";
 }
 
 function jobTone(status: JobRead["status"]): "success" | "warning" | "danger" | "info" | "neutral" {
@@ -136,559 +36,242 @@ function jobTone(status: JobRead["status"]): "success" | "warning" | "danger" | 
   return "neutral";
 }
 
-function jobOutcome(job: JobRead): string {
-  if (job.error_message) return job.error_message;
-  const message = job.result?.message;
-  if (typeof message === "string" && message.trim()) return message;
-  if (job.status === "completed") return "Completed with auditable runtime evidence.";
-  if (job.status === "waiting_approval") return "Waiting for a governed human decision.";
-  return `${humanizeAction(job.status)} runtime state.`;
+function makeScheduleKey(name: string) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80) || "workflow";
+  return `workflow-${slug}-${Date.now()}`;
 }
 
-export default function WorkflowBuilderPage() {
+export default function WorkflowsPage() {
   const params = useParams<{ workspace: string }>();
-  const workspaceSlug = params.workspace ?? "ak-world";
+  const workspace = params.workspace ?? "ak-world";
   const { hasPermission } = useAuth();
-  const canViewJobs = hasPermission("jobs.view");
-  const canViewApprovals = hasPermission("approvals.view");
+  const canView = hasPermission("jobs.view");
+  const canManage = hasPermission("jobs.manage");
+  const base = `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/jobs`;
 
-  const [selectedWorkflow, setSelectedWorkflow] = useState(workflowBlueprints[0].id);
-  const [selectedNodeId, setSelectedNodeId] = useState(workflowBlueprints[0].nodes[1].id);
-  const [query, setQuery] = useState("");
-  const [panelOpen, setPanelOpen] = useState(true);
-  const [definitionOpen, setDefinitionOpen] = useState(false);
+  const [handlers, setHandlers] = useState<SafeHandlerRead[]>([]);
+  const [schedules, setSchedules] = useState<JobScheduleRead[]>([]);
   const [jobs, setJobs] = useState<JobRead[]>([]);
   const [runtime, setRuntime] = useState<JobRuntimeRead | null>(null);
-  const [schedules, setSchedules] = useState<JobScheduleRead[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [acting, setActing] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [editing, setEditing] = useState<JobScheduleRead | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  const base = `/app/${workspaceSlug}`;
-  const apiBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}`;
+  const [form, setForm] = useState({
+    name: "",
+    handler_key: "internal.workflow_evidence_review",
+    focus: "operations",
+    interval_hours: "4",
+    requires_approval: false
+  });
 
   const load = useCallback(async () => {
+    if (!canView) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
-
     try {
-      const [jobItems, runtimeSnapshot, scheduleItems, approvalItems] = await Promise.all([
-        canViewJobs
-          ? apiFetch<JobRead[]>(`${apiBase}/jobs`)
-          : Promise.resolve<JobRead[]>([]),
-        canViewJobs
-          ? apiFetch<JobRuntimeRead>(`${apiBase}/jobs/runtime`)
-          : Promise.resolve<JobRuntimeRead | null>(null),
-        canViewJobs
-          ? apiFetch<JobScheduleRead[]>(`${apiBase}/jobs/schedules`)
-          : Promise.resolve<JobScheduleRead[]>([]),
-        canViewApprovals
-          ? apiFetch<ApprovalRead[]>(`${apiBase}/approvals`)
-          : Promise.resolve<ApprovalRead[]>([])
+      const [handlerRows, scheduleRows, jobRows, runtimeRow] = await Promise.all([
+        apiFetch<SafeHandlerRead[]>(`${base}/handlers`),
+        apiFetch<JobScheduleRead[]>(`${base}/schedules`),
+        apiFetch<JobRead[]>(base),
+        apiFetch<JobRuntimeRead>(`${base}/runtime`)
       ]);
-
-      setJobs(jobItems);
-      setRuntime(runtimeSnapshot);
-      setSchedules(scheduleItems);
-      setApprovals(approvalItems);
+      setHandlers(handlerRows);
+      setSchedules(scheduleRows);
+      setJobs(jobRows);
+      setRuntime(runtimeRow);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to load governed runtime evidence.");
+      setError(caught instanceof Error ? caught.message : "Unable to load workflow runtime.");
     } finally {
       setLoading(false);
     }
-  }, [apiBase, canViewApprovals, canViewJobs]);
+  }, [base, canView]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
-  const visibleWorkflows = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return workflowBlueprints.filter((workflow) =>
-      !normalized
-      || `${workflow.name} ${workflow.category} ${workflow.description}`
-        .toLowerCase()
-        .includes(normalized)
-    );
-  }, [query]);
-
-  const activeWorkflow =
-    workflowBlueprints.find((workflow) => workflow.id === selectedWorkflow)
-    ?? workflowBlueprints[0];
-
-  const selectedNode =
-    activeWorkflow.nodes.find((node) => node.id === selectedNodeId)
-    ?? activeWorkflow.nodes[0];
-
-  const pendingApprovals = approvals.filter((item) => item.status === "pending");
-  const activeJobs = jobs.filter((item) =>
-    ["waiting_approval", "scheduled", "queued", "running", "paused"].includes(item.status)
+  const workflowSchedules = useMemo(
+    () => schedules.filter((item) => item.metadata.workflow_builder === true),
+    [schedules]
   );
-  const completedJobs = jobs.filter((item) => item.status === "completed");
-  const failedJobs = jobs.filter((item) => item.status === "failed");
-  const resolvedRuntimeJobs = completedJobs.length + failedJobs.length;
-  const successRate = resolvedRuntimeJobs
-    ? Math.round((completedJobs.length / resolvedRuntimeJobs) * 1000) / 10
-    : 0;
-  const activeWorkers = runtime?.workers.filter((worker) => !worker.is_stale && worker.status !== "offline").length ?? 0;
-  const enabledSchedules = schedules.filter((schedule) => schedule.enabled).length;
-  const maxAttempts = jobs.length ? Math.max(...jobs.map((job) => job.max_attempts)) : 0;
-  const recentJobs = [...jobs]
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-    .slice(0, 6);
+  const workflowScheduleIds = useMemo(() => new Set(workflowSchedules.map((item) => item.id)), [workflowSchedules]);
+  const workflowJobs = useMemo(
+    () => jobs.filter((item) => typeof item.metadata.schedule_id === "string" && workflowScheduleIds.has(String(item.metadata.schedule_id))),
+    [jobs, workflowScheduleIds]
+  );
+  const enabledCount = workflowSchedules.filter((item) => item.enabled).length;
+  const completedCount = workflowJobs.filter((item) => item.status === "completed").length;
+  const failedCount = workflowJobs.filter((item) => item.status === "failed").length;
 
-  function chooseWorkflow(workflow: WorkflowBlueprint) {
-    setSelectedWorkflow(workflow.id);
-    setSelectedNodeId(workflow.nodes[0].id);
-    setPanelOpen(true);
+  function resetForm() {
+    setForm({ name: "", handler_key: "internal.workflow_evidence_review", focus: "operations", interval_hours: "4", requires_approval: false });
+    setEditing(null);
   }
 
-  if (loading) {
-    return (
-      <div className="space-y-5">
-        <Skeleton className="h-32" />
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, index) => <Skeleton key={index} className="h-32" />)}
-        </div>
-        <Skeleton className="h-[660px]" />
-      </div>
-    );
+  function beginEdit(item: JobScheduleRead) {
+    setEditing(item);
+    setShowCreate(true);
+    setForm({
+      name: item.name,
+      handler_key: item.handler_key,
+      focus: typeof item.metadata.focus === "string" ? item.metadata.focus : "operations",
+      interval_hours: String(Math.max(1, Math.round(item.interval_seconds / 3600))),
+      requires_approval: item.requires_approval
+    });
+  }
+
+  async function saveWorkflow(event: FormEvent) {
+    event.preventDefault();
+    const intervalSeconds = Math.max(3600, Math.round(Number(form.interval_hours || "4") * 3600));
+    setActing(editing?.id ?? "create");
+    setMessage(null);
+    setError(null);
+    try {
+      if (editing) {
+        await apiFetch<JobScheduleRead>(`${base}/schedules/${encodeURIComponent(editing.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            name: form.name,
+            interval_seconds: intervalSeconds,
+            requires_approval: form.requires_approval,
+            metadata: {
+              ...editing.metadata,
+              workflow_builder: true,
+              focus: form.focus,
+              workflow_mode: "governed_internal"
+            }
+          })
+        });
+        setMessage(`${form.name} workflow updated.`);
+      } else {
+        await apiFetch<JobScheduleRead>(`${base}/schedules`, {
+          method: "POST",
+          body: JSON.stringify({
+            schedule_key: makeScheduleKey(form.name),
+            name: form.name,
+            handler_key: form.handler_key,
+            queue_name: "default",
+            interval_seconds: intervalSeconds,
+            enabled: true,
+            next_run_at: new Date(Date.now() + intervalSeconds * 1000).toISOString(),
+            max_attempts: 3,
+            requires_approval: form.requires_approval,
+            metadata: {
+              workflow_builder: true,
+              focus: form.focus,
+              workflow_mode: "governed_internal",
+              external_execution: false,
+              outbound_enabled: false
+            }
+          })
+        });
+        setMessage(`${form.name} workflow created and scheduled.`);
+      }
+      resetForm();
+      setShowCreate(false);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to save workflow.");
+    } finally {
+      setActing(null);
+    }
+  }
+
+  async function scheduleAction(item: JobScheduleRead, action: "enable" | "disable" | "run_now") {
+    setActing(item.id);
+    setMessage(null);
+    setError(null);
+    try {
+      await apiFetch<JobScheduleRead>(`${base}/schedules/${encodeURIComponent(item.id)}/action`, {
+        method: "POST",
+        body: JSON.stringify({ action })
+      });
+      setMessage(action === "run_now" ? `${item.name} queued for the next scheduler cycle.` : `${item.name} ${action}d.`);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to update workflow.");
+    } finally {
+      setActing(null);
+    }
+  }
+
+  if (loading) return <div className="space-y-6"><Skeleton className="h-28" /><Skeleton className="h-[560px]" /></div>;
+
+  if (!canView) {
+    return <Notice tone="danger" icon={<ShieldCheck size={19} />} title="Workflow access restricted">This module requires jobs.view permission.</Notice>;
   }
 
   return (
-    <div className="ak-workflow-page">
-      <div className="ak-workflow-heading">
-        <div>
-          <div className="ak-workflow-breadcrumb">
-            <span>Home</span>
-            <span>/</span>
-            <span>AI Workforce</span>
-            <span>/</span>
-            <strong>Workflow Builder</strong>
-          </div>
-          <h1>Workflow Builder</h1>
-          <p>
-            Inspect governed workflow blueprints beside live, tenant-scoped job,
-            schedule, worker and approval evidence.
-          </p>
-        </div>
+    <div className="space-y-6">
+      <PageHeader
+        badges={<><Badge tone="brand">Module 06</Badge><Badge tone="success">Persistent workflow runtime</Badge><Badge>{runtime?.broker_available ? "Redis queue connected" : "Queue unavailable"}</Badge></>}
+        title="Workflows"
+        description="Create, schedule, pause and run governed internal workflows backed by the controlled Job & Run Center. External actions remain separately approval- and connector-gated."
+        actions={<div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => void load()}><ArrowsClockwise size={16} /> Refresh</Button>{canManage ? <Button onClick={() => { resetForm(); setShowCreate((value) => !value); }}><Plus size={16} /> Create workflow</Button> : null}</div>}
+      />
 
-        <div className="ak-workflow-heading-actions">
-          <button
-            type="button"
-            className="ak-workflow-secondary-action"
-            onClick={() => setDefinitionOpen((value) => !value)}
-          >
-            <BracketsCurly size={16} />
-            {definitionOpen ? "Hide Definition" : "View Definition"}
-          </button>
-          <Link className="ak-workflow-primary-action" href={`${base}/jobs`}>
-            <Play size={16} weight="bold" />
-            Job / Run Center
-          </Link>
-        </div>
+      {message ? <Notice tone="success" icon={<CheckCircle size={19} />} title="Workflow updated">{message}</Notice> : null}
+      {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Workflow action failed">{error}</Notice> : null}
+      {!canManage ? <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Read-only workflows">Your role can inspect workflow schedules and run evidence but cannot create or control them.</Notice> : null}
+      <Notice tone="info" icon={<ShieldCheck size={19} />} title="Governed execution boundary">These workflows run only server-registered safe handlers. Messaging, publishing, payments, destructive edits and other external writes are not enabled by creating a workflow.</Notice>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Card className="p-5"><p className="text-xs uppercase text-[var(--text-tertiary)]">Saved workflows</p><p className="mt-2 text-2xl font-bold">{workflowSchedules.length}</p></Card>
+        <Card className="p-5"><p className="text-xs uppercase text-[var(--text-tertiary)]">Enabled</p><p className="mt-2 text-2xl font-bold">{enabledCount}</p></Card>
+        <Card className="p-5"><p className="text-xs uppercase text-[var(--text-tertiary)]">Completed runs</p><p className="mt-2 text-2xl font-bold">{completedCount}</p></Card>
+        <Card className="p-5"><p className="text-xs uppercase text-[var(--text-tertiary)]">Failed runs</p><p className="mt-2 text-2xl font-bold">{failedCount}</p></Card>
       </div>
 
-      {error ? (
-        <Notice tone="danger" icon={<WarningCircle size={19} />} title="Runtime evidence unavailable">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span>{error}</span>
-            <Button size="sm" variant="secondary" onClick={() => void load()}>Retry</Button>
-          </div>
-        </Notice>
+      {showCreate && canManage ? (
+        <Card>
+          <CardHeader title={editing ? "Edit workflow" : "Create governed workflow"} description="Workflow definitions persist as tenant-scoped schedules and materialize controlled worker jobs at runtime." />
+          <form onSubmit={saveWorkflow} className="grid gap-4 p-5 md:grid-cols-2 xl:grid-cols-5">
+            <label className="text-xs font-semibold xl:col-span-2">Workflow name<Input className="mt-2" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} required /></label>
+            <label className="text-xs font-semibold">Handler<select className={`${selectClass} mt-2`} value={form.handler_key} disabled={Boolean(editing)} onChange={(event) => setForm((current) => ({ ...current, handler_key: event.target.value }))}>{handlers.map((handler) => <option key={handler.handler_key} value={handler.handler_key}>{handler.display_name}</option>)}</select></label>
+            <label className="text-xs font-semibold">Evidence focus<select className={`${selectClass} mt-2`} value={form.focus} onChange={(event) => setForm((current) => ({ ...current, focus: event.target.value }))}>{focusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label className="text-xs font-semibold">Repeat every (hours)<Input className="mt-2" type="number" min="1" max="8760" value={form.interval_hours} onChange={(event) => setForm((current) => ({ ...current, interval_hours: event.target.value }))} required /></label>
+            <label className="flex items-center gap-2 text-xs font-semibold md:col-span-2 xl:col-span-5"><input type="checkbox" checked={form.requires_approval} onChange={(event) => setForm((current) => ({ ...current, requires_approval: event.target.checked }))} /> Require human approval before each scheduled run</label>
+            <div className="flex gap-2 md:col-span-2 xl:col-span-5"><Button type="submit" disabled={acting === (editing?.id ?? "create")}>{acting ? "Saving..." : editing ? "Save workflow" : "Create workflow"}</Button><Button type="button" variant="secondary" onClick={() => { resetForm(); setShowCreate(false); }}>Cancel</Button></div>
+          </form>
+        </Card>
       ) : null}
 
-      {!canViewJobs || !canViewApprovals ? (
-        <Notice tone="warning" icon={<ShieldCheck size={19} />} title="Permission-aware evidence">
-          This page only loads evidence allowed by your current role.
-          {!canViewJobs ? " Job runtime evidence is hidden." : ""}
-          {!canViewApprovals ? " Approval evidence is hidden." : ""}
-        </Notice>
-      ) : null}
-
-      <div className="ak-workflow-live-notice">
-        <div>
-          <ShieldCheck size={20} weight="duotone" />
-          <span>
-            <strong>Governed preview boundary</strong>
-            <small>
-              Dedicated workflow creation, editing, publishing and execution are not connected.
-              Real operational evidence below is read-only and comes from existing Jobs and Approvals APIs.
-            </small>
-          </span>
-        </div>
-        <div>
-          <Badge tone="info">Live evidence</Badge>
-          <Badge tone="warning">Blueprint only</Badge>
-        </div>
-      </div>
-
-      <div className="ak-workflow-summary">
-        <article className="ak-workflow-stat is-purple">
-          <span><FlowArrow size={21} weight="duotone" /></span>
-          <div>
-            <small>Visual blueprints</small>
-            <strong>{workflowBlueprints.length}</strong>
-            <p>Read-only governed patterns</p>
-          </div>
-        </article>
-
-        <article className="ak-workflow-stat is-blue">
-          <span><Play size={21} weight="duotone" /></span>
-          <div>
-            <small>Active runtime jobs</small>
-            <strong>{canViewJobs ? activeJobs.length : "Restricted"}</strong>
-            <p>{canViewJobs ? `${activeWorkers} active workers · live API` : "jobs.view permission required"}</p>
-          </div>
-        </article>
-
-        <article className="ak-workflow-stat is-green">
-          <span><CheckCircle size={21} weight="duotone" /></span>
-          <div>
-            <small>Job success rate</small>
-            <strong>{canViewJobs ? (resolvedRuntimeJobs ? `${successRate}%` : "—") : "Restricted"}</strong>
-            <p>{canViewJobs ? `${completedJobs.length} completed · ${failedJobs.length} failed` : "jobs.view permission required"}</p>
-          </div>
-        </article>
-
-        <article className="ak-workflow-stat is-orange">
-          <span><ShieldCheck size={21} weight="duotone" /></span>
-          <div>
-            <small>Waiting approvals</small>
-            <strong>{canViewApprovals ? pendingApprovals.length : "Restricted"}</strong>
-            <p>{canViewJobs ? `${enabledSchedules} enabled schedules` : "Schedule evidence restricted"}</p>
-          </div>
-        </article>
-      </div>
-
-      {definitionOpen ? (
-        <section className="ak-workflow-definition">
-          <div>
-            <h2>Safe Preview Definition</h2>
-            <p>
-              This JSON describes the selected visual blueprint and its current safety boundary.
-              It is not a persisted or executable workflow definition.
-            </p>
-          </div>
-          <pre>
-            {JSON.stringify(
-              {
-                workflow: activeWorkflow,
-                execution_mode: "preview_only",
-                persisted_workflow: false,
-                external_actions: false,
-                live_evidence: {
-                  jobs: canViewJobs,
-                  runtime: canViewJobs,
-                  schedules: canViewJobs,
-                  approvals: canViewApprovals
-                },
-                approval_gate: "mandatory_for_protected_actions"
-              },
-              null,
-              2
-            )}
-          </pre>
-        </section>
-      ) : null}
-
-      <section className="ak-workflow-builder">
-        <aside className="ak-workflow-library">
-          <div className="ak-workflow-library-head">
-            <div>
-              <h2>Blueprints</h2>
-              <p>Select a pattern to inspect</p>
-            </div>
-            <span>{visibleWorkflows.length}</span>
-          </div>
-
-          <label className="ak-workflow-search">
-            <MagnifyingGlass size={16} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search blueprints"
-              aria-label="Search workflow blueprints"
-            />
-          </label>
-
-          <div className="ak-workflow-list">
-            {visibleWorkflows.map((workflow) => (
-              <button
-                type="button"
-                key={workflow.id}
-                className={selectedWorkflow === workflow.id ? "is-active" : ""}
-                onClick={() => chooseWorkflow(workflow)}
-              >
-                <div className="ak-workflow-list-top">
-                  <Badge tone="warning">Blueprint</Badge>
-                  <span>{workflow.category}</span>
+      <Card>
+        <CardHeader title="Persistent workflow definitions" description="Each workflow is a real JobSchedule record with an auditable safe-handler boundary." action={<Badge tone="success">{enabledCount} enabled</Badge>} />
+        {workflowSchedules.length ? (
+          <div className="divide-y divide-[var(--border-subtle)]">
+            {workflowSchedules.map((item) => (
+              <div key={item.id} className="flex flex-col gap-4 p-5 xl:flex-row xl:items-center xl:justify-between">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2"><FlowArrow size={18} className="text-[var(--ak-brand-600)]" /><p className="font-semibold">{item.name}</p><Badge tone={scheduleTone(item.enabled)}>{item.enabled ? "enabled" : "paused"}</Badge>{item.requires_approval ? <Badge tone="warning">Approval gated</Badge> : <Badge>Auto-run safe handler</Badge>}</div>
+                  <p className="mt-2 text-xs text-[var(--text-secondary)]">{humanizeAction(item.handler_key)} · Focus {String(item.metadata.focus ?? "operations")} · Every {Math.round(item.interval_seconds / 3600)}h</p>
+                  <p className="mt-1 text-[11px] text-[var(--text-tertiary)]">Next {formatRelativeTime(item.next_run_at)}{item.last_run_at ? ` · Last ${formatRelativeTime(item.last_run_at)}` : " · No completed schedule cycle yet"}</p>
                 </div>
-                <h3>{workflow.name}</h3>
-                <div className="ak-workflow-list-meta">
-                  <span>{workflow.nodes.length} nodes</span>
-                  <span>Read-only</span>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" disabled={!canManage || acting === item.id} onClick={() => beginEdit(item)}>Edit</Button>
+                  <Button size="sm" disabled={!canManage || acting === item.id} onClick={() => void scheduleAction(item, "run_now")}><Play size={15} /> Run now</Button>
+                  {item.enabled ? <Button size="sm" variant="secondary" disabled={!canManage || acting === item.id} onClick={() => void scheduleAction(item, "disable")}><Pause size={15} /> Pause</Button> : <Button size="sm" variant="secondary" disabled={!canManage || acting === item.id} onClick={() => void scheduleAction(item, "enable")}><Play size={15} /> Enable</Button>}
                 </div>
-              </button>
+              </div>
             ))}
           </div>
-        </aside>
+        ) : <div className="p-5"><EmptyState icon={<FlowArrow size={32} />} title="No saved workflows yet" description="Create the first governed workflow. It will persist as a controlled schedule and create auditable worker runs." /></div>}
+      </Card>
 
-        <main className="ak-workflow-canvas-column">
-          <div className="ak-workflow-toolbar">
-            <div>
-              <div className="ak-workflow-title-row">
-                <h2>{activeWorkflow.name}</h2>
-                <Badge tone="warning">Blueprint</Badge>
-              </div>
-              <p>{activeWorkflow.description}</p>
-            </div>
-
-            <div className="ak-workflow-toolbar-actions">
-              <Link className="ak-workflow-control is-secondary" href={`${base}/approvals`}>
-                <ShieldCheck size={14} />
-                Approvals
-              </Link>
-              <button
-                type="button"
-                className="ak-workflow-control is-primary"
-                disabled
-                title="Dedicated workflow execution is not connected"
-              >
-                <Play size={14} />
-                Run unavailable
-              </button>
-              <button
-                type="button"
-                className="ak-workflow-control is-save"
-                disabled
-                title="Workflow persistence is not connected"
-              >
-                Save unavailable
-              </button>
-            </div>
-          </div>
-
-          <div className="ak-workflow-paused-banner">
-            <Pause size={15} />
-            Visual inspection mode. No workflow state changes or external actions can execute here.
-          </div>
-
-          <div className="ak-workflow-canvas">
-            <div className="ak-workflow-canvas-head">
-              <div>
-                <h3>Main Flow</h3>
-                <p>Select a node to inspect its proposed configuration and governance boundary.</p>
-              </div>
-              <div>
-                <DiamondsFour size={15} />
-                {activeWorkflow.nodes.length} nodes · {Math.max(activeWorkflow.nodes.length - 1, 0)} connections
-              </div>
-            </div>
-
-            <div className="ak-workflow-flowline">
-              {activeWorkflow.nodes.map((node, index) => {
-                const Icon = nodeIcon(node.type);
-                const selected = selectedNode.id === node.id;
-
-                return (
-                  <div key={node.id} className="ak-workflow-node-group">
-                    <button
-                      type="button"
-                      className={[
-                        "ak-workflow-node",
-                        nodeClass(node.type),
-                        selected ? "is-selected" : ""
-                      ].join(" ")}
-                      onClick={() => {
-                        setSelectedNodeId(node.id);
-                        setPanelOpen(true);
-                      }}
-                    >
-                      <span className="ak-workflow-node-icon">
-                        <Icon size={19} weight="duotone" />
-                      </span>
-                      <span className="ak-workflow-node-type">{node.type}</span>
-                      <strong>{node.title}</strong>
-                      <span
-                        className={[
-                          "ak-workflow-node-status",
-                          node.status === "Protected"
-                            ? "is-protected"
-                            : node.status === "Waiting"
-                              ? "is-waiting"
-                              : "is-ready"
-                        ].join(" ")}
-                      >
-                        {node.status}
-                      </span>
-                    </button>
-
-                    {index < activeWorkflow.nodes.length - 1 ? (
-                      <div className="ak-workflow-connector">
-                        <span />
-                        <ArrowRight size={14} />
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-
-            <button
-              type="button"
-              className="ak-workflow-add-path"
-              disabled
-              title="Workflow editing will be enabled after a dedicated workflow engine is implemented"
-            >
-              <Plus size={15} />
-              Add path unavailable — workflow engine not connected
-            </button>
-          </div>
-
-          <section className="ak-workflow-runs">
-            <div className="ak-workflow-runs-head">
-              <div>
-                <h3>Live Job Evidence</h3>
-                <p>Recent tenant-scoped runtime records; these are not claimed as workflow executions.</p>
-              </div>
-              <Link href={`${base}/jobs`}>Open Job / Run Center</Link>
-            </div>
-
-            <div className="ak-workflow-table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    {["Job", "Status", "Progress", "Created", "Outcome"].map((heading) => (
-                      <th key={heading}>{heading}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {recentJobs.length ? recentJobs.map((job) => (
-                    <tr key={job.id}>
-                      <td>
-                        <strong>{job.name}</strong>
-                        <small>{humanizeAction(job.handler_key)}</small>
-                      </td>
-                      <td><Badge tone={jobTone(job.status)}>{humanizeAction(job.status)}</Badge></td>
-                      <td>{job.progress}%</td>
-                      <td>{formatRelativeTime(job.created_at)}</td>
-                      <td><strong>{jobOutcome(job)}</strong></td>
-                    </tr>
-                  )) : (
-                    <tr>
-                      <td colSpan={5}>
-                        <div className="ak-workflow-empty-evidence">
-                          {canViewJobs
-                            ? "No job evidence is available for this workspace."
-                            : "Job evidence is restricted for your current role."}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <div className="ak-workflow-statusbar">
-            <span>{activeWorkflow.nodes.length} blueprint nodes</span>
-            <span>{canViewJobs ? `${jobs.length} live jobs · ${schedules.length} schedules` : "Job and schedule evidence: Restricted"}</span>
-            <span>Dedicated workflow engine: Not connected</span>
-          </div>
-        </main>
-
-        <aside className={["ak-workflow-config", panelOpen ? "is-open" : "is-closed"].join(" ")}>
-          <div className="ak-workflow-config-head">
-            <div>
-              <h2>Node Inspection</h2>
-              <p>{selectedNode.type} · preview only</p>
-            </div>
-            <button type="button" onClick={() => setPanelOpen(false)} aria-label="Close node inspection">
-              <X size={16} />
-            </button>
-          </div>
-
-          <div className="ak-workflow-config-body">
-            <label className="ak-workflow-field">
-              <span>Node Name</span>
-              <Input value={selectedNode.title} readOnly />
-            </label>
-
-            <div className="ak-workflow-field">
-              <span>Purpose</span>
-              <div className="ak-workflow-purpose">{selectedNode.detail}</div>
-            </div>
-
-            <div className="ak-workflow-config-grid">
-              <article>
-                <span>Blueprint status</span>
-                <strong>{selectedNode.status}</strong>
-              </article>
-              <article>
-                <span>Live max attempts</span>
-                <strong>{maxAttempts || "—"}</strong>
-              </article>
-            </div>
-
-            <section className="ak-workflow-governance">
-              <div className="ak-workflow-config-section-title">
-                <ShieldCheck size={17} weight="duotone" />
-                <div>
-                  <h3>Governance</h3>
-                  <p>Execution boundary</p>
-                </div>
-              </div>
-
-              <div className="ak-workflow-governance-row">
-                <span>Audit evidence</span>
-                <Badge tone="success">Required</Badge>
-              </div>
-              <div className="ak-workflow-governance-row">
-                <span>Runtime source</span>
-                <strong>Job / Run Center</strong>
-              </div>
-              <div className="ak-workflow-governance-row">
-                <span>Human approval</span>
-                <Badge tone={selectedNode.type === "Approval" || selectedNode.status === "Protected" ? "warning" : "neutral"}>
-                  {selectedNode.type === "Approval" || selectedNode.status === "Protected" ? "Mandatory" : "Inherited"}
-                </Badge>
-              </div>
-            </section>
-
-            <section className="ak-workflow-failure">
-              <h3>Safety Handling</h3>
-              {[
-                [Clock, "Retries follow the controlled job runtime"],
-                [Bell, "Owner attention remains visible in Jobs"],
-                [ShieldCheck, "Protected actions remain approval-gated"]
-              ].map(([Icon, label]) => {
-                const ItemIcon = Icon as typeof Clock;
-                return (
-                  <div key={String(label)}>
-                    <ItemIcon size={15} />
-                    <span>{String(label)}</span>
-                  </div>
-                );
-              })}
-            </section>
-
-            <label className="ak-workflow-test-input">
-              <span>Example Input</span>
-              <textarea
-                rows={4}
-                readOnly
-                value="Create a concise handover brief from the qualified lead evidence."
-              />
-            </label>
-
-            <Button className="w-full" disabled>
-              Save unavailable — preview only
-            </Button>
-          </div>
-        </aside>
-      </section>
+      <div className="grid gap-6 xl:grid-cols-[1.2fr_.8fr]">
+        <Card>
+          <CardHeader title="Workflow run evidence" description="Recent worker jobs materialized from saved Workflow Builder schedules." />
+          {workflowJobs.length ? <div className="divide-y divide-[var(--border-subtle)]">{workflowJobs.slice(0, 10).map((job) => <div key={job.id} className="p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-semibold">{job.name}</p><p className="mt-1 text-xs text-[var(--text-secondary)]">{formatRelativeTime(job.created_at)} · Attempt {job.attempt}/{job.max_attempts}</p></div><Badge tone={jobTone(job.status)}>{humanizeAction(job.status)}</Badge></div>{job.error_message ? <p className="mt-2 text-xs text-[var(--danger-text)]">{job.error_message}</p> : null}</div>)}</div> : <div className="p-5"><EmptyState icon={<Clock size={30} />} title="No workflow runs yet" description="Use Run now or wait for the first scheduled cycle." /></div>}
+        </Card>
+        <Card>
+          <CardHeader title="Safe handler catalog" description="Only these user-configurable handlers can be attached to workflows." />
+          <div className="space-y-3 p-5">{handlers.map((handler) => <div key={handler.handler_key} className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] p-4"><div className="flex items-center justify-between gap-2"><p className="text-sm font-semibold">{handler.display_name}</p><Badge tone="success">Internal safe</Badge></div><p className="mt-2 text-xs leading-5 text-[var(--text-secondary)]">{handler.description}</p><p className="mt-2 text-[11px] text-[var(--text-tertiary)]">External execution: blocked</p></div>)}</div>
+        </Card>
+      </div>
     </div>
   );
 }
