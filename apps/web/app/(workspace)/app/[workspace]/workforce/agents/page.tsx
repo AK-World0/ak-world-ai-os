@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
+import { ArrowsClockwise } from "@phosphor-icons/react/ArrowsClockwise";
 import { Brain } from "@phosphor-icons/react/Brain";
 import { Briefcase } from "@phosphor-icons/react/Briefcase";
 import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
@@ -14,10 +15,10 @@ import { Pulse } from "@phosphor-icons/react/Pulse";
 import { ShieldCheck } from "@phosphor-icons/react/ShieldCheck";
 import { Sparkle } from "@phosphor-icons/react/Sparkle";
 import { WarningCircle } from "@phosphor-icons/react/WarningCircle";
-import { Badge, Button, Input, Notice, Skeleton } from "@ak-world/ui";
+import { Badge, Button, Card, CardHeader, Input, Notice, Skeleton } from "@ak-world/ui";
 import { useAuth } from "../../../../../../components/auth/auth-provider";
 import { apiFetch } from "../../../../../../lib/api-client";
-import type { AIEmployeeRead, AgentStatus } from "../../../../../../lib/api-types";
+import type { AIEmployeeRead, AgentStatus, OperatingTeamRead } from "../../../../../../lib/api-types";
 
 type AgentFilter = "all" | "active" | "review" | "paused";
 
@@ -62,10 +63,11 @@ function avatarFor(index: number) {
 export default function AiEmployeesPage() {
   const params = useParams<{ workspace: string }>();
   const workspace = params.workspace ?? "ak-world";
-  const { hasPermission } = useAuth();
+  const { hasPermission, user } = useAuth();
   const canManage = hasPermission("agents.manage");
 
   const [agents, setAgents] = useState<AIEmployeeRead[]>([]);
+  const [operatingTeam, setOperatingTeam] = useState<OperatingTeamRead | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [department, setDepartment] = useState("All");
@@ -84,10 +86,18 @@ export default function AiEmployeesPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<AIEmployeeRead[]>(
-        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`
-      );
+      const [data, team] = await Promise.all([
+        apiFetch<AIEmployeeRead[]>(
+          `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents`
+        ),
+        workspace === "ak-world"
+          ? apiFetch<OperatingTeamRead>(
+              `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents/operating-team`
+            )
+          : Promise.resolve(null)
+      ]);
       setAgents(data);
+      setOperatingTeam(team);
       setSelectedId((current) =>
         current && data.some((item) => item.id === current)
           ? current
@@ -188,6 +198,30 @@ export default function AiEmployeesPage() {
         caught instanceof Error
           ? caught.message
           : "Unable to update this AI employee."
+      );
+    } finally {
+      setActingId(null);
+    }
+  }
+
+  async function reconcileOperatingTeam() {
+    if (!canManage || workspace !== "ak-world" || !user.is_platform_admin) return;
+
+    setActingId("operating-team");
+    setError(null);
+
+    try {
+      const team = await apiFetch<OperatingTeamRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/agents/operating-team/bootstrap`,
+        { method: "POST" }
+      );
+      setOperatingTeam(team);
+      await load();
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Unable to reconcile the AK World operating team."
       );
     } finally {
       setActingId(null);
@@ -321,6 +355,51 @@ export default function AiEmployeesPage() {
             Your role can view the registry but cannot create or change AI employees.
           </Notice>
         </div>
+      ) : null}
+
+      {workspace === "ak-world" && user.is_platform_admin ? (
+        <Card>
+          <CardHeader
+            title="AK World internal operating team"
+            description="Five easy-to-understand AI employee roles with real tenant-scoped schedules and internal evidence reviews."
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void reconcileOperatingTeam()}
+                disabled={!canManage || actingId !== null}
+              >
+                <ArrowsClockwise size={15} />
+                {actingId === "operating-team" ? "Reconciling..." : "Reconcile 5-agent team"}
+              </Button>
+            }
+          />
+          <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-5">
+            {(operatingTeam?.members ?? []).map((member) => (
+              <div key={member.agent_key} className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-bold">{member.display_name}</p>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">{member.role_title}</p>
+                  </div>
+                  <Badge tone={member.schedule_enabled ? "success" : "warning"}>
+                    {member.schedule_enabled ? "Scheduled" : "Needs setup"}
+                  </Badge>
+                </div>
+                <p className="mt-3 text-xs text-[var(--text-tertiary)]">{member.department}</p>
+              </div>
+            ))}
+          </div>
+          <div className="px-5 pb-5">
+            <Notice
+              tone={operatingTeam?.configured ? "success" : "warning"}
+              icon={<ShieldCheck size={19} />}
+              title={operatingTeam?.configured ? "Internal orchestration foundation is active" : "Operating team setup is incomplete"}
+            >
+              These schedules perform real read-only internal operational reviews using persistent AK World records. External AI reasoning, web research, email sending and other outbound actions remain disabled until approved provider integrations are connected.
+            </Notice>
+          </div>
+        </Card>
       ) : null}
 
       {showCreate ? (

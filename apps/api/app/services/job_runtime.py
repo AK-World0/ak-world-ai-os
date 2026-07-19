@@ -13,6 +13,8 @@ from app.models import (
     AIEmployee,
     ApprovalRequest,
     AuditEvent,
+    CalendarEventMirror,
+    CustomerConversation,
     Department,
     HumanEmployee,
     JobRun,
@@ -20,6 +22,12 @@ from app.models import (
     JobSchedule,
     KnowledgeSource,
     Project,
+    RevenueAccount,
+    RevenueFollowUp,
+    RevenueLead,
+    RevenueOpportunity,
+    RevenueProposal,
+    RevenueSignal,
     WorkTask,
     WorkerHeartbeat,
 )
@@ -30,6 +38,7 @@ from app.services.knowledge_ingestion import process_document
 SAFE_HANDLER_KEYS = {
     "internal.system_snapshot",
     "internal.safe_fail_once",
+    "internal.agent_operational_review",
     "brain.ingest_document",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
@@ -97,6 +106,102 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             message="Controlled retry validation completed safely.",
             result={"attempt": job.attempt, "external_execution": False, "retry_verified": True},
             evidence={"handler": job.handler_key, "retry_verified": True},
+        )
+
+
+    if job.handler_key == "internal.agent_operational_review":
+        agent_key = str(job.run_metadata.get("agent_key") or "").strip()
+        review_type = str(job.run_metadata.get("review_type") or "").strip()
+        if not agent_key or not review_type:
+            raise ControlledJobError("Operational review job is missing agent_key or review_type")
+
+        agent = db.scalar(
+            select(AIEmployee).where(
+                AIEmployee.tenant_id == job.tenant_id,
+                AIEmployee.agent_key == agent_key,
+                AIEmployee.is_active.is_(True),
+            )
+        )
+        if agent is None:
+            raise ControlledJobError("Configured operating agent was not found in this tenant")
+
+        def count_status(model: type[Any], field: Any, values: set[str]) -> int:
+            return int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(model)
+                    .where(model.tenant_id == job.tenant_id, field.in_(values))
+                )
+                or 0
+            )
+
+        evidence: dict[str, Any] = {
+            "agent_key": agent_key,
+            "review_type": review_type,
+            "external_execution": False,
+            "external_ai": False,
+            "outbound_enabled": False,
+            "generated_at": utc_now().isoformat(),
+        }
+
+        if review_type == "operations":
+            evidence["projects"] = _count(db, Project, job.tenant_id)
+            evidence["tasks"] = _count(db, WorkTask, job.tenant_id)
+            evidence["pending_approvals"] = count_status(ApprovalRequest, ApprovalRequest.status, {"pending"})
+            evidence["active_jobs"] = count_status(JobRun, JobRun.status, {"queued", "scheduled", "running", "waiting_approval"})
+            message = "Internal operations review completed from tenant-scoped project, task, approval and job evidence."
+        elif review_type == "lead_research":
+            evidence["revenue_signals"] = _count(db, RevenueSignal, job.tenant_id)
+            evidence["leads"] = _count(db, RevenueLead, job.tenant_id)
+            evidence["brain_sources"] = _count(db, KnowledgeSource, job.tenant_id)
+            message = "Internal lead pipeline review completed from existing governed revenue and Company Brain records."
+        elif review_type == "sales_crm":
+            evidence["accounts"] = _count(db, RevenueAccount, job.tenant_id)
+            evidence["opportunities"] = _count(db, RevenueOpportunity, job.tenant_id)
+            evidence["followups"] = _count(db, RevenueFollowUp, job.tenant_id)
+            evidence["proposals"] = _count(db, RevenueProposal, job.tenant_id)
+            message = "Internal sales and CRM review completed from persistent account, opportunity, follow-up and proposal records."
+        elif review_type == "email_calendar":
+            evidence["conversations"] = _count(db, CustomerConversation, job.tenant_id)
+            evidence["upcoming_calendar_events"] = int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(CalendarEventMirror)
+                    .where(
+                        CalendarEventMirror.tenant_id == job.tenant_id,
+                        CalendarEventMirror.start_at >= utc_now(),
+                    )
+                )
+                or 0
+            )
+            message = "Internal inbox and calendar review completed from read-only synchronized records."
+        elif review_type == "daily_reporting":
+            evidence["ai_employees"] = _count(db, AIEmployee, job.tenant_id)
+            evidence["projects"] = _count(db, Project, job.tenant_id)
+            evidence["tasks"] = _count(db, WorkTask, job.tenant_id)
+            evidence["leads"] = _count(db, RevenueLead, job.tenant_id)
+            evidence["opportunities"] = _count(db, RevenueOpportunity, job.tenant_id)
+            evidence["pending_approvals"] = count_status(ApprovalRequest, ApprovalRequest.status, {"pending"})
+            evidence["audit_events"] = _count(db, AuditEvent, job.tenant_id)
+            message = "Daily internal company evidence report completed without external AI or outbound execution."
+        else:
+            raise ControlledJobError(f"Unsupported operating review type: {review_type}")
+
+        agent.tasks_completed = int(agent.tasks_completed or 0) + 1
+        agent.current_work = f"Last internal {review_type.replace('_', ' ')} review completed at {utc_now().isoformat()}."
+        agent.status = "idle"
+
+        return HandlerResult(
+            message=message,
+            result={
+                "agent_key": agent_key,
+                "review_type": review_type,
+                "evidence": evidence,
+                "external_execution": False,
+                "external_ai": False,
+                "outbound_enabled": False,
+            },
+            evidence=evidence,
         )
 
     if job.handler_key == "integration.google_calendar_sync":

@@ -7,8 +7,9 @@ from sqlalchemy import select
 
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import AIEmployee, Department, OrganizationRelation
-from app.schemas.workforce import AIEmployeeCreate, AIEmployeeRead, AIEmployeeUpdate
+from app.schemas.workforce import AIEmployeeCreate, AIEmployeeRead, AIEmployeeUpdate, OperatingTeamRead
 from app.services.audit import record_audit_event
+from app.services.operating_team import ensure_ak_world_operating_team, operating_team_status
 
 router = APIRouter(prefix="/workspaces/{workspace}/agents", tags=["ai-employees"])
 
@@ -70,6 +71,43 @@ def serialize_agent(item: AIEmployee) -> AIEmployeeRead:
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
+
+
+@router.get("/operating-team", response_model=OperatingTeamRead)
+def get_operating_team(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("agents.view"))],
+) -> OperatingTeamRead:
+    if access.membership.tenant.slug != "ak-world":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Internal operating team is only available in the AK World workspace")
+    return OperatingTeamRead(**operating_team_status(db, access.membership.tenant))
+
+
+@router.post("/operating-team/bootstrap", response_model=OperatingTeamRead)
+def bootstrap_operating_team(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("agents.manage"))],
+) -> OperatingTeamRead:
+    if access.membership.tenant.slug != "ak-world" or not access.user.is_platform_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="AK World platform administrator access required")
+
+    ensure_ak_world_operating_team(db, access.membership.tenant)
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="agent.operating_team.reconciled",
+        resource_type="ai_employee",
+        resource_id=None,
+        metadata={
+            "agent_count": 5,
+            "runtime_mode": "internal_read_only",
+            "external_ai_connected": False,
+            "outbound_enabled": False,
+        },
+    )
+    db.commit()
+    return OperatingTeamRead(**operating_team_status(db, access.membership.tenant))
 
 
 @router.get("", response_model=list[AIEmployeeRead])

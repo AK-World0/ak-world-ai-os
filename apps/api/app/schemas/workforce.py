@@ -129,6 +129,26 @@ class AIEmployeeRead(BaseModel):
     updated_at: datetime
 
 
+class OperatingTeamMemberRead(BaseModel):
+    agent_key: str
+    display_name: str
+    role_title: str
+    department: str
+    status: str
+    schedule_key: str
+    schedule_enabled: bool
+    next_run_at: datetime | None
+    last_run_at: datetime | None
+
+
+class OperatingTeamRead(BaseModel):
+    configured: bool
+    runtime_mode: str
+    external_ai_connected: bool
+    outbound_enabled: bool
+    members: list[OperatingTeamMemberRead]
+
+
 class HumanEmployeeCreate(BaseModel):
     employee_key: str = Field(min_length=2, max_length=120, pattern=r"^[a-z0-9][a-z0-9._-]*$")
     display_name: str = Field(min_length=2, max_length=160)
