@@ -1,4 +1,4 @@
-from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscription
+from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
 from app.models.integrations import (
     IntegrationAttachmentMetadata,
     IntegrationConnection,
@@ -59,6 +59,7 @@ from app.models.workforce import AIEmployee, Department, HumanEmployee, Organiza
 
 __all__ = [
     "PlanEntitlement",
+    "SubscriptionEvent",
     "SubscriptionPlan",
     "TenantSubscription",
     "AIEmployee",

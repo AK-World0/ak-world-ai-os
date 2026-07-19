@@ -13,6 +13,7 @@ from app.core.security import decode_access_token
 from app.models import Membership, User
 from app.services.access import get_membership_for_workspace, load_user_with_memberships
 from app.services.entitlements import module_key_for_api_path, tenant_has_module
+from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 
 settings = get_settings()
@@ -72,6 +73,23 @@ def get_workspace_access(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=f"Current subscription does not include module access: {module_key}",
             )
+
+    if request.method.upper() == "POST" and request.url.path.endswith("/ai/execute"):
+        try:
+            ensure_quota_available(db, tenant_id=membership.tenant_id, resource="ai_credits_monthly")
+        except QuotaExceededError as exc:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+
+    if request.method.upper() == "POST" and request.url.path.endswith("/brain/documents/upload"):
+        try:
+            content_length = int(request.headers.get("content-length", "0") or "0")
+        except ValueError:
+            content_length = 0
+        estimated_mb = max(1, (content_length + (1024 * 1024) - 1) // (1024 * 1024))
+        try:
+            ensure_quota_available(db, tenant_id=membership.tenant_id, resource="storage_mb", increment=estimated_mb)
+        except QuotaExceededError as exc:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
 
     return WorkspaceAccess(user=current_user, membership=membership)
 

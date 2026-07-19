@@ -10,6 +10,7 @@ from app.models import AIEmployee, Department, OrganizationRelation
 from app.schemas.workforce import AIEmployeeCreate, AIEmployeeRead, AIEmployeeUpdate, OperatingTeamRead
 from app.services.audit import record_audit_event
 from app.services.operating_team import ensure_ak_world_operating_team, operating_team_status
+from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 router = APIRouter(prefix="/workspaces/{workspace}/agents", tags=["ai-employees"])
 
@@ -133,6 +134,10 @@ def create_agent(
     access: Annotated[WorkspaceAccess, Depends(require_permission("agents.manage"))],
 ) -> AIEmployeeRead:
     tenant_id = access.membership.tenant_id
+    try:
+        ensure_quota_available(db, tenant_id=tenant_id, resource="agents")
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     existing = db.scalar(
         select(AIEmployee).where(AIEmployee.tenant_id == tenant_id, AIEmployee.agent_key == payload.agent_key)
     )

@@ -14,26 +14,31 @@ PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
         "name": "Starter",
         "description": "Core AI workspace, projects, Company Brain, CRM and calendar for a small team.",
         "sort_order": 10,
+        "limits": {"users": 3, "agents": 2, "integrations": 2, "ai_credits_monthly": 1_000, "storage_mb": 1_024},
     },
     "growth": {
         "name": "Growth",
         "description": "Adds lead generation, customer operations, integrations and workforce records.",
         "sort_order": 20,
+        "limits": {"users": 10, "agents": 10, "integrations": 5, "ai_credits_monthly": 5_000, "storage_mb": 5_120},
     },
     "professional": {
         "name": "Professional",
         "description": "Adds advanced workflows, marketing, social, creative, video, AI tools and finance evidence.",
         "sort_order": 30,
+        "limits": {"users": 25, "agents": 25, "integrations": 15, "ai_credits_monthly": 20_000, "storage_mb": 20_480},
     },
     "business": {
         "name": "Business",
         "description": "Adds executive intelligence plus website and software delivery workspaces.",
         "sort_order": 40,
+        "limits": {"users": 75, "agents": 75, "integrations": 30, "ai_credits_monthly": 75_000, "storage_mb": 51_200},
     },
     "enterprise": {
         "name": "Enterprise",
         "description": "Full AK World AI Business OS module access with custom commercial limits and integrations.",
         "sort_order": 50,
+        "limits": {"users": None, "agents": None, "integrations": None, "ai_credits_monthly": None, "storage_mb": None},
     },
 }
 
@@ -152,6 +157,7 @@ PLAN_MODULES: dict[str, set[str]] = {
 }
 
 ACTIVE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
+SUBSCRIPTION_LIFECYCLE_STATUSES = {"trialing", "active", "past_due", "suspended", "cancelled"}
 RESTRICTED_FALLBACK_MODULES = {"home", "billing", "governance"}
 
 
@@ -185,6 +191,13 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
             plan.description = definition["description"]
             plan.sort_order = definition["sort_order"]
             plan.status = "active"
+
+        limits = definition["limits"]
+        plan.user_limit = limits["users"]
+        plan.agent_limit = limits["agents"]
+        plan.integration_limit = limits["integrations"]
+        plan.ai_credits_monthly = limits["ai_credits_monthly"]
+        plan.storage_mb = limits["storage_mb"]
 
         enabled = PLAN_MODULES[code]
         existing = {

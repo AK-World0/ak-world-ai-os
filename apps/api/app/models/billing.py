@@ -73,3 +73,23 @@ class TenantSubscription(Base):
     subscription_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+
+
+class SubscriptionEvent(Base):
+    __tablename__ = "subscription_events"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_event_id", name="uq_subscription_event_provider_event"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uuid_str)
+    tenant_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True)
+    subscription_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("tenant_subscriptions.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider: Mapped[str] = mapped_column(String(32), default="manual", index=True)
+    provider_event_id: Mapped[str] = mapped_column(String(180))
+    event_type: Mapped[str] = mapped_column(String(120), index=True)
+    processing_status: Mapped[str] = mapped_column(String(40), default="received", index=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    event_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
+    occurred_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
