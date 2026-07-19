@@ -27,6 +27,20 @@ def _payload_hash(payload: dict[str, Any]) -> str:
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
+
+def _event_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    """Store only lifecycle evidence needed for support/audit; keep full payload out of the database."""
+    resource = payload.get("resource") if isinstance(payload.get("resource"), dict) else {}
+    return {
+        "provider_event_id": str(payload.get("id") or "")[:160],
+        "provider_event_type": str(payload.get("event_type") or "")[:160],
+        "create_time": str(payload.get("create_time") or "")[:80],
+        "resource_id": str(resource.get("id") or "")[:160],
+        "resource_status": str(resource.get("status") or "")[:80],
+        "resource_plan_id": str(resource.get("plan_id") or "")[:160],
+        "resource_custom_id": str(resource.get("custom_id") or "")[:160],
+    }
+
 def apply_admin_subscription_update(db: Session, *, tenant_id: str, plan_code: str, status: str, billing_cycle: str, cancel_at_period_end: bool, note: str = "") -> TenantSubscription:
     if status not in SUBSCRIPTION_LIFECYCLE_STATUSES:
         raise ValueError(f"Unsupported subscription status: {status}")
@@ -61,7 +75,7 @@ def record_subscription_event(db: Session, *, provider: str, provider_event_id: 
         subscription_id=subscription.id if subscription else None,
         provider=provider, provider_event_id=provider_event_id, event_type=event_type,
         processing_status="verified" if verified else "verification_required",
-        payload_hash=_payload_hash(payload), event_metadata={"payload": payload, "verified": verified},
+        payload_hash=_payload_hash(payload), event_metadata={"summary": _event_summary(payload), "verified": verified},
         occurred_at=occurred_at,
     )
     db.add(item)
@@ -91,6 +105,7 @@ def process_verified_subscription_event(db: Session, *, provider: str, provider_
             db.flush()
             return event, subscription
         subscription.plan_id = plan.id
+    subscription.provider = provider
     new_status = EVENT_STATUS_MAP.get(event_type)
     if new_status:
         subscription.status = new_status

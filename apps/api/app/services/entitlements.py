@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscription
 
 
@@ -171,6 +172,14 @@ class EntitlementSnapshot:
 
 
 def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
+    settings = get_settings()
+    paypal_plan_ids = {
+        "starter": (settings.paypal_starter_monthly_plan_id, settings.paypal_starter_annual_plan_id),
+        "growth": (settings.paypal_growth_monthly_plan_id, settings.paypal_growth_annual_plan_id),
+        "professional": (settings.paypal_professional_monthly_plan_id, settings.paypal_professional_annual_plan_id),
+        "business": (settings.paypal_business_monthly_plan_id, settings.paypal_business_annual_plan_id),
+        "enterprise": (settings.paypal_enterprise_monthly_plan_id, settings.paypal_enterprise_annual_plan_id),
+    }
     plans: dict[str, SubscriptionPlan] = {}
     for code, definition in PLAN_DEFINITIONS.items():
         plan = db.scalar(select(SubscriptionPlan).where(SubscriptionPlan.code == code))
@@ -198,6 +207,11 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
         plan.integration_limit = limits["integrations"]
         plan.ai_credits_monthly = limits["ai_credits_monthly"]
         plan.storage_mb = limits["storage_mb"]
+        monthly_plan_id, annual_plan_id = paypal_plan_ids[code]
+        if monthly_plan_id:
+            plan.paypal_monthly_plan_id = monthly_plan_id
+        if annual_plan_id:
+            plan.paypal_annual_plan_id = annual_plan_id
 
         enabled = PLAN_MODULES[code]
         existing = {
