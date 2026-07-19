@@ -337,8 +337,8 @@ export default function WorkflowBuilderPage() {
           <span><Play size={21} weight="duotone" /></span>
           <div>
             <small>Active runtime jobs</small>
-            <strong>{activeJobs.length}</strong>
-            <p>{activeWorkers} active workers · live API</p>
+            <strong>{canViewJobs ? activeJobs.length : "Restricted"}</strong>
+            <p>{canViewJobs ? `${activeWorkers} active workers · live API` : "jobs.view permission required"}</p>
           </div>
         </article>
 
@@ -346,8 +346,8 @@ export default function WorkflowBuilderPage() {
           <span><CheckCircle size={21} weight="duotone" /></span>
           <div>
             <small>Job success rate</small>
-            <strong>{resolvedRuntimeJobs ? `${successRate}%` : "—"}</strong>
-            <p>{completedJobs.length} completed · {failedJobs.length} failed</p>
+            <strong>{canViewJobs ? (resolvedRuntimeJobs ? `${successRate}%` : "—") : "Restricted"}</strong>
+            <p>{canViewJobs ? `${completedJobs.length} completed · ${failedJobs.length} failed` : "jobs.view permission required"}</p>
           </div>
         </article>
 
@@ -355,8 +355,8 @@ export default function WorkflowBuilderPage() {
           <span><ShieldCheck size={21} weight="duotone" /></span>
           <div>
             <small>Waiting approvals</small>
-            <strong>{pendingApprovals.length}</strong>
-            <p>{enabledSchedules} enabled schedules</p>
+            <strong>{canViewApprovals ? pendingApprovals.length : "Restricted"}</strong>
+            <p>{canViewJobs ? `${enabledSchedules} enabled schedules` : "Schedule evidence restricted"}</p>
           </div>
         </article>
       </div>
@@ -580,7 +580,9 @@ export default function WorkflowBuilderPage() {
                     <tr>
                       <td colSpan={5}>
                         <div className="ak-workflow-empty-evidence">
-                          No job evidence is available for this workspace or role.
+                          {canViewJobs
+                            ? "No job evidence is available for this workspace."
+                            : "Job evidence is restricted for your current role."}
                         </div>
                       </td>
                     </tr>
@@ -592,7 +594,7 @@ export default function WorkflowBuilderPage() {
 
           <div className="ak-workflow-statusbar">
             <span>{activeWorkflow.nodes.length} blueprint nodes</span>
-            <span>{jobs.length} live jobs · {schedules.length} schedules</span>
+            <span>{canViewJobs ? `${jobs.length} live jobs · ${schedules.length} schedules` : "Job and schedule evidence: Restricted"}</span>
             <span>Dedicated workflow engine: Not connected</span>
           </div>
         </main>
