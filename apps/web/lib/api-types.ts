@@ -24,6 +24,18 @@ export interface SessionResponse {
   workspaces: WorkspaceSummary[];
 }
 
+
+export interface AccountSecurityRead {
+  password_changed_at: string | null;
+  access_token_minutes: number;
+  all_sessions_revocable: boolean;
+}
+
+export interface SecurityActionResponse {
+  ok: boolean;
+  reauthentication_required: boolean;
+}
+
 export interface WorkspaceContext {
   id: string;
   tenant_number: string;

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 import jwt
 from argon2 import PasswordHasher
@@ -27,7 +28,12 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(*, user_id: str, extra_claims: dict[str, Any] | None = None) -> str:
+def create_access_token(
+    *,
+    user_id: str,
+    session_version: int,
+    extra_claims: dict[str, Any] | None = None,
+) -> str:
     settings = get_settings()
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
@@ -37,6 +43,8 @@ def create_access_token(*, user_id: str, extra_claims: dict[str, Any] | None = N
         "aud": settings.jwt_audience,
         "iat": now,
         "exp": now + timedelta(minutes=settings.access_token_minutes),
+        "jti": str(uuid4()),
+        "sv": session_version,
     }
     if extra_claims:
         payload.update(extra_claims)
