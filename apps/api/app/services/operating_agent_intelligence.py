@@ -183,27 +183,59 @@ def update_agent_quality_kpis(
     current_kpis: dict[str, Any] | None,
     current_success_rate: int | None,
     assessment: OperatingReviewAssessment,
+    provider_execution: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], int]:
     kpis = dict(current_kpis or {})
+    provider = dict(provider_execution or {})
+    provider_executed = provider.get("provider_execution") is True
+    provider_passed = provider.get("quality_passed")
+    provider_score_raw = provider.get("quality_score")
+    provider_score = (
+        max(0, min(100, int(provider_score_raw)))
+        if provider_executed and provider_score_raw is not None
+        else None
+    )
+    effective_score = (
+        min(assessment.score, provider_score)
+        if provider_score is not None
+        else assessment.score
+    )
+    effective_passed = bool(
+        assessment.passed
+        and (provider_passed is not False)
+    )
+
     samples = max(0, int(kpis.get("quality_samples") or 0))
     previous = max(0, min(100, int(current_success_rate or 0)))
-    rolling_score = assessment.score if samples == 0 else round(
-        ((previous * samples) + assessment.score) / (samples + 1)
+    rolling_score = effective_score if samples == 0 else round(
+        ((previous * samples) + effective_score) / (samples + 1)
     )
 
     kpis.update(
         {
-            "intelligence_engine": "agent_quality_engine_v1",
+            "intelligence_engine": "agent_quality_engine_v2_provider_ready",
             "quality_engine_connected": True,
             "quality_mode": assessment.quality_mode,
             "quality_samples": samples + 1,
-            "last_quality_score": assessment.score,
-            "last_quality_passed": assessment.passed,
+            "last_quality_score": effective_score,
+            "last_deterministic_quality_score": assessment.score,
+            "last_provider_quality_score": provider_score,
+            "last_quality_passed": effective_passed,
             "last_intelligence_capability": assessment.capability,
-            "last_execution_mode": assessment.execution_mode,
+            "last_execution_mode": (
+                "provider_backed_quality_pipeline"
+                if provider_executed
+                else assessment.execution_mode
+            ),
             "planned_ai_calls": int(assessment.plan["planned_ai_calls"]),
-            "executed_ai_calls": int(assessment.plan["executed_ai_calls"]),
-            "external_ai_connected": False,
+            "executed_ai_calls": int(provider.get("executed_ai_calls") or 0),
+            "external_ai_connected": provider_executed,
+            "provider_execution_status": str(provider.get("status") or "disabled"),
+            "provider_keys": list(provider.get("provider_keys") or []),
+            "model_keys": list(provider.get("model_keys") or []),
+            "last_ai_cost_microusd": int(
+                (provider.get("usage") or {}).get("cost_microusd") or 0
+            ),
             "outbound_enabled": False,
         }
     )

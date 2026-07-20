@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AIEmployee, Department, JobSchedule, OrganizationRelation, Tenant
+from app.services.operating_agent_provider_execution import provider_agent_execution_enabled
 
 
 AK_WORLD_OPERATING_TEAM: tuple[dict[str, Any], ...] = (
@@ -165,6 +166,7 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
         raise ValueError("The internal operating team can only be provisioned for the AK World tenant")
 
     now = utc_now()
+    provider_execution_enabled = provider_agent_execution_enabled()
     agents: list[AIEmployee] = []
     schedules: list[JobSchedule] = []
 
@@ -191,7 +193,10 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                 role_title=str(definition["role_title"]),
                 department=str(definition["department_name"]),
                 status="idle",
-                current_work="Scheduled Agent Intelligence + Quality Engine reviews are active. External AI and outbound actions remain disabled.",
+                current_work=(
+                    "Scheduled Agent Intelligence + Quality Engine reviews are active. "
+                    + ("Provider-backed reasoning is enabled; outbound actions remain disabled." if provider_execution_enabled else "External AI and outbound actions remain disabled.")
+                ),
                 skills=list(definition["skills"]),
                 tasks_completed=0,
                 success_rate=0,
@@ -206,7 +211,8 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                     "quality_engine_connected": True,
                     "quality_mode": str(definition["quality_mode"]),
                     "provider_activation_ready": True,
-                    "external_ai_connected": False,
+                    "provider_execution_enabled": provider_execution_enabled,
+                    "external_ai_connected": provider_execution_enabled,
                     "outbound_enabled": False,
                 },
                 is_active=True,
@@ -226,7 +232,8 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                     "quality_engine_connected": True,
                     "quality_mode": str(definition["quality_mode"]),
                     "provider_activation_ready": True,
-                    "external_ai_connected": False,
+                    "provider_execution_enabled": provider_execution_enabled,
+                    "external_ai_connected": provider_execution_enabled,
                     "outbound_enabled": False,
                 }
             )
@@ -262,7 +269,7 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                     "review_type": str(definition["review_type"]),
                     "quality_mode": str(definition["quality_mode"]),
                     "external_execution": False,
-                    "external_ai": False,
+                    "external_ai": provider_execution_enabled,
                     "outbound_enabled": False,
                 },
             )
@@ -281,7 +288,7 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                     "review_type": str(definition["review_type"]),
                     "quality_mode": str(definition["quality_mode"]),
                     "external_execution": False,
-                    "external_ai": False,
+                    "external_ai": provider_execution_enabled,
                     "outbound_enabled": False,
                 }
             )

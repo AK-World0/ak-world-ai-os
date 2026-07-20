@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     ai_max_input_chars: int = 12000
     ai_external_providers_enabled: bool = False
     ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google"] = "internal"
+    ai_agent_provider_execution_enabled: bool = False
+    ai_agent_max_total_cost_microusd: int = Field(default=250_000, ge=1, le=100_000_000)
+    ai_agent_max_calls_per_run: int = Field(default=3, ge=1, le=3)
     openai_enabled: bool = False
     openai_api_key: str = ""
     openai_api_base_url: str = "https://api.openai.com/v1"
@@ -147,6 +150,10 @@ class Settings(BaseSettings):
                 raise ValueError("CORS origins must use HTTPS in staging and production")
             if not self.trusted_hosts:
                 raise ValueError("TRUSTED_HOSTS must contain at least one host")
+        if self.ai_agent_provider_execution_enabled and not self.ai_external_providers_enabled:
+            raise ValueError(
+                "AI_AGENT_PROVIDER_EXECUTION_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true"
+            )
         if self.ai_external_providers_enabled:
             provider_ready = {
                 "openai": self.openai_enabled and bool(self.openai_api_key and self.openai_model),
