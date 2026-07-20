@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import (
     AIEmployee,
     ApprovalRequest,
@@ -35,6 +36,7 @@ from app.models import (
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
+from app.services.knowledge_embeddings import KnowledgeEmbeddingError, embed_document_chunks
 from app.services.knowledge_ingestion import process_document
 from app.services.research_intelligence import ResearchIntelligenceError, run_research_synthesis
 from app.services.operating_agent_intelligence import (
@@ -55,6 +57,7 @@ SAFE_HANDLER_KEYS = {
     "internal.research_synthesis",
     "internal.ai_ceo_review",
     "brain.ingest_document",
+    "brain.embed_document",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
@@ -504,6 +507,8 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
         if not document_id:
             raise ControlledJobError("Company Brain ingestion job is missing document_id")
         result = process_document(db, tenant_id=job.tenant_id, document_id=document_id)
+        settings = get_settings()
+        embedding_status = "pending" if settings.brain_embeddings_enabled else "disabled"
         return HandlerResult(
             message="Company Brain document extracted, chunked and indexed for governed retrieval.",
             result={
@@ -513,7 +518,7 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 "chunk_count": result.chunk_count,
                 "page_count": result.page_count,
                 "external_execution": False,
-                "embedding_status": "not_enabled",
+                "embedding_status": embedding_status,
             },
             evidence={
                 "handler": job.handler_key,
@@ -521,6 +526,54 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 "chunk_count": result.chunk_count,
                 "content_persisted_in_job_evidence": False,
                 "external_execution": False,
+                "embedding_status": embedding_status,
+            },
+        )
+
+    if job.handler_key == "brain.embed_document":
+        document_id = str(job.run_metadata.get("document_id") or "").strip()
+        if not document_id:
+            raise ControlledJobError("Company Brain embedding job is missing document_id")
+        force = bool(job.run_metadata.get("force", False))
+        try:
+            result = embed_document_chunks(
+                db,
+                tenant_id=job.tenant_id,
+                document_id=document_id,
+                force=force,
+            )
+        except KnowledgeEmbeddingError as exc:
+            raise ControlledJobError(str(exc)) from exc
+        return HandlerResult(
+            message="Company Brain semantic embeddings built under governed cost controls.",
+            result={
+                "document_id": document_id,
+                "provider": result.provider,
+                "model": result.model,
+                "dimensions": result.dimensions,
+                "chunk_count": result.chunk_count,
+                "embedded_count": result.embedded_count,
+                "skipped_count": result.skipped_count,
+                "input_tokens": result.input_tokens,
+                "provider_request_count": result.request_count,
+                "cost_microusd": result.cost_microusd,
+                "embedding_status": result.embedding_status,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+            evidence={
+                "handler": job.handler_key,
+                "document_id": document_id,
+                "provider": result.provider,
+                "model": result.model,
+                "dimensions": result.dimensions,
+                "embedded_count": result.embedded_count,
+                "input_tokens": result.input_tokens,
+                "provider_request_count": result.request_count,
+                "cost_microusd": result.cost_microusd,
+                "content_persisted_in_job_evidence": False,
+                "external_execution": True,
+                "outbound_enabled": False,
             },
         )
 

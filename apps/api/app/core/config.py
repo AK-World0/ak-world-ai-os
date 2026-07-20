@@ -144,10 +144,20 @@ class Settings(BaseSettings):
     brain_retrieval_default_limit: int = 5
     brain_retrieval_max_limit: int = 10
     brain_retrieval_candidate_limit: int = 5000
-    brain_retrieval_method: Literal["lexical_v2_bm25"] = "lexical_v2_bm25"
+    brain_retrieval_method: Literal["lexical_v2_bm25", "hybrid_v1_rrf"] = "lexical_v2_bm25"
     brain_embeddings_enabled: bool = False
-    brain_embedding_provider: str = "disabled"
-    brain_embedding_model: str = ""
+    brain_embedding_provider: Literal["disabled", "openai"] = "disabled"
+    brain_embedding_model: str = "text-embedding-3-small"
+    brain_embedding_dimensions: int = Field(default=512, ge=64, le=3072)
+    brain_embedding_batch_size: int = Field(default=32, ge=1, le=128)
+    brain_embedding_timeout_seconds: float = Field(default=60.0, ge=5.0, le=180.0)
+    brain_embedding_input_cost_microusd_per_1k: int = Field(default=20, ge=0, le=100_000)
+    brain_embedding_max_request_cost_microusd: int = Field(default=10_000, ge=1, le=1_000_000)
+    brain_embedding_max_document_cost_microusd: int = Field(default=50_000, ge=1, le=5_000_000)
+    brain_embedding_allow_sensitive_sources: bool = False
+    brain_hybrid_rrf_k: int = Field(default=60, ge=1, le=500)
+    brain_hybrid_lexical_weight: float = Field(default=0.55, ge=0.0, le=1.0)
+    brain_hybrid_semantic_weight: float = Field(default=0.45, ge=0.0, le=1.0)
     jwt_secret: str = "dev-only-not-for-production"
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = "ak-world-ai-os"
@@ -283,6 +293,25 @@ class Settings(BaseSettings):
             raise ValueError("Company Brain malware scanning must fail closed in staging and production")
         if self.brain_storage_backend == "s3" and not self.brain_s3_bucket:
             raise ValueError("BRAIN_S3_BUCKET is required for the S3 Company Brain storage backend")
+        if self.brain_embeddings_enabled:
+            if self.brain_embedding_provider != "openai":
+                raise ValueError("BRAIN_EMBEDDINGS_ENABLED currently requires BRAIN_EMBEDDING_PROVIDER=openai")
+            if not self.ai_external_providers_enabled:
+                raise ValueError("BRAIN_EMBEDDINGS_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true")
+            if not self.openai_enabled or not self.openai_api_key:
+                raise ValueError("OpenAI Company Brain embeddings require OPENAI_ENABLED=true and OPENAI_API_KEY")
+            if not self.brain_embedding_model:
+                raise ValueError("BRAIN_EMBEDDING_MODEL is required when Company Brain embeddings are enabled")
+            if self.brain_embedding_input_cost_microusd_per_1k <= 0:
+                raise ValueError(
+                    "BRAIN_EMBEDDING_INPUT_COST_MICROUSD_PER_1K must be positive when embeddings are enabled"
+                )
+        if self.brain_retrieval_method == "hybrid_v1_rrf" and not self.brain_embeddings_enabled:
+            raise ValueError("BRAIN_RETRIEVAL_METHOD=hybrid_v1_rrf requires BRAIN_EMBEDDINGS_ENABLED=true")
+        if abs(
+            (self.brain_hybrid_lexical_weight + self.brain_hybrid_semantic_weight) - 1.0
+        ) > 0.000001:
+            raise ValueError("Company Brain hybrid lexical and semantic weights must sum to 1.0")
         return self
 
 

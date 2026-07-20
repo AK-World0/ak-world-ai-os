@@ -18,6 +18,8 @@ from app.models import (
     KnowledgeRetrieval,
     KnowledgeSource,
 )
+from app.services.embeddings import EmbeddingGovernanceError, EmbeddingProviderError, get_embedding_provider
+from app.services.knowledge_embeddings import embedding_is_current, source_embedding_allowed
 
 STOP_WORDS = {
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "in", "is",
@@ -41,6 +43,10 @@ class RankedChunk:
     document: KnowledgeDocument
     score: float
     excerpt: str
+    lexical_score: float = 0.0
+    semantic_score: float = 0.0
+    lexical_rank: int | None = None
+    semantic_rank: int | None = None
 
 
 def tokenize(value: str) -> list[str]:
@@ -155,10 +161,108 @@ def _rank_bm25(
                 document=document,
                 score=score,
                 excerpt=_excerpt(chunk.content, query_unique),
+                lexical_score=score,
             )
         )
     ranked.sort(key=lambda item: (-item.score, item.source.name.lower(), item.chunk.ordinal))
     return ranked
+
+
+def _cosine_similarity(left: list[float], right: list[float]) -> float:
+    if not left or len(left) != len(right):
+        return 0.0
+    dot = sum(a * b for a, b in zip(left, right, strict=True))
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if left_norm <= 0 or right_norm <= 0:
+        return 0.0
+    return dot / (left_norm * right_norm)
+
+
+def _rank_semantic(
+    rows: list[tuple[KnowledgeChunk, KnowledgeSource, KnowledgeDocument]],
+    query_vector: list[float],
+    query_terms: list[str],
+) -> list[RankedChunk]:
+    ranked: list[RankedChunk] = []
+    for chunk, source, document in rows:
+        vector = chunk.embedding_vector
+        if not isinstance(vector, list):
+            continue
+        try:
+            similarity = _cosine_similarity(
+                query_vector,
+                [float(value) for value in vector],
+            )
+        except (TypeError, ValueError):
+            continue
+        if similarity <= 0:
+            continue
+        ranked.append(
+            RankedChunk(
+                chunk=chunk,
+                source=source,
+                document=document,
+                score=round(similarity, 6),
+                excerpt=_excerpt(chunk.content, query_terms),
+                semantic_score=round(similarity, 6),
+            )
+        )
+    ranked.sort(key=lambda item: (-item.semantic_score, item.source.name.lower(), item.chunk.ordinal))
+    return ranked
+
+
+def _hybrid_rrf(
+    lexical: list[RankedChunk],
+    semantic: list[RankedChunk],
+    *,
+    limit: int,
+    k: int,
+    lexical_weight: float,
+    semantic_weight: float,
+) -> list[RankedChunk]:
+    lexical_by_id = {item.chunk.id: (rank, item) for rank, item in enumerate(lexical, start=1)}
+    semantic_by_id = {item.chunk.id: (rank, item) for rank, item in enumerate(semantic, start=1)}
+    chunk_ids = set(lexical_by_id) | set(semantic_by_id)
+    maximum = (lexical_weight + semantic_weight) / (k + 1)
+    combined: list[RankedChunk] = []
+
+    for chunk_id in chunk_ids:
+        lexical_entry = lexical_by_id.get(chunk_id)
+        semantic_entry = semantic_by_id.get(chunk_id)
+        base = lexical_entry[1] if lexical_entry else semantic_entry[1]
+        lexical_rank = lexical_entry[0] if lexical_entry else None
+        semantic_rank = semantic_entry[0] if semantic_entry else None
+        lexical_score = lexical_entry[1].lexical_score if lexical_entry else 0.0
+        semantic_score = semantic_entry[1].semantic_score if semantic_entry else 0.0
+        raw = 0.0
+        if lexical_rank is not None:
+            raw += lexical_weight / (k + lexical_rank)
+        if semantic_rank is not None:
+            raw += semantic_weight / (k + semantic_rank)
+        normalized = raw / maximum if maximum > 0 else 0.0
+        combined.append(
+            RankedChunk(
+                chunk=base.chunk,
+                source=base.source,
+                document=base.document,
+                score=round(normalized, 6),
+                excerpt=base.excerpt,
+                lexical_score=lexical_score,
+                semantic_score=semantic_score,
+                lexical_rank=lexical_rank,
+                semantic_rank=semantic_rank,
+            )
+        )
+
+    combined.sort(
+        key=lambda item: (
+            -item.score,
+            item.source.name.lower(),
+            item.chunk.ordinal,
+        )
+    )
+    return combined[:limit]
 
 
 def retrieve_chunks(
@@ -172,6 +276,7 @@ def retrieve_chunks(
     source_ids: list[str] | None = None,
     domain: str | None = None,
     persist: bool = True,
+    diagnostics: dict[str, Any] | None = None,
 ) -> tuple[KnowledgeRetrieval | None, list[RankedChunk]]:
     settings = get_settings()
     query_terms = tokenize(query)
@@ -197,7 +302,107 @@ def retrieve_chunks(
 
     candidate_rows = db.execute(statement).all()
     allowed_rows = [row for row in candidate_rows if source_allowed(row[1], actor)]
-    ranked = _rank_bm25(allowed_rows, query_terms)[:limit]
+    lexical_ranked = _rank_bm25(allowed_rows, query_terms)
+    ranked = lexical_ranked[:limit]
+    actual_method = "lexical_v2_bm25"
+    semantic_status = "disabled"
+    semantic_candidate_count = 0
+    query_embedding_input_tokens = 0
+    query_embedding_request_count = 0
+    query_embedding_cost_microusd = 0
+    semantic_error: str | None = None
+
+    if (
+        settings.brain_retrieval_method == "hybrid_v1_rrf"
+        and settings.brain_embeddings_enabled
+    ):
+        semantic_rows = [
+            row
+            for row in allowed_rows
+            if source_embedding_allowed(row[1], settings)
+            and embedding_is_current(row[0], settings)
+        ]
+        semantic_candidate_count = len(semantic_rows)
+        if semantic_rows:
+            try:
+                batch = get_embedding_provider(settings).embed([query])
+                query_embedding_input_tokens = batch.input_tokens
+                query_embedding_request_count = batch.request_count
+                query_embedding_cost_microusd = batch.cost_microusd
+                semantic_ranked = _rank_semantic(
+                    semantic_rows,
+                    batch.vectors[0],
+                    query_terms,
+                )
+                if semantic_ranked:
+                    ranked = _hybrid_rrf(
+                        lexical_ranked,
+                        semantic_ranked,
+                        limit=limit,
+                        k=settings.brain_hybrid_rrf_k,
+                        lexical_weight=settings.brain_hybrid_lexical_weight,
+                        semantic_weight=settings.brain_hybrid_semantic_weight,
+                    )
+                    actual_method = "hybrid_v1_rrf"
+                    semantic_status = "ready"
+                else:
+                    semantic_status = "no_semantic_matches"
+            except EmbeddingGovernanceError as exc:
+                semantic_status = "degraded_to_lexical"
+                semantic_error = type(exc).__name__
+                query_embedding_input_tokens = exc.input_tokens
+                query_embedding_request_count = exc.request_count
+                query_embedding_cost_microusd = exc.cost_microusd
+            except EmbeddingProviderError as exc:
+                semantic_status = "degraded_to_lexical"
+                semantic_error = type(exc).__name__
+        else:
+            semantic_status = "no_current_embeddings"
+
+    retrieval_metadata = {
+        "role": actor.role_code,
+        "source_filter_count": len(source_ids or []),
+        "domain": domain,
+        "permission_filtered": True,
+        "permission_filter_applied_before_semantic_scoring": True,
+        "full_query_persisted": False,
+        "embedding_status": semantic_status,
+        "configured_retrieval_method": settings.brain_retrieval_method,
+        "actual_retrieval_method": actual_method,
+        "scoring": (
+            "weighted_rrf(bm25+semantic_cosine)"
+            if actual_method == "hybrid_v1_rrf"
+            else "bm25+title+coverage+phrase"
+        ),
+        "candidate_count": len(candidate_rows),
+        "allowed_candidate_count": len(allowed_rows),
+        "semantic_candidate_count": semantic_candidate_count,
+        "candidate_limit": settings.brain_retrieval_candidate_limit,
+        "query_embedding_provider": (
+            settings.brain_embedding_provider
+            if query_embedding_request_count
+            else None
+        ),
+        "query_embedding_model": (
+            settings.brain_embedding_model
+            if query_embedding_request_count
+            else None
+        ),
+        "query_embedding_dimensions": (
+            settings.brain_embedding_dimensions
+            if query_embedding_request_count
+            else None
+        ),
+        "query_embedding_input_tokens": query_embedding_input_tokens,
+        "query_embedding_request_count": query_embedding_request_count,
+        "query_embedding_cost_microusd": query_embedding_cost_microusd,
+        "semantic_error_type": semantic_error,
+        "external_embedding_call": bool(query_embedding_request_count),
+        "sensitive_source_embeddings_allowed": settings.brain_embedding_allow_sensitive_sources,
+    }
+    if diagnostics is not None:
+        diagnostics.clear()
+        diagnostics.update(retrieval_metadata)
 
     retrieval: KnowledgeRetrieval | None = None
     if persist:
@@ -209,19 +414,8 @@ def retrieve_chunks(
             query_preview=normalized[:257] + ("..." if len(normalized) > 257 else ""),
             purpose=purpose,
             result_count=len(ranked),
-            retrieval_method=settings.brain_retrieval_method,
-            retrieval_metadata={
-                "role": actor.role_code,
-                "source_filter_count": len(source_ids or []),
-                "domain": domain,
-                "permission_filtered": True,
-                "full_query_persisted": False,
-                "embedding_status": "disabled" if not settings.brain_embeddings_enabled else "configured",
-                "scoring": "bm25+title+coverage+phrase",
-                "candidate_count": len(candidate_rows),
-                "allowed_candidate_count": len(allowed_rows),
-                "candidate_limit": settings.brain_retrieval_candidate_limit,
-            },
+            retrieval_method=actual_method,
+            retrieval_metadata=retrieval_metadata,
         )
         db.add(retrieval)
         db.flush()
@@ -240,7 +434,11 @@ def retrieve_chunks(
                         "page_number": item.chunk.page_number,
                         "section_title": item.chunk.section_title,
                         "source_sensitivity": item.source.sensitivity,
-                        "retrieval_method": settings.brain_retrieval_method,
+                        "retrieval_method": actual_method,
+                        "lexical_score": item.lexical_score,
+                        "semantic_score": item.semantic_score,
+                        "lexical_rank": item.lexical_rank,
+                        "semantic_rank": item.semantic_rank,
                     },
                 )
             )

@@ -121,16 +121,29 @@ def execute(payload: AIExecutionCreate, db: DbSession, access: Annotated[Workspa
             + f"\n{item['excerpt']}"
             for item in citations
         )
+        retrieval_metadata = dict(retrieval.retrieval_metadata or {})
         context_metadata = {
             "brain_retrieval_id": retrieval.id,
             "brain_citation_count": len(citations),
             "brain_retrieval_method": retrieval.retrieval_method,
             "brain_full_query_persisted": False,
+            "brain_query_embedding_request_count": int(
+                retrieval_metadata.get("query_embedding_request_count") or 0
+            ),
+            "brain_query_embedding_cost_microusd": int(
+                retrieval_metadata.get("query_embedding_cost_microusd") or 0
+            ),
         }
         context_output_data = {
             "brain_retrieval_id": retrieval.id,
             "brain_citations": citations,
             "brain_retrieval_method": retrieval.retrieval_method,
+            "brain_query_embedding_request_count": int(
+                retrieval_metadata.get("query_embedding_request_count") or 0
+            ),
+            "brain_query_embedding_cost_microusd": int(
+                retrieval_metadata.get("query_embedding_cost_microusd") or 0
+            ),
         }
         record_audit_event(
             db,

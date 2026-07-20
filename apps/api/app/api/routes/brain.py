@@ -27,6 +27,7 @@ from app.schemas.knowledge import (
     KnowledgeChunkRead,
     KnowledgeCitationRead,
     KnowledgeDocumentRead,
+    KnowledgeEmbeddingJobRead,
     KnowledgeEvaluationCaseCreate,
     KnowledgeEvaluationCaseRead,
     KnowledgeEvaluationRunRead,
@@ -48,6 +49,7 @@ from app.services.knowledge_ingestion import (
 )
 from app.services.brain_storage import BrainStorageError, document_object_key, get_brain_storage, storage_status
 from app.services.embeddings import embedding_status
+from app.services.knowledge_embeddings import source_embedding_allowed
 from app.services.knowledge_evaluation import run_retrieval_evaluation
 from app.services.malware_scanning import MalwareScanError, malware_status, scan_or_raise
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -203,6 +205,117 @@ def create_ingestion_job(
         db.refresh(item)
     except Exception:
         # The worker polling loop will enqueue this database-safe record when Redis becomes available.
+        pass
+    return item
+
+
+def create_embedding_job(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    document: KnowledgeDocument,
+    source: KnowledgeSource,
+    force: bool,
+) -> JobRun:
+    settings = get_settings()
+    revision = int((document.document_metadata or {}).get("embedding_revision", 1))
+    idempotency_key = (
+        f"brain-embed:{document.id}:{document.checksum}:{revision}:"
+        f"{settings.brain_embedding_provider}:{settings.brain_embedding_model}:"
+        f"{settings.brain_embedding_dimensions}"
+    )
+    existing = db.scalar(
+        select(JobRun).where(
+            JobRun.tenant_id == tenant_id,
+            JobRun.idempotency_key == idempotency_key,
+        )
+    )
+    if existing:
+        return existing
+
+    item = JobRun(
+        tenant_id=tenant_id,
+        job_key=f"brain-embed-{document.id[:8]}",
+        handler_key="brain.embed_document",
+        name=f"Build Company Brain embeddings: {document.original_filename}",
+        status="queued",
+        progress=0,
+        owner_type="human",
+        owner_id=user_id,
+        queue_name=settings.default_queue,
+        idempotency_key=idempotency_key,
+        requires_approval=False,
+        max_attempts=3,
+        run_metadata={
+            "document_id": document.id,
+            "source_id": source.id,
+            "filename": document.original_filename,
+            "checksum": document.checksum,
+            "force": force,
+            "embedding_provider": settings.brain_embedding_provider,
+            "embedding_model": settings.brain_embedding_model,
+            "embedding_dimensions": settings.brain_embedding_dimensions,
+            "external_execution": True,
+            "outbound_enabled": False,
+            "content_in_job_metadata": False,
+        },
+    )
+    db.add(item)
+    db.flush()
+    append_job_event(
+        db,
+        item,
+        event_type="created",
+        message="Company Brain semantic embedding job created and queued.",
+        progress=0,
+        evidence={
+            "document_id": document.id,
+            "source_id": source.id,
+            "provider": settings.brain_embedding_provider,
+            "model": settings.brain_embedding_model,
+            "dimensions": settings.brain_embedding_dimensions,
+            "external_execution": True,
+            "outbound_enabled": False,
+            "content_persisted_in_job_evidence": False,
+        },
+    )
+    document.document_metadata = {
+        **(document.document_metadata or {}),
+        "embedding_job_id": item.id,
+        "embedding_status": "queued",
+        "embedding_provider": settings.brain_embedding_provider,
+        "embedding_model": settings.brain_embedding_model,
+        "embedding_dimensions": settings.brain_embedding_dimensions,
+    }
+    record_audit_event(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=user_id,
+        action="brain.embedding_rebuild_queued",
+        resource_type="knowledge_document",
+        resource_id=document.id,
+        metadata={
+            "job_id": item.id,
+            "source_id": source.id,
+            "force": force,
+            "provider": settings.brain_embedding_provider,
+            "model": settings.brain_embedding_model,
+            "dimensions": settings.brain_embedding_dimensions,
+            "content_in_audit": False,
+            "external_execution": True,
+            "outbound_enabled": False,
+        },
+    )
+    db.commit()
+    db.refresh(item)
+    try:
+        broker = RedisQueueBroker(settings.redis_url, settings.queue_prefix)
+        broker.enqueue(item.id, item.queue_name)
+        item.last_enqueued_at = datetime.now(UTC)
+        db.commit()
+        db.refresh(item)
+    except Exception:
         pass
     return item
 
@@ -607,6 +720,68 @@ def reingest_document(
     return serialize_document(db, document, source.name)
 
 
+@router.post(
+    "/documents/{document_id}/embeddings/rebuild",
+    response_model=KnowledgeEmbeddingJobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def rebuild_document_embeddings(
+    document_id: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("brain.manage"))],
+    force: bool = Query(default=False),
+) -> KnowledgeEmbeddingJobRead:
+    settings = get_settings()
+    if not settings.brain_embeddings_enabled:
+        raise HTTPException(status_code=409, detail="Company Brain embeddings are not enabled")
+
+    row = db.execute(
+        select(KnowledgeDocument, KnowledgeSource)
+        .join(KnowledgeSource, KnowledgeSource.id == KnowledgeDocument.source_id)
+        .where(
+            KnowledgeDocument.id == document_id,
+            KnowledgeDocument.tenant_id == access.membership.tenant_id,
+            KnowledgeSource.tenant_id == access.membership.tenant_id,
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Knowledge document not found")
+
+    document, source = row
+    if document.status != "ready":
+        raise HTTPException(status_code=409, detail="Knowledge document must be ready before embedding")
+    if not source_embedding_allowed(source, settings):
+        raise HTTPException(
+            status_code=403,
+            detail="Sensitive source embeddings require explicit policy approval",
+        )
+
+    revision = int((document.document_metadata or {}).get("embedding_revision", 0)) + 1
+    document.document_metadata = {
+        **(document.document_metadata or {}),
+        "embedding_revision": revision,
+    }
+    db.commit()
+
+    job = create_embedding_job(
+        db,
+        tenant_id=access.membership.tenant_id,
+        user_id=access.user.id,
+        document=document,
+        source=source,
+        force=force,
+    )
+    return KnowledgeEmbeddingJobRead(
+        job_id=job.id,
+        document_id=document.id,
+        status=job.status,
+        force=force,
+        provider=settings.brain_embedding_provider,
+        model=settings.brain_embedding_model,
+        dimensions=settings.brain_embedding_dimensions,
+    )
+
+
 @router.post("/retrieve", response_model=KnowledgeRetrievalRead)
 def retrieve(
     payload: KnowledgeRetrieveRequest,
@@ -749,10 +924,25 @@ def brain_status(
         .order_by(KnowledgeEvaluationRun.created_at.desc())
         .limit(1)
     )
+    embedding_counts = {
+        str(status_name): int(count)
+        for status_name, count in db.execute(
+            select(KnowledgeChunk.embedding_status, func.count())
+            .where(KnowledgeChunk.tenant_id == access.membership.tenant_id)
+            .group_by(KnowledgeChunk.embedding_status)
+        ).all()
+    }
+    embeddings = {
+        **embedding_status(),
+        "status_counts": embedding_counts,
+        "ready_chunk_count": embedding_counts.get("ready", 0),
+        "pending_chunk_count": embedding_counts.get("pending", 0),
+        "failed_chunk_count": embedding_counts.get("failed", 0),
+    }
     return CompanyBrainStatusRead(
         storage=storage_status(),
         malware=malware_status(),
-        embeddings=embedding_status(),
+        embeddings=embeddings,
         retrieval_method=settings.brain_retrieval_method,
         candidate_limit=settings.brain_retrieval_candidate_limit,
         evaluation_case_count=case_count,
@@ -878,7 +1068,13 @@ def run_evaluation(
             "passed_count": run.passed_count,
             "recall_at_k": run.recall_at_k_millis / 1000,
             "mrr": run.mrr_millis / 1000,
-            "external_calls": False,
+            "external_calls": bool((run.run_metadata or {}).get("external_calls")),
+            "query_embedding_request_count": int(
+                (run.run_metadata or {}).get("query_embedding_request_count") or 0
+            ),
+            "query_embedding_cost_microusd": int(
+                (run.run_metadata or {}).get("query_embedding_cost_microusd") or 0
+            ),
         },
     )
     db.commit()
