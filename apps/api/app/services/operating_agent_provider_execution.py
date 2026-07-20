@@ -25,6 +25,10 @@ from app.services.ai_gateway import (
     external_provider_execution_enabled,
     select_route,
 )
+from app.services.agent_spend_governor import (
+    evaluate_agent_spend_policy,
+    persist_agent_spend_decision,
+)
 from app.services.operating_agent_intelligence import OperatingReviewAssessment
 
 
@@ -48,6 +52,7 @@ class ProviderBackedReviewResult:
     model_keys: tuple[str, ...]
     usage: dict[str, int]
     estimated_max_cost_microusd: int
+    governor: dict[str, Any]
     external_actions: bool = False
 
     def public_metadata(self) -> dict[str, Any]:
@@ -66,6 +71,7 @@ class ProviderBackedReviewResult:
             "model_keys": list(self.model_keys),
             "usage": dict(self.usage),
             "estimated_max_cost_microusd": self.estimated_max_cost_microusd,
+            "governor": dict(self.governor),
             "external_actions": False,
         }
 
@@ -185,6 +191,11 @@ def execute_provider_backed_operating_review(
             model_keys=(),
             usage=zero_usage,
             estimated_max_cost_microusd=0,
+            governor={
+                "allowed": False,
+                "reason": "provider_execution_disabled",
+                "reservation_recorded": False,
+            },
         )
 
     settings = get_settings()
@@ -210,6 +221,54 @@ def execute_provider_backed_operating_review(
     if estimated_max_cost > settings.ai_agent_max_total_cost_microusd:
         raise ProviderAgentExecutionError(
             "Estimated provider-backed agent run cost exceeds AI_AGENT_MAX_TOTAL_COST_MICROUSD"
+        )
+
+    try:
+        governor_decision = evaluate_agent_spend_policy(
+            db,
+            tenant_id=tenant.id,
+            job_id=job_id,
+            agent_key=agent_key,
+            evidence=evidence,
+            estimated_run_cost_microusd=estimated_max_cost,
+        )
+        persist_agent_spend_decision(
+            db,
+            tenant_id=tenant.id,
+            actor_user_id=actor_user_id,
+            job_id=job_id,
+            agent_key=agent_key,
+            job_attempt=job_attempt,
+            decision=governor_decision,
+            reserve=governor_decision.allowed,
+        )
+    except Exception as exc:
+        raise ProviderAgentExecutionError(
+            f"Agent spend governor failed closed: {exc}"
+        ) from exc
+
+    governor_metadata = {
+        **governor_decision.public_metadata(),
+        "reservation_recorded": governor_decision.allowed,
+    }
+
+    if not governor_decision.allowed:
+        return ProviderBackedReviewResult(
+            status="governor_skipped",
+            provider_execution=False,
+            planned_ai_calls=planned_calls,
+            executed_ai_calls=0,
+            final_text=None,
+            critic_text=None,
+            quality_passed=None,
+            quality_score=None,
+            quality_checks={},
+            execution_ids=(),
+            provider_keys=(),
+            model_keys=(),
+            usage=zero_usage,
+            estimated_max_cost_microusd=estimated_max_cost,
+            governor=governor_metadata,
         )
 
     plan = build_agent_execution_plan(
@@ -240,6 +299,13 @@ def execute_provider_backed_operating_review(
                     "review_type": review_type,
                     "quality_mode": assessment.quality_mode,
                     "pass_name": pass_name,
+                    "spend_governor_reason": governor_decision.reason,
+                    "spend_governor_evidence_fingerprint": (
+                        governor_decision.evidence_fingerprint
+                    ),
+                    "spend_governor_estimated_run_cost_microusd": (
+                        estimated_max_cost
+                    ),
                     "external_actions": False,
                     "outbound_enabled": False,
                 },
@@ -343,4 +409,5 @@ def execute_provider_backed_operating_review(
         model_keys=tuple(dict.fromkeys(model_keys)),
         usage=usage,
         estimated_max_cost_microusd=estimated_max_cost,
+        governor=governor_metadata,
     )

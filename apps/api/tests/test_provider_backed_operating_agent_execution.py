@@ -74,6 +74,27 @@ def test_max_mode_executes_draft_critic_revision_with_fake_gateway(monkeypatch):
         "_estimate_total_run_cost",
         lambda db, tenant_id, prompt, planned_calls: 3000,
     )
+    decision = SimpleNamespace(
+        allowed=True,
+        reason="allowed",
+        evidence_fingerprint="fingerprint",
+        public_metadata=lambda: {
+            "allowed": True,
+            "reason": "allowed",
+            "evidence_fingerprint": "fingerprint",
+            "estimated_run_cost_microusd": 3000,
+        },
+    )
+    monkeypatch.setattr(
+        provider_execution,
+        "evaluate_agent_spend_policy",
+        lambda *args, **kwargs: decision,
+    )
+    monkeypatch.setattr(
+        provider_execution,
+        "persist_agent_spend_decision",
+        lambda *args, **kwargs: None,
+    )
     monkeypatch.setattr(
         provider_execution,
         "get_settings",
@@ -138,6 +159,8 @@ def test_max_mode_executes_draft_critic_revision_with_fake_gateway(monkeypatch):
     assert result.quality_score == 100
     assert result.usage["total_tokens"] == 450
     assert result.usage["cost_microusd"] == 3000
+    assert result.governor["allowed"] is True
+    assert result.governor["reservation_recorded"] is True
     assert len(calls) == 3
     assert all(call["task_type"] == "text.agent_operational_review" for call in calls)
 
