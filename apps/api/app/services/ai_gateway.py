@@ -184,6 +184,8 @@ def _upsert_model(
     context_window: int,
     max_output_tokens: int,
     external_provider: bool,
+    input_cost_microusd_per_1k: int = 0,
+    output_cost_microusd_per_1k: int = 0,
 ) -> AIModelCatalog:
     model = db.scalar(
         select(AIModelCatalog).where(
@@ -200,8 +202,8 @@ def _upsert_model(
             status=status,
             context_window=context_window,
             max_output_tokens=max_output_tokens,
-            input_cost_microusd_per_1k=0,
-            output_cost_microusd_per_1k=0,
+            input_cost_microusd_per_1k=input_cost_microusd_per_1k,
+            output_cost_microusd_per_1k=output_cost_microusd_per_1k,
             supports_json=True,
             supports_tools=False,
             model_metadata={
@@ -218,6 +220,9 @@ def _upsert_model(
         model.capability_class = capability_class
         model.status = status
         model.max_output_tokens = max_output_tokens
+        model.context_window = context_window
+        model.input_cost_microusd_per_1k = input_cost_microusd_per_1k
+        model.output_cost_microusd_per_1k = output_cost_microusd_per_1k
         metadata = dict(model.model_metadata or {})
         metadata.update({
             "external_provider": external_provider,
@@ -266,11 +271,20 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
 
     provider_models: dict[str, AIModelCatalog] = {"internal": internal_model}
     external_specs = [
-        ("openai", "openai-adapter", settings.openai_model, settings.openai_enabled, settings.openai_context_window),
-        ("anthropic", "anthropic-adapter", settings.anthropic_model, settings.anthropic_enabled, settings.anthropic_context_window),
-        ("google", "google-ai-adapter", settings.google_ai_model, settings.google_ai_enabled, settings.google_ai_context_window),
+        (
+            "openai", "openai-adapter", settings.openai_model, settings.openai_enabled, settings.openai_context_window,
+            settings.openai_input_cost_microusd_per_1k, settings.openai_output_cost_microusd_per_1k,
+        ),
+        (
+            "anthropic", "anthropic-adapter", settings.anthropic_model, settings.anthropic_enabled, settings.anthropic_context_window,
+            settings.anthropic_input_cost_microusd_per_1k, settings.anthropic_output_cost_microusd_per_1k,
+        ),
+        (
+            "google", "google-ai-adapter", settings.google_ai_model, settings.google_ai_enabled, settings.google_ai_context_window,
+            settings.google_ai_input_cost_microusd_per_1k, settings.google_ai_output_cost_microusd_per_1k,
+        ),
     ]
-    for short_key, provider_key, model_key, provider_enabled, context_window in external_specs:
+    for short_key, provider_key, model_key, provider_enabled, context_window, input_rate, output_rate in external_specs:
         if not model_key:
             continue
         provider = providers[provider_key]
@@ -285,6 +299,8 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             context_window=context_window,
             max_output_tokens=1200,
             external_provider=True,
+            input_cost_microusd_per_1k=input_rate,
+            output_cost_microusd_per_1k=output_rate,
         )
 
     selected_model = provider_models.get(settings.ai_primary_text_provider, internal_model)

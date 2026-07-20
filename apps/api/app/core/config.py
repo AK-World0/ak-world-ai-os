@@ -38,17 +38,23 @@ class Settings(BaseSettings):
     openai_api_base_url: str = "https://api.openai.com/v1"
     openai_model: str = ""
     openai_context_window: int = Field(default=0, ge=0)
+    openai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    openai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     anthropic_enabled: bool = False
     anthropic_api_key: str = ""
     anthropic_api_base_url: str = "https://api.anthropic.com/v1"
     anthropic_model: str = ""
     anthropic_context_window: int = Field(default=0, ge=0)
+    anthropic_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    anthropic_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     anthropic_version: str = "2023-06-01"
     google_ai_enabled: bool = False
     google_ai_api_key: str = ""
     google_ai_api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     google_ai_model: str = ""
     google_ai_context_window: int = Field(default=0, ge=0)
+    google_ai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    google_ai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     public_base_url: str = "http://localhost:3000"
     paypal_enabled: bool = False
     paypal_environment: Literal["sandbox", "live"] = "sandbox"
@@ -147,10 +153,17 @@ class Settings(BaseSettings):
                 "anthropic": self.anthropic_enabled and bool(self.anthropic_api_key and self.anthropic_model),
                 "google": self.google_ai_enabled and bool(self.google_ai_api_key and self.google_ai_model),
             }
+            provider_pricing_ready = {
+                "openai": self.openai_input_cost_microusd_per_1k > 0 and self.openai_output_cost_microusd_per_1k > 0,
+                "anthropic": self.anthropic_input_cost_microusd_per_1k > 0 and self.anthropic_output_cost_microusd_per_1k > 0,
+                "google": self.google_ai_input_cost_microusd_per_1k > 0 and self.google_ai_output_cost_microusd_per_1k > 0,
+            }
             if self.ai_primary_text_provider == "internal":
                 raise ValueError("AI_PRIMARY_TEXT_PROVIDER must select an external provider when AI_EXTERNAL_PROVIDERS_ENABLED=true")
             if not provider_ready.get(self.ai_primary_text_provider, False):
                 raise ValueError("Selected AI primary text provider is not fully configured")
+            if not provider_pricing_ready.get(self.ai_primary_text_provider, False):
+                raise ValueError("Selected AI primary text provider requires explicit positive input/output pricing rates")
         if self.openai_enabled and (not self.openai_api_key or not self.openai_model):
             raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY and OPENAI_MODEL")
         if self.anthropic_enabled and (not self.anthropic_api_key or not self.anthropic_model):
