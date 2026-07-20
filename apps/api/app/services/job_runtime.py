@@ -33,8 +33,10 @@ from app.models import (
     WorkerHeartbeat,
 )
 from app.services.gmail_connector import sync_gmail_connection
+from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
 from app.services.knowledge_ingestion import process_document
+from app.services.research_intelligence import ResearchIntelligenceError, run_research_synthesis
 from app.services.operating_agent_intelligence import (
     assess_operating_review,
     default_quality_mode,
@@ -50,6 +52,8 @@ SAFE_HANDLER_KEYS = {
     "internal.safe_fail_once",
     "internal.agent_operational_review",
     "internal.workflow_evidence_review",
+    "internal.research_synthesis",
+    "internal.ai_ceo_review",
     "brain.ingest_document",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
@@ -199,6 +203,63 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             message=f"Governed {focus} workflow evidence review completed.",
             result={"focus": focus, "evidence": evidence, "external_execution": False, "outbound_enabled": False},
             evidence=evidence,
+        )
+
+    if job.handler_key == "internal.research_synthesis":
+        session_id = str(job.run_metadata.get("research_session_id") or "").strip()
+        if not session_id:
+            raise ControlledJobError("Research synthesis job is missing research_session_id")
+        try:
+            result = run_research_synthesis(
+                db,
+                tenant_id=job.tenant_id,
+                session_id=session_id,
+                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+                idempotency_key=f"{job.idempotency_key}:ai" if job.idempotency_key else f"research-job:{job.id}:ai",
+            )
+        except ResearchIntelligenceError as exc:
+            raise ControlledJobError(f"Research synthesis failed safely: {exc}") from exc
+        return HandlerResult(
+            message="Governed deep-research synthesis completed from persisted sources.",
+            result={**result, "external_execution": False, "outbound_enabled": False},
+            evidence={
+                "handler": job.handler_key,
+                "research_session_id": session_id,
+                "source_count": result.get("source_count", 0),
+                "citation_count": result.get("citation_count", 0),
+                "web_search_executed": False,
+                "outbound_enabled": False,
+            },
+        )
+
+    if job.handler_key == "internal.ai_ceo_review":
+        horizon = str(job.run_metadata.get("horizon") or "daily").strip().lower()
+        objective = str(
+            job.run_metadata.get("objective")
+            or "Review company state, identify risks, and prioritize governed next actions."
+        ).strip()
+        if horizon not in {"daily", "weekly", "monthly", "quarterly"}:
+            raise ControlledJobError(f"Unsupported AI CEO planning horizon: {horizon}")
+        result = run_executive_cycle(
+            db,
+            tenant_id=job.tenant_id,
+            actor_user_id=job.owner_id if job.owner_type == "user" else None,
+            job_id=job.id,
+            horizon=horizon,
+            objective=objective,
+            idempotency_key=f"{job.idempotency_key}:ai" if job.idempotency_key else f"ai-ceo-job:{job.id}:ai",
+        )
+        return HandlerResult(
+            message="AI CEO governed internal company review completed with owner final authority preserved.",
+            result={**result, "external_execution": False, "outbound_enabled": False},
+            evidence={
+                "handler": job.handler_key,
+                "executive_plan_id": result.get("executive_plan_id"),
+                "observation_count": result.get("observation_count", 0),
+                "owner_final_authority": True,
+                "external_execution": False,
+                "outbound_enabled": False,
+            },
         )
 
     if job.handler_key == "internal.agent_operational_review":
