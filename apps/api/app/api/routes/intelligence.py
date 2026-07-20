@@ -49,6 +49,20 @@ from app.services.research_intelligence import (
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
 
 
+def _live_web_search_ready() -> bool:
+    settings = get_settings()
+    return settings.tavily_search_enabled or settings.openai_web_search_enabled
+
+
+def _live_web_search_provider() -> str | None:
+    settings = get_settings()
+    if settings.tavily_search_enabled:
+        return "tavily"
+    if settings.openai_web_search_enabled:
+        return "openai_web_search"
+    return None
+
+
 def _conversation_read(db: DbSession, item: AIWorkspaceConversation) -> AIWorkspaceConversationRead:
     count = int(
         db.scalar(
@@ -262,9 +276,9 @@ def intelligence_capabilities(
         "research_source_registry": True,
         "research_citations": True,
         "ai_ceo_internal_orchestration": True,
-        "live_web_search": settings.openai_web_search_enabled,
-        "live_web_search_status": "active" if settings.openai_web_search_enabled else "disabled_by_configuration",
-        "live_web_search_provider": "openai_web_search" if settings.openai_web_search_enabled else None,
+        "live_web_search": settings.tavily_search_enabled or settings.openai_web_search_enabled,
+        "live_web_search_status": "active" if (settings.tavily_search_enabled or settings.openai_web_search_enabled) else "disabled_by_configuration",
+        "live_web_search_provider": _live_web_search_provider(),
         "external_actions": False,
     }
 
@@ -410,9 +424,9 @@ def create_research_session(
         requested_scope=payload.requested_scope,
         research_metadata={
             **payload.metadata,
-            "live_web_search": payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled,
+            "live_web_search": payload.requested_scope in {"web", "mixed"} and _live_web_search_ready(),
             "live_web_search_status": (
-                "queued" if payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled
+                "queued" if payload.requested_scope in {"web", "mixed"} and _live_web_search_ready()
                 else "not_requested" if payload.requested_scope not in {"web", "mixed"}
                 else "disabled_by_configuration"
             ),
@@ -470,12 +484,12 @@ def create_research_session(
             "requested_scope": session.requested_scope,
             "source_count": source_count,
             "company_brain_requested": payload.include_company_brain,
-            "live_web_search": payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled,
+            "live_web_search": payload.requested_scope in {"web", "mixed"} and _live_web_search_ready(),
         },
     )
     db.commit()
     db.refresh(session)
-    web_ready = payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled
+    web_ready = payload.requested_scope in {"web", "mixed"} and _live_web_search_ready()
     if payload.queue_when_ready and (source_count > 0 or web_ready):
         _queue_research_job(db, access=access, session=session, idempotency_key=None)
     return _research_read(db, session)
