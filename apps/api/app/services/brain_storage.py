@@ -93,6 +93,7 @@ class S3BrainStorage:
             raise BrainStorageError("boto3 is required for the S3 Company Brain storage backend") from exc
         addressing_style = "path" if settings.brain_s3_force_path_style else "virtual"
         self.bucket = settings.brain_s3_bucket
+        self.server_side_encryption = settings.brain_s3_server_side_encryption
         self.client = boto3.client(
             "s3",
             endpoint_url=settings.brain_s3_endpoint_url or None,
@@ -104,13 +105,15 @@ class S3BrainStorage:
 
     def put_bytes(self, key: str, data: bytes, *, content_type: str) -> StoredObject:
         normalized = normalize_key(key)
-        response = self.client.put_object(
-            Bucket=self.bucket,
-            Key=normalized,
-            Body=data,
-            ContentType=content_type,
-            ServerSideEncryption="AES256",
-        )
+        put_object_kwargs: dict[str, object] = {
+            "Bucket": self.bucket,
+            "Key": normalized,
+            "Body": data,
+            "ContentType": content_type,
+        }
+        if self.server_side_encryption != "none":
+            put_object_kwargs["ServerSideEncryption"] = self.server_side_encryption
+        response = self.client.put_object(**put_object_kwargs)
         return StoredObject(
             backend=self.name,
             key=normalized,
@@ -146,10 +149,19 @@ def get_brain_storage() -> BrainStorageBackend:
 
 def storage_status() -> dict[str, object]:
     settings = get_settings()
+    server_side_encryption_mode = (
+        settings.brain_s3_server_side_encryption
+        if settings.brain_storage_backend == "s3"
+        else "not_applicable"
+    )
     return {
         "backend": settings.brain_storage_backend,
         "local_root_configured": bool(settings.brain_storage_root),
         "s3_bucket_configured": bool(settings.brain_s3_bucket),
-        "server_side_encryption": settings.brain_storage_backend == "s3",
+        "server_side_encryption": (
+            settings.brain_storage_backend == "s3"
+            and server_side_encryption_mode != "none"
+        ),
+        "server_side_encryption_mode": server_side_encryption_mode,
         "public_access": False,
     }

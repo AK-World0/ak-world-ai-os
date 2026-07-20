@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     brain_s3_access_key: str = ""
     brain_s3_secret_key: str = ""
     brain_s3_force_path_style: bool = True
+    brain_s3_server_side_encryption: Literal["none", "AES256"] = "AES256"
     brain_malware_scanner: Literal["signature", "clamav", "disabled"] = "signature"
     brain_malware_fail_closed: bool = False
     brain_clamav_host: str = "localhost"
