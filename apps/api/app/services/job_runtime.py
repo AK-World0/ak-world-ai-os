@@ -28,6 +28,7 @@ from app.models import (
     RevenueOpportunity,
     RevenueProposal,
     RevenueSignal,
+    Tenant,
     WorkTask,
     WorkerHeartbeat,
 )
@@ -38,6 +39,10 @@ from app.services.operating_agent_intelligence import (
     assess_operating_review,
     default_quality_mode,
     update_agent_quality_kpis,
+)
+from app.services.operating_agent_provider_execution import (
+    ProviderAgentExecutionError,
+    execute_provider_backed_operating_review,
 )
 
 SAFE_HANDLER_KEYS = {
@@ -290,10 +295,33 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 + ", ".join(failed_checks)
             )
 
+        tenant = db.get(Tenant, job.tenant_id)
+        if tenant is None:
+            raise ControlledJobError("Operating review tenant was not found")
+
+        try:
+            provider_result = execute_provider_backed_operating_review(
+                db,
+                tenant=tenant,
+                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+                job_id=job.id,
+                job_attempt=job.attempt,
+                agent_key=agent_key,
+                review_type=review_type,
+                evidence=evidence,
+                assessment=assessment,
+            )
+        except ProviderAgentExecutionError as exc:
+            raise ControlledJobError(
+                f"Provider-backed Agent Intelligence execution failed: {exc}"
+            ) from exc
+
+        provider_metadata = provider_result.public_metadata()
         updated_kpis, rolling_success_rate = update_agent_quality_kpis(
             current_kpis=dict(agent.kpis or {}),
             current_success_rate=agent.success_rate,
             assessment=assessment,
+            provider_execution=provider_metadata,
         )
         agent.tasks_completed = int(agent.tasks_completed or 0) + 1
         agent.success_rate = rolling_success_rate
@@ -304,37 +332,60 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
         )
         agent.status = "idle"
 
+        effective_quality_score = int(
+            updated_kpis.get("last_quality_score") or assessment.score
+        )
+        effective_quality_passed = bool(
+            updated_kpis.get("last_quality_passed")
+        )
+        plan_metadata = {
+            **assessment.plan,
+            "executed_ai_calls": provider_result.executed_ai_calls,
+            "provider_execution": provider_result.provider_execution,
+            "external_actions": False,
+        }
         intelligence = {
             "capability": assessment.capability,
             "quality_mode": assessment.quality_mode,
-            "quality_score": assessment.score,
-            "quality_passed": assessment.passed,
+            "quality_score": effective_quality_score,
+            "quality_passed": effective_quality_passed,
             "quality_checks": assessment.checks,
-            "execution_mode": assessment.execution_mode,
-            "plan": assessment.plan,
+            "execution_mode": (
+                "provider_backed_quality_pipeline"
+                if provider_result.provider_execution
+                else assessment.execution_mode
+            ),
+            "plan": plan_metadata,
+            "provider": provider_metadata,
             "recommendations": list(assessment.recommendations),
             "rolling_agent_success_rate": rolling_success_rate,
         }
         evidence.update(
             {
                 "quality_engine_connected": True,
-                "quality_score": assessment.score,
-                "quality_passed": assessment.passed,
+                "quality_score": effective_quality_score,
+                "quality_passed": effective_quality_passed,
                 "intelligence_capability": assessment.capability,
                 "planned_ai_calls": assessment.plan["planned_ai_calls"],
-                "executed_ai_calls": assessment.plan["executed_ai_calls"],
+                "executed_ai_calls": provider_result.executed_ai_calls,
+                "external_ai": provider_result.provider_execution,
+                "provider_execution": provider_result.provider_execution,
+                "provider_execution_status": provider_result.status,
             }
         )
 
         return HandlerResult(
-            message=f"{message} Agent Intelligence + Quality Engine verification passed.",
+            message=(
+                f"{message} Agent Intelligence + Quality Engine verification passed. "
+                f"Provider execution status: {provider_result.status}."
+            ),
             result={
                 "agent_key": agent_key,
                 "review_type": review_type,
                 "evidence": evidence,
                 "intelligence": intelligence,
                 "external_execution": False,
-                "external_ai": False,
+                "external_ai": provider_result.provider_execution,
                 "outbound_enabled": False,
             },
             evidence=evidence,

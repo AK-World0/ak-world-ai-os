@@ -20,7 +20,7 @@ from app.services.ai_provider_adapters import (
 )
 from app.services.audit import record_audit_event
 
-SAFE_TASK_TYPES = {"text.safe_analysis", "text.company_brain_analysis"}
+SAFE_TASK_TYPES = {"text.safe_analysis", "text.company_brain_analysis", "text.agent_operational_review"}
 
 
 class AIGatewayError(RuntimeError):
@@ -310,6 +310,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
     policies = [
         ("text.safe_analysis", False, "governed text analysis"),
         ("text.company_brain_analysis", True, "permission-aware Company Brain analysis with citations"),
+        (
+            "text.agent_operational_review",
+            False,
+            "provider-backed operating-agent reasoning with no external actions",
+        ),
     ]
     for task_type, brain_retrieval, purpose in policies:
         policy = db.scalar(
@@ -386,7 +391,7 @@ def execute_safe_text_analysis(
     db: Session,
     *,
     tenant_id: str,
-    user_id: str,
+    user_id: str | None,
     task_type: str,
     input_text: str,
     instruction: str | None,
