@@ -16,6 +16,7 @@ from app.models import (
     ResearchSession,
     ResearchSource,
 )
+from app.core.config import get_settings
 from app.services.ai_gateway import execute_safe_text_analysis
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -320,6 +321,84 @@ def add_company_brain_sources(
     return count
 
 
+def _persist_web_sources(
+    db: Session,
+    *,
+    tenant_id: str,
+    session: ResearchSession,
+    execution_id: str,
+    output_data: dict[str, Any],
+) -> list[ResearchSource]:
+    items: list[ResearchSource] = []
+    existing_urls = {
+        str(url)
+        for url in db.scalars(
+            select(ResearchSource.url).where(
+                ResearchSource.tenant_id == tenant_id,
+                ResearchSource.research_session_id == session.id,
+                ResearchSource.url.is_not(None),
+            )
+        ).all()
+        if url
+    }
+    for source in output_data.get("web_search_sources") or []:
+        if not isinstance(source, dict):
+            continue
+        url = str(source.get("url") or "").strip()
+        if not url or url in existing_urls:
+            continue
+        item = add_research_source(
+            db,
+            tenant_id=tenant_id,
+            session_id=session.id,
+            source_type="web_search",
+            title=str(source.get("title") or url)[:300],
+            url=url,
+            domain=_domain_from_url(url),
+            snippet=str(source.get("excerpt") or "")[:5000],
+            trust_score=70,
+            published_at=None,
+            metadata={
+                "provider": "openai_web_search",
+                "execution_id": execution_id,
+                "read_only_external_research": True,
+            },
+        )
+        items.append(item)
+        existing_urls.add(url)
+    return items
+
+
+def _replace_citations(
+    db: Session,
+    *,
+    tenant_id: str,
+    session: ResearchSession,
+    execution_id: str,
+    sources: list[ResearchSource],
+) -> None:
+    db.execute(delete(ResearchCitation).where(ResearchCitation.research_session_id == session.id))
+    for rank, source in enumerate(sources, start=1):
+        db.add(
+            ResearchCitation(
+                tenant_id=tenant_id,
+                research_session_id=session.id,
+                research_source_id=source.id,
+                execution_id=execution_id,
+                rank=rank,
+                claim_key=f"source_{rank}",
+                excerpt=(source.snippet or source.title)[:1200],
+                citation_metadata={
+                    "source_type": source.source_type,
+                    "title": source.title,
+                    "url": source.url,
+                    "domain": source.domain,
+                    "trust_score": source.trust_score,
+                },
+            )
+        )
+
+
 def run_research_synthesis(
     db: Session,
     *,
@@ -337,6 +416,75 @@ def run_research_synthesis(
     if session is None:
         raise ResearchIntelligenceError("Research session not found")
 
+    settings = get_settings()
+    web_scope = session.requested_scope in {"web", "mixed"}
+    web_search_execution = None
+    web_search_cost = 0
+
+    session.status = "running"
+    session.error_message = None
+    db.commit()
+
+    if web_scope:
+        if not settings.openai_web_search_enabled:
+            session.status = "awaiting_sources"
+            session.error_message = "Live web research is requested but OpenAI web search is not enabled"
+            db.commit()
+            raise ResearchIntelligenceError(session.error_message)
+        try:
+            web_search_execution, web_model, web_provider = execute_safe_text_analysis(
+                db,
+                tenant_id=tenant_id,
+                user_id=actor_user_id,
+                task_type="text.deep_research",
+                input_text=session.query,
+                instruction=(
+                    "Act as the AK World public-web Research Agent. Search the live public web read-only. "
+                    "Prioritize primary, authoritative and recent sources. Separate verified facts from inference, "
+                    "include inline citations, identify conflicts or uncertainty, and do not perform any outbound action. "
+                    "Do not request or expose private Company Brain information during this web-search phase."
+                ),
+                idempotency_key=f"{idempotency_key}:web" if idempotency_key else f"research:{session.id}:web",
+                max_output_tokens=700,
+                request_metadata={
+                    "surface": "research-engine",
+                    "research_session_id": session.id,
+                    "research_phase": "public_web_search",
+                    "live_web_search": True,
+                    "external_actions": False,
+                },
+                tool_config={"type": "web_search"},
+                request_cost_ceiling_microusd=settings.openai_web_search_max_request_cost_microusd,
+            )
+        except Exception as exc:
+            session.status = "failed"
+            session.error_message = str(exc)
+            db.commit()
+            raise
+        if not bool((web_search_execution.output_data or {}).get("web_search_executed")):
+            session.status = "failed"
+            session.error_message = "Provider completed without executing the required live web search tool"
+            db.commit()
+            raise ResearchIntelligenceError(session.error_message)
+        _persist_web_sources(
+            db,
+            tenant_id=tenant_id,
+            session=session,
+            execution_id=web_search_execution.id,
+            output_data=dict(web_search_execution.output_data or {}),
+        )
+        web_search_cost = web_search_execution.cost_microusd
+        session.research_metadata = {
+            **(session.research_metadata or {}),
+            "live_web_search": True,
+            "live_web_search_status": "completed",
+            "web_search_execution_id": web_search_execution.id,
+            "web_search_provider_key": web_provider.provider_key,
+            "web_search_call_count": int((web_search_execution.output_data or {}).get("web_search_call_count") or 0),
+            "web_search_cost_microusd": web_search_execution.cost_microusd,
+        }
+        db.commit()
+
     sources = list(
         db.scalars(
             select(ResearchSource)
@@ -353,88 +501,78 @@ def run_research_synthesis(
         db.commit()
         raise ResearchIntelligenceError(session.error_message)
 
-    session.status = "running"
-    session.error_message = None
-    session.source_count = len(sources)
-    db.commit()
-
-    packet_parts: list[str] = []
-    for rank, source in enumerate(sources, start=1):
-        location = f"\nURL: {source.url}" if source.url else ""
-        packet_parts.append(
-            f"[S{rank}] {source.title}{location}\n"
-            f"Source type: {source.source_type}; trust score: {source.trust_score}/100\n"
-            f"Excerpt: {source.snippet or '[No excerpt supplied]'}"
-        )
-    packet = "\n\n".join(packet_parts)
-    packet = packet[:7500]
-    prompt = f"RESEARCH QUESTION:\n{session.query}\n\nGOVERNED SOURCE PACKET:\n{packet}"
-
-    try:
-        execution, model, provider = execute_safe_text_analysis(
-            db,
-            tenant_id=tenant_id,
-            user_id=actor_user_id,
-            task_type="text.deep_research",
-            input_text=prompt,
-            instruction=(
-                "Act as the AK World Deep Research Analyst. Use only the governed source packet supplied. "
-                "Separate sourced facts from inference, flag source gaps or conflicts, cite source labels [S1], [S2] inline, "
-                "and return: Executive Summary, Key Findings, Risks/Gaps, Recommended Next Actions, and Source Notes. "
-                "Do not claim live web browsing occurred and do not perform any external action."
-            ),
-            idempotency_key=idempotency_key,
-            max_output_tokens=1000,
-            request_metadata={
-                "surface": "research-engine",
-                "research_session_id": session.id,
-                "source_count": len(sources),
-                "requested_scope": session.requested_scope,
-                "live_web_search": False,
-                "external_actions": False,
-            },
-        )
-    except Exception as exc:
-        session.status = "failed"
-        session.error_message = str(exc)
-        db.commit()
-        raise
-
-    db.execute(delete(ResearchCitation).where(ResearchCitation.research_session_id == session.id))
-    for rank, source in enumerate(sources, start=1):
-        db.add(
-            ResearchCitation(
+    if session.requested_scope == "web" and web_search_execution is not None:
+        final_execution = web_search_execution
+        provider = web_provider
+        model = web_model
+        session.result_summary = final_execution.output_text
+    else:
+        packet_parts: list[str] = []
+        for rank, source in enumerate(sources, start=1):
+            location = f"\nURL: {source.url}" if source.url else ""
+            packet_parts.append(
+                f"[S{rank}] {source.title}{location}\n"
+                f"Source type: {source.source_type}; trust score: {source.trust_score}/100\n"
+                f"Excerpt: {source.snippet or '[No excerpt supplied]'}"
+            )
+        packet = "\n\n".join(packet_parts)[:7500]
+        prompt = f"RESEARCH QUESTION:\n{session.query}\n\nGOVERNED SOURCE PACKET:\n{packet}"
+        try:
+            final_execution, model, provider = execute_safe_text_analysis(
+                db,
                 tenant_id=tenant_id,
-                research_session_id=session.id,
-                research_source_id=source.id,
-                execution_id=execution.id,
-                rank=rank,
-                claim_key=f"source_{rank}",
-                excerpt=(source.snippet or source.title)[:1200],
-                citation_metadata={
-                    "source_type": source.source_type,
-                    "title": source.title,
-                    "url": source.url,
-                    "domain": source.domain,
-                    "trust_score": source.trust_score,
+                user_id=actor_user_id,
+                task_type="text.deep_research",
+                input_text=prompt,
+                instruction=(
+                    "Act as the AK World Deep Research Analyst. Use only the governed source packet supplied. "
+                    "Separate sourced facts from inference, flag source gaps or conflicts, cite source labels [S1], [S2] inline, "
+                    "and return: Executive Summary, Key Findings, Risks/Gaps, Recommended Next Actions, and Source Notes. "
+                    "This synthesis phase has no live web tool and must not perform any external action."
+                ),
+                idempotency_key=f"{idempotency_key}:synthesis" if idempotency_key else f"research:{session.id}:synthesis",
+                max_output_tokens=1000,
+                request_metadata={
+                    "surface": "research-engine",
+                    "research_session_id": session.id,
+                    "source_count": len(sources),
+                    "requested_scope": session.requested_scope,
+                    "live_web_search": web_scope,
+                    "research_phase": "governed_synthesis",
+                    "external_actions": False,
                 },
             )
-        )
+        except Exception as exc:
+            session.status = "failed"
+            session.error_message = str(exc)
+            db.commit()
+            raise
+        session.result_summary = final_execution.output_text
 
+    _replace_citations(
+        db,
+        tenant_id=tenant_id,
+        session=session,
+        execution_id=final_execution.id,
+        sources=sources,
+    )
     session.status = "completed"
-    session.final_execution_id = execution.id
-    session.result_summary = execution.output_text
+    session.final_execution_id = final_execution.id
     session.source_count = len(sources)
     session.citation_count = len(sources)
     session.completed_at = utc_now()
+    total_cost = web_search_cost + (0 if final_execution.id == getattr(web_search_execution, "id", None) else final_execution.cost_microusd)
     session.research_metadata = {
         **(session.research_metadata or {}),
         "provider_key": provider.provider_key,
         "model_key": model.model_key,
-        "cost_microusd": execution.cost_microusd,
-        "total_tokens": execution.total_tokens,
-        "live_web_search": False,
+        "cost_microusd": final_execution.cost_microusd,
+        "total_research_cost_microusd": total_cost,
+        "total_tokens": final_execution.total_tokens,
+        "live_web_search": web_scope,
+        "web_search_executed": bool(web_search_execution),
         "external_actions": False,
+        "company_brain_shared_with_web_search": False,
     }
     record_audit_event(
         db,
@@ -444,11 +582,14 @@ def run_research_synthesis(
         resource_type="research_session",
         resource_id=session.id,
         metadata={
-            "execution_id": execution.id,
+            "execution_id": final_execution.id,
+            "web_search_execution_id": getattr(web_search_execution, "id", None),
             "source_count": len(sources),
             "citation_count": len(sources),
-            "cost_microusd": execution.cost_microusd,
+            "cost_microusd": total_cost,
             "provider_key": provider.provider_key,
+            "live_web_search": web_scope,
+            "company_brain_shared_with_web_search": False,
             "external_actions": False,
         },
     )
@@ -456,16 +597,18 @@ def run_research_synthesis(
     db.refresh(session)
     return {
         "research_session_id": session.id,
-        "execution_id": execution.id,
+        "execution_id": final_execution.id,
+        "web_search_execution_id": getattr(web_search_execution, "id", None),
         "source_count": len(sources),
         "citation_count": len(sources),
         "provider_key": provider.provider_key,
         "model_key": model.model_key,
-        "cost_microusd": execution.cost_microusd,
-        "total_tokens": execution.total_tokens,
+        "cost_microusd": total_cost,
+        "total_tokens": final_execution.total_tokens,
         "external_ai": provider.external_execution,
         "external_execution": False,
-        "web_search_executed": False,
+        "web_search_executed": bool(web_search_execution),
+        "web_search_call_count": int((web_search_execution.output_data or {}).get("web_search_call_count") or 0) if web_search_execution else 0,
         "outbound_enabled": False,
     }
 

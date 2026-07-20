@@ -220,14 +220,19 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
         except ResearchIntelligenceError as exc:
             raise ControlledJobError(f"Research synthesis failed safely: {exc}") from exc
         return HandlerResult(
-            message="Governed deep-research synthesis completed from persisted sources.",
+            message=(
+                "Governed live web research and synthesis completed."
+                if result.get("web_search_executed")
+                else "Governed deep-research synthesis completed from persisted sources."
+            ),
             result={**result, "external_execution": False, "outbound_enabled": False},
             evidence={
                 "handler": job.handler_key,
                 "research_session_id": session_id,
                 "source_count": result.get("source_count", 0),
                 "citation_count": result.get("citation_count", 0),
-                "web_search_executed": False,
+                "web_search_executed": bool(result.get("web_search_executed")),
+                "web_search_call_count": int(result.get("web_search_call_count") or 0),
                 "outbound_enabled": False,
             },
         )
