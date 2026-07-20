@@ -196,12 +196,25 @@ class OpenAIResponsesAdapter:
             int(web_metadata["web_search_call_count"])
             * self.settings.openai_web_search_cost_microusd_per_call
         )
+        observed_web_search_calls = int(web_metadata["web_search_call_count"] or 0)
+        configured_web_search_call_cap = (
+            int(self.settings.openai_web_search_max_tool_calls)
+            if web_search_requested
+            else 0
+        )
+        web_search_call_overrun = max(
+            0,
+            observed_web_search_calls - configured_web_search_call_cap,
+        )
         return ProviderTextResult(
             text=text,
             data={
                 "provider_response_id": payload.get("id"),
                 "provider_request_id": response.headers.get("x-request-id"),
                 "adapter_mode": "openai_responses_api",
+                "web_search_configured_max_tool_calls": configured_web_search_call_cap,
+                "web_search_tool_call_cap_exceeded": web_search_call_overrun > 0,
+                "web_search_tool_call_overrun": web_search_call_overrun,
                 **web_metadata,
             },
             input_tokens=int(usage.get("input_tokens") or 0),
