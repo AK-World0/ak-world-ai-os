@@ -28,6 +28,7 @@ from app.services.developer_api import (
     generate_api_key_secret,
 )
 from app.services.entitlements import tenant_has_module
+from app.services.agent_quality_engine import expected_quality_passes
 from app.services.intelligence_orchestrator import execute_intelligence_command
 from app.services.quotas import QuotaExceededError, ensure_quota_available
 
@@ -167,7 +168,7 @@ def intelligence_command(
         if not tenant_has_module(db, tenant_id=principal.tenant.id, module_key="ai_api"):
             raise DeveloperAPIError("Current subscription does not include AK World Intelligence API access")
 
-        expected_ai_calls = 2 if payload.quality_mode == "max" else 1
+        expected_ai_calls = expected_quality_passes(payload.quality_mode)
         ensure_quota_available(
             db,
             tenant_id=principal.tenant.id,
@@ -213,13 +214,14 @@ def intelligence_command(
         record.status = execution.status
         record.http_status = 200 if execution.status == "completed" else 502
         record.ai_execution_id = execution.id
-        record.cost_microusd = execution.cost_microusd
+        record.cost_microusd = result.usage["cost_microusd"]
         record.latency_ms = round((time.perf_counter() - started) * 1000)
         record.request_metadata = {
             **dict(record.request_metadata or {}),
             "execution_scope": result.execution_scope,
             "quality_passes": result.quality_passes,
             "first_pass_execution_id": result.metadata["first_pass_execution_id"],
+            "aggregate_usage": result.usage,
         }
         record_audit_event(
             db,
@@ -237,6 +239,7 @@ def intelligence_command(
                 "execution_scope": result.execution_scope,
                 "provider_hidden": True,
                 "external_actions": False,
+                "aggregate_usage": result.usage,
             },
         )
         db.commit()
@@ -251,10 +254,10 @@ def intelligence_command(
             execution_id=execution.id,
             quality_passes=result.quality_passes,
             usage=IntelligenceUsageRead(
-                input_tokens=execution.input_tokens,
-                output_tokens=execution.output_tokens,
-                total_tokens=execution.total_tokens,
-                cost_microusd=execution.cost_microusd,
+                input_tokens=result.usage["input_tokens"],
+                output_tokens=result.usage["output_tokens"],
+                total_tokens=result.usage["total_tokens"],
+                cost_microusd=result.usage["cost_microusd"],
             ),
             metadata=result.metadata,
         )
