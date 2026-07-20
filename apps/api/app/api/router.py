@@ -10,6 +10,7 @@ from app.api.routes import (
     brain,
     command_center,
     customer_experience,
+    developer_api,
     health,
     integrations,
     jobs,
@@ -40,3 +41,5 @@ api_router.include_router(integrations.public_router)
 api_router.include_router(brain.router)
 api_router.include_router(workforce.router)
 api_router.include_router(ai.router)
+api_router.include_router(developer_api.router)
+api_router.include_router(developer_api.public_router)

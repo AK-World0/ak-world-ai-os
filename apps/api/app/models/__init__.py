@@ -24,6 +24,7 @@ from app.models.customer_experience import (
     SupportCase,
 )
 from app.models.ai import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger
+from app.models.developer_api import DeveloperAPIKey, DeveloperAPIRequest
 from app.models.access import Membership, Permission, Role, Tenant, User, role_permissions
 from app.models.governance import (
     ApprovalRequest,
@@ -85,6 +86,8 @@ __all__ = [
     "AIProvider",
     "AIRoutePolicy",
     "AIUsageLedger",
+    "DeveloperAPIKey",
+    "DeveloperAPIRequest",
     "ApprovalRequest",
     "AuditEvent",
     "Department",
