@@ -34,6 +34,11 @@ from app.models import (
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.google_calendar_connector import sync_google_calendar_connection
 from app.services.knowledge_ingestion import process_document
+from app.services.operating_agent_intelligence import (
+    assess_operating_review,
+    default_quality_mode,
+    update_agent_quality_kpis,
+)
 
 SAFE_HANDLER_KEYS = {
     "internal.system_snapshot",
@@ -269,16 +274,65 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
         else:
             raise ControlledJobError(f"Unsupported operating review type: {review_type}")
 
+        quality_mode = str(
+            job.run_metadata.get("quality_mode")
+            or default_quality_mode(review_type)
+        ).strip().lower()
+        assessment = assess_operating_review(
+            review_type=review_type,
+            evidence=evidence,
+            quality_mode=quality_mode,
+        )
+        if not assessment.passed:
+            failed_checks = [key for key, passed in assessment.checks.items() if not passed]
+            raise ControlledJobError(
+                "Operational intelligence quality gate failed: "
+                + ", ".join(failed_checks)
+            )
+
+        updated_kpis, rolling_success_rate = update_agent_quality_kpis(
+            current_kpis=dict(agent.kpis or {}),
+            current_success_rate=agent.success_rate,
+            assessment=assessment,
+        )
         agent.tasks_completed = int(agent.tasks_completed or 0) + 1
-        agent.current_work = f"Last internal {review_type.replace('_', ' ')} review completed at {utc_now().isoformat()}."
+        agent.success_rate = rolling_success_rate
+        agent.kpis = updated_kpis
+        agent.current_work = (
+            f"Last quality-verified internal {review_type.replace('_', ' ')} review "
+            f"completed at {utc_now().isoformat()}."
+        )
         agent.status = "idle"
 
+        intelligence = {
+            "capability": assessment.capability,
+            "quality_mode": assessment.quality_mode,
+            "quality_score": assessment.score,
+            "quality_passed": assessment.passed,
+            "quality_checks": assessment.checks,
+            "execution_mode": assessment.execution_mode,
+            "plan": assessment.plan,
+            "recommendations": list(assessment.recommendations),
+            "rolling_agent_success_rate": rolling_success_rate,
+        }
+        evidence.update(
+            {
+                "quality_engine_connected": True,
+                "quality_score": assessment.score,
+                "quality_passed": assessment.passed,
+                "intelligence_capability": assessment.capability,
+                "planned_ai_calls": assessment.plan["planned_ai_calls"],
+                "executed_ai_calls": assessment.plan["executed_ai_calls"],
+            }
+        )
+
         return HandlerResult(
-            message=message,
+            message=f"{message} Agent Intelligence + Quality Engine verification passed.",
             result={
                 "agent_key": agent_key,
                 "review_type": review_type,
                 "evidence": evidence,
+                "intelligence": intelligence,
                 "external_execution": False,
                 "external_ai": False,
                 "outbound_enabled": False,
