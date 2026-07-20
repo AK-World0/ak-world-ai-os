@@ -51,11 +51,17 @@ router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelli
 
 def _live_web_search_ready() -> bool:
     settings = get_settings()
-    return settings.tavily_search_enabled or settings.openai_web_search_enabled
+    return (
+        settings.linkup_search_enabled
+        or settings.tavily_search_enabled
+        or settings.openai_web_search_enabled
+    )
 
 
 def _live_web_search_provider() -> str | None:
     settings = get_settings()
+    if settings.linkup_search_enabled:
+        return "linkup"
     if settings.tavily_search_enabled:
         return "tavily"
     if settings.openai_web_search_enabled:
@@ -276,8 +282,20 @@ def intelligence_capabilities(
         "research_source_registry": True,
         "research_citations": True,
         "ai_ceo_internal_orchestration": True,
-        "live_web_search": settings.tavily_search_enabled or settings.openai_web_search_enabled,
-        "live_web_search_status": "active" if (settings.tavily_search_enabled or settings.openai_web_search_enabled) else "disabled_by_configuration",
+        "live_web_search": (
+            settings.linkup_search_enabled
+            or settings.tavily_search_enabled
+            or settings.openai_web_search_enabled
+        ),
+        "live_web_search_status": (
+            "active"
+            if (
+                settings.linkup_search_enabled
+                or settings.tavily_search_enabled
+                or settings.openai_web_search_enabled
+            )
+            else "disabled_by_configuration"
+        ),
         "live_web_search_provider": _live_web_search_provider(),
         "external_actions": False,
     }

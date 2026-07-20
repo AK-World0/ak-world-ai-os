@@ -24,6 +24,7 @@ from app.services.web_search_provider import (
     WebSearchGovernanceError,
     WebSearchProviderError,
     WebSearchResult,
+    execute_linkup_search,
     execute_tavily_search,
 )
 
@@ -424,6 +425,55 @@ def _persist_tavily_sources(
     return items
 
 
+def _persist_linkup_sources(
+    db: Session,
+    *,
+    tenant_id: str,
+    session: ResearchSession,
+    result: WebSearchResult,
+) -> list[ResearchSource]:
+    items: list[ResearchSource] = []
+    existing_urls = {
+        str(url)
+        for url in db.scalars(
+            select(ResearchSource.url).where(
+                ResearchSource.tenant_id == tenant_id,
+                ResearchSource.research_session_id == session.id,
+                ResearchSource.url.is_not(None),
+            )
+        ).all()
+        if url
+    }
+    for rank, source in enumerate(result.results, start=1):
+        if source.url in existing_urls:
+            continue
+        item = add_research_source(
+            db,
+            tenant_id=tenant_id,
+            session_id=session.id,
+            source_type="web_search",
+            title=source.title,
+            url=source.url,
+            domain=_domain_from_url(source.url),
+            snippet=source.content,
+            trust_score=70,
+            published_at=None,
+            metadata={
+                "provider": "linkup",
+                "request_id": result.request_id,
+                "request_count": result.request_count,
+                "cost_microusd": result.cost_microusd,
+                "result_rank": rank,
+                "search_depth": "standard",
+                "output_type": "searchResults",
+                "read_only_external_research": True,
+            },
+        )
+        items.append(item)
+        existing_urls.add(source.url)
+    return items
+
+
 def _replace_citations(
     db: Session,
     *,
@@ -473,6 +523,7 @@ def run_research_synthesis(
 
     settings = get_settings()
     web_scope = session.requested_scope in {"web", "mixed"}
+    linkup_search_result: WebSearchResult | None = None
     tavily_search_result: WebSearchResult | None = None
     web_search_execution = None
     web_search_cost = 0
@@ -486,7 +537,84 @@ def run_research_synthesis(
     db.commit()
 
     if web_scope:
-        if settings.tavily_search_enabled:
+        if settings.linkup_search_enabled:
+            try:
+                linkup_search_result = execute_linkup_search(
+                    query=session.query,
+                    settings=settings,
+                )
+            except WebSearchGovernanceError as exc:
+                session.status = "failed"
+                session.error_message = str(exc)
+                session.research_metadata = {
+                    **(session.research_metadata or {}),
+                    "live_web_search": True,
+                    "live_web_search_status": "governance_failed",
+                    "web_search_provider_key": "linkup",
+                    "web_search_request_id": exc.request_id,
+                    "web_search_call_count": 0,
+                    "web_search_cost_microusd": exc.cost_microusd,
+                    "external_actions": False,
+                    "company_brain_shared_with_web_search": False,
+                }
+                record_audit_event(
+                    db,
+                    tenant_id=tenant_id,
+                    actor_user_id=actor_user_id,
+                    action="research.web_search.failed",
+                    resource_type="research_session",
+                    resource_id=session.id,
+                    outcome="failure",
+                    metadata={
+                        "provider": "linkup",
+                        "request_id": exc.request_id,
+                        "cost_microusd": exc.cost_microusd,
+                        "error": str(exc),
+                        "external_actions": False,
+                    },
+                )
+                db.commit()
+                raise ResearchIntelligenceError(str(exc)) from exc
+            except WebSearchProviderError as exc:
+                session.status = "failed"
+                session.error_message = str(exc)
+                session.research_metadata = {
+                    **(session.research_metadata or {}),
+                    "live_web_search": True,
+                    "live_web_search_status": "failed",
+                    "web_search_provider_key": "linkup",
+                    "external_actions": False,
+                    "company_brain_shared_with_web_search": False,
+                }
+                db.commit()
+                raise ResearchIntelligenceError(str(exc)) from exc
+
+            _persist_linkup_sources(
+                db,
+                tenant_id=tenant_id,
+                session=session,
+                result=linkup_search_result,
+            )
+            web_search_cost = linkup_search_result.cost_microusd
+            web_search_call_count = linkup_search_result.request_count
+            web_search_provider_key = "linkup"
+            web_search_request_id = linkup_search_result.request_id
+            session.research_metadata = {
+                **(session.research_metadata or {}),
+                "live_web_search": True,
+                "live_web_search_status": "completed",
+                "web_search_provider_key": "linkup",
+                "web_search_request_id": linkup_search_result.request_id,
+                "web_search_call_count": linkup_search_result.request_count,
+                "web_search_cost_microusd": linkup_search_result.cost_microusd,
+                "web_search_depth": "standard",
+                "web_search_output_type": "searchResults",
+                "web_search_result_count": len(linkup_search_result.results),
+                "company_brain_shared_with_web_search": False,
+                "external_actions": False,
+            }
+            db.commit()
+        elif settings.tavily_search_enabled:
             try:
                 tavily_search_result = execute_tavily_search(
                     query=session.query,
@@ -706,7 +834,11 @@ def run_research_synthesis(
     total_cost = web_search_cost + (
         0 if final_execution.id == getattr(web_search_execution, "id", None) else final_execution.cost_microusd
     )
-    web_search_executed = bool(tavily_search_result is not None or web_search_execution is not None)
+    web_search_executed = bool(
+        linkup_search_result is not None
+        or tavily_search_result is not None
+        or web_search_execution is not None
+    )
     session.research_metadata = {
         **(session.research_metadata or {}),
         "provider_key": provider.provider_key,
@@ -720,6 +852,7 @@ def run_research_synthesis(
         "web_search_request_id": web_search_request_id,
         "web_search_call_count": web_search_call_count,
         "web_search_credits_used": web_search_credits_used,
+        "web_search_cost_microusd": web_search_cost,
         "external_actions": False,
         "company_brain_shared_with_web_search": False,
     }
@@ -737,6 +870,7 @@ def run_research_synthesis(
             "web_search_request_id": web_search_request_id,
             "web_search_call_count": web_search_call_count,
             "web_search_credits_used": web_search_credits_used,
+            "web_search_cost_microusd": web_search_cost,
             "source_count": len(sources),
             "citation_count": len(sources),
             "cost_microusd": total_cost,
@@ -765,6 +899,7 @@ def run_research_synthesis(
         "web_search_executed": web_search_executed,
         "web_search_call_count": web_search_call_count,
         "web_search_credits_used": web_search_credits_used,
+        "web_search_cost_microusd": web_search_cost,
         "outbound_enabled": False,
     }
 
