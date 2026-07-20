@@ -110,6 +110,9 @@ def test_openai_web_search_request_and_source_parsing(monkeypatch):
     assert captured["json"]["include"] == ["web_search_call.action.sources"]
     assert result.data["web_search_executed"] is True
     assert result.data["web_search_call_count"] == 1
+    assert result.data["web_search_configured_max_tool_calls"] == 2
+    assert result.data["web_search_tool_call_cap_exceeded"] is False
+    assert result.data["web_search_tool_call_overrun"] == 0
     assert result.data["web_search_sources"][0]["url"] == "https://example.com/report"
     assert result.additional_cost_microusd == 10000
     assert result.safety_classification == "external_web_read_only"

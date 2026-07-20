@@ -33,6 +33,10 @@ class AIGatewayError(RuntimeError):
     pass
 
 
+class AIGatewayMeteredGovernanceError(AIGatewayError):
+    """A provider call completed and incurred metered usage, but governance rejected its result."""
+
+
 @dataclass(frozen=True)
 class AdapterResult:
     text: str
@@ -71,6 +75,33 @@ def calculate_cost_microusd(
         (input_tokens * input_rate_per_1k + 999) // 1000
         + (output_tokens * output_rate_per_1k + 999) // 1000
     )
+
+
+
+
+def _metered_governance_failure(
+    *,
+    web_search_requested: bool,
+    observed_web_search_calls: int,
+    configured_web_search_call_cap: int,
+    actual_cost_microusd: int,
+    effective_cost_ceiling_microusd: int,
+    metered_pricing_enabled: bool,
+) -> str | None:
+    if (
+        web_search_requested
+        and observed_web_search_calls > configured_web_search_call_cap
+    ):
+        return (
+            "Provider exceeded governed web-search tool-call cap: "
+            f"observed {observed_web_search_calls}, allowed {configured_web_search_call_cap}"
+        )
+    if (
+        metered_pricing_enabled
+        and actual_cost_microusd > effective_cost_ceiling_microusd
+    ):
+        return "Actual metered cost exceeded the governed request cost ceiling"
+    return None
 
 
 def _sentences(text: str) -> list[str]:
@@ -540,11 +571,32 @@ def execute_safe_text_analysis(
             input_rate_per_1k=model.input_cost_microusd_per_1k,
             output_rate_per_1k=model.output_cost_microusd_per_1k,
         ) + int(result.additional_cost_microusd or 0)
-        if (model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k or web_search_requested) and cost > effective_cost_ceiling:
-            raise AIGatewayError("Actual metered cost exceeded the governed request cost ceiling")
-        execution.status = "completed"
+        observed_web_search_calls = int(result.data.get("web_search_call_count") or 0)
+        configured_web_search_call_cap = (
+            int(settings.openai_web_search_max_tool_calls)
+            if web_search_requested
+            else 0
+        )
+        web_search_call_cap_exceeded = bool(
+            web_search_requested
+            and observed_web_search_calls > configured_web_search_call_cap
+        )
+        actual_cost_ceiling_exceeded = bool(
+            (model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k or web_search_requested)
+            and cost > effective_cost_ceiling
+        )
+
         execution.output_text = result.text
-        execution.output_data = {**result.data, **(context_output_data or {})}
+        execution.output_data = {
+            **result.data,
+            "web_search_configured_max_tool_calls": configured_web_search_call_cap,
+            "web_search_tool_call_cap_exceeded": web_search_call_cap_exceeded,
+            "web_search_tool_call_overrun": max(
+                0,
+                observed_web_search_calls - configured_web_search_call_cap,
+            ),
+            **(context_output_data or {}),
+        }
         execution.input_tokens = result.input_tokens
         execution.output_tokens = result.output_tokens
         execution.total_tokens = result.input_tokens + result.output_tokens
@@ -563,6 +615,56 @@ def execute_safe_text_analysis(
             cost_microusd=execution.cost_microusd,
             cost_type="estimated" if cost else "provider_usage_unpriced",
         ))
+
+        governance_failure = _metered_governance_failure(
+            web_search_requested=web_search_requested,
+            observed_web_search_calls=observed_web_search_calls,
+            configured_web_search_call_cap=configured_web_search_call_cap,
+            actual_cost_microusd=cost,
+            effective_cost_ceiling_microusd=effective_cost_ceiling,
+            metered_pricing_enabled=bool(
+                model.input_cost_microusd_per_1k
+                or model.output_cost_microusd_per_1k
+                or web_search_requested
+            ),
+        )
+
+        if governance_failure:
+            execution.status = "failed"
+            execution.error_message = governance_failure
+            record_audit_event(
+                db,
+                tenant_id=tenant_id,
+                actor_user_id=user_id,
+                action="ai.execution.failed",
+                resource_type="ai_execution",
+                resource_id=execution.id,
+                outcome="failure",
+                metadata={
+                    "task_type": task_type,
+                    "error": governance_failure,
+                    "provider_key": provider.provider_key,
+                    "model_key": model.model_key,
+                    "total_tokens": execution.total_tokens,
+                    "cost_microusd": execution.cost_microusd,
+                    "external_provider_execution": provider.external_execution,
+                    "web_search_requested": web_search_requested,
+                    "web_search_executed": bool(result.data.get("web_search_executed")),
+                    "web_search_call_count": observed_web_search_calls,
+                    "web_search_configured_max_tool_calls": configured_web_search_call_cap,
+                    "web_search_tool_call_cap_exceeded": web_search_call_cap_exceeded,
+                    "additional_tool_cost_microusd": int(result.additional_cost_microusd or 0),
+                    "actual_cost_ceiling_exceeded": actual_cost_ceiling_exceeded,
+                    "governed_request_cost_ceiling_microusd": effective_cost_ceiling,
+                    "metered_usage_preserved": True,
+                    "external_actions": False,
+                },
+            )
+            db.commit()
+            db.refresh(execution)
+            raise AIGatewayMeteredGovernanceError(governance_failure)
+
+        execution.status = "completed"
         record_audit_event(
             db,
             tenant_id=tenant_id,
@@ -578,11 +680,15 @@ def execute_safe_text_analysis(
                 "cost_microusd": execution.cost_microusd,
                 "external_provider_execution": provider.external_execution,
                 "web_search_executed": bool(result.data.get("web_search_executed")),
-                "web_search_call_count": int(result.data.get("web_search_call_count") or 0),
+                "web_search_call_count": observed_web_search_calls,
+                "web_search_configured_max_tool_calls": configured_web_search_call_cap,
+                "web_search_tool_call_cap_exceeded": False,
                 "additional_tool_cost_microusd": int(result.additional_cost_microusd or 0),
                 "external_actions": False,
             },
         )
+    except AIGatewayMeteredGovernanceError:
+        raise
     except Exception as exc:
         execution.status = "failed"
         execution.error_message = str(exc)
