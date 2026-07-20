@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     tavily_max_credits_per_request: int = Field(default=1, ge=1, le=1)
     tavily_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
     tavily_query_max_characters: int = Field(default=400, ge=50, le=400)
+    linkup_search_enabled: bool = False
+    linkup_api_key: str = ""
+    linkup_api_base_url: str = "https://api.linkup.so/v1"
+    linkup_search_depth: Literal["standard"] = "standard"
+    linkup_output_type: Literal["searchResults"] = "searchResults"
+    linkup_max_results: int = Field(default=8, ge=1, le=20)
+    linkup_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
+    linkup_query_max_characters: int = Field(default=400, ge=50, le=400)
+    linkup_cost_microusd_per_request: int = Field(default=5_000, ge=1, le=50_000)
+    linkup_max_request_cost_microusd: int = Field(default=5_000, ge=1, le=50_000)
     anthropic_enabled: bool = False
     anthropic_api_key: str = ""
     anthropic_api_base_url: str = "https://api.anthropic.com/v1"
@@ -216,6 +226,17 @@ class Settings(BaseSettings):
                 raise ValueError("TAVILY_SEARCH_DEPTH must remain basic for governed staging search")
             if self.tavily_max_credits_per_request != 1:
                 raise ValueError("TAVILY_MAX_CREDITS_PER_REQUEST must remain 1")
+        if self.linkup_search_enabled:
+            if not self.linkup_api_key:
+                raise ValueError("LINKUP_SEARCH_ENABLED requires LINKUP_API_KEY")
+            if self.linkup_search_depth != "standard":
+                raise ValueError("LINKUP_SEARCH_DEPTH must remain standard for governed staging search")
+            if self.linkup_output_type != "searchResults":
+                raise ValueError("LINKUP_OUTPUT_TYPE must remain searchResults for governed staging search")
+            if self.linkup_cost_microusd_per_request > self.linkup_max_request_cost_microusd:
+                raise ValueError(
+                    "LINKUP_COST_MICROUSD_PER_REQUEST cannot exceed LINKUP_MAX_REQUEST_COST_MICROUSD"
+                )
         if self.anthropic_enabled and (not self.anthropic_api_key or not self.anthropic_model):
             raise ValueError("ANTHROPIC_ENABLED requires ANTHROPIC_API_KEY and ANTHROPIC_MODEL")
         if self.google_ai_enabled and (not self.google_ai_api_key or not self.google_ai_model):

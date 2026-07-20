@@ -13,10 +13,18 @@ class WebSearchProviderError(RuntimeError):
 
 
 class WebSearchGovernanceError(WebSearchProviderError):
-    def __init__(self, message: str, *, request_id: str | None, credits_used: int) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        request_id: str | None,
+        credits_used: int = 0,
+        cost_microusd: int = 0,
+    ) -> None:
         super().__init__(message)
         self.request_id = request_id
         self.credits_used = credits_used
+        self.cost_microusd = cost_microusd
 
 
 @dataclass(frozen=True)
@@ -34,6 +42,7 @@ class WebSearchResult:
     request_id: str | None
     request_count: int
     credits_used: int
+    cost_microusd: int
     response_time_seconds: float | None
     results: list[WebSearchItem]
 
@@ -176,6 +185,103 @@ def execute_tavily_search(
         request_id=request_id,
         request_count=1,
         credits_used=credits_used,
+        cost_microusd=0,
         response_time_seconds=response_time,
+        results=items,
+    )
+
+def execute_linkup_search(
+    *,
+    query: str,
+    settings: Settings | None = None,
+) -> WebSearchResult:
+    active_settings = settings or get_settings()
+    if not active_settings.linkup_search_enabled:
+        raise WebSearchProviderError("Linkup Search is disabled by configuration")
+    if not active_settings.linkup_api_key:
+        raise WebSearchProviderError("Linkup Search API key is not configured")
+    if (
+        active_settings.linkup_cost_microusd_per_request
+        > active_settings.linkup_max_request_cost_microusd
+    ):
+        raise WebSearchGovernanceError(
+            "Linkup Search configured request cost exceeds governed request cost ceiling",
+            request_id=None,
+            cost_microusd=active_settings.linkup_cost_microusd_per_request,
+        )
+
+    normalized_query, _ = _normalized_query(
+        query,
+        max_characters=active_settings.linkup_query_max_characters,
+    )
+    body: dict[str, Any] = {
+        "q": normalized_query,
+        "depth": "standard",
+        "outputType": "searchResults",
+        "includeImages": False,
+        "maxResults": active_settings.linkup_max_results,
+    }
+    headers = {
+        "Authorization": f"Bearer {active_settings.linkup_api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+    }
+
+    endpoint = f"{active_settings.linkup_api_base_url.rstrip('/')}/search"
+    with httpx.Client(timeout=active_settings.linkup_request_timeout_seconds) as client:
+        response = client.post(endpoint, headers=headers, json=body)
+
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise WebSearchProviderError("Linkup returned a non-JSON response") from exc
+
+    if response.is_error:
+        detail = payload
+        if isinstance(payload, dict):
+            detail = payload.get("detail") or payload.get("error") or payload.get("message") or payload
+        raise WebSearchProviderError(
+            f"Linkup Search failed with HTTP {response.status_code}: {str(detail)[:500]}"
+        )
+    if not isinstance(payload, dict):
+        raise WebSearchProviderError("Linkup returned an unexpected response shape")
+
+    request_id = (
+        str(response.headers.get("x-request-id") or "").strip()
+        or str(payload.get("requestId") or payload.get("request_id") or "").strip()
+        or None
+    )
+
+    items: list[WebSearchItem] = []
+    seen_urls: set[str] = set()
+    for raw in payload.get("results") or []:
+        if not isinstance(raw, dict):
+            continue
+        url = str(raw.get("url") or "").strip()
+        if not url or url in seen_urls:
+            continue
+        title = str(raw.get("name") or raw.get("title") or url).strip()[:300]
+        content = str(raw.get("content") or raw.get("snippet") or "").strip()[:5000]
+        items.append(
+            WebSearchItem(
+                title=title,
+                url=url,
+                content=content,
+                score=None,
+            )
+        )
+        seen_urls.add(url)
+
+    if not items:
+        raise WebSearchProviderError("Linkup Search returned no usable source URLs")
+
+    return WebSearchResult(
+        provider="linkup",
+        query=normalized_query,
+        request_id=request_id,
+        request_count=1,
+        credits_used=0,
+        cost_microusd=active_settings.linkup_cost_microusd_per_request,
+        response_time_seconds=None,
         results=items,
     )
