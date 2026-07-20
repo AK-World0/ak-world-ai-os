@@ -1,0 +1,660 @@
+from __future__ import annotations
+
+from typing import Annotated
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func, select
+
+from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
+from app.models import (
+    AIWorkspaceConversation,
+    AIWorkspaceMessage,
+    ExecutiveObservation,
+    ExecutivePlan,
+    JobRun,
+    ResearchCitation,
+    ResearchSession,
+    ResearchSource,
+)
+from app.schemas.intelligence import (
+    AIWorkspaceConversationCreate,
+    AIWorkspaceConversationRead,
+    AIWorkspaceMessageCreate,
+    AIWorkspaceMessageRead,
+    AIWorkspaceTurnRead,
+    ExecutiveCycleCreate,
+    ExecutiveObservationRead,
+    ExecutivePlanRead,
+    ResearchCitationRead,
+    ResearchRunRequest,
+    ResearchSessionCreate,
+    ResearchSessionRead,
+    ResearchSourceCreate,
+    ResearchSourceRead,
+)
+from app.services.audit import record_audit_event
+from app.services.job_runtime import append_job_event
+from app.services.knowledge_retrieval import RetrievalActor
+from app.services.research_intelligence import (
+    ResearchIntelligenceError,
+    add_company_brain_sources,
+    add_research_source,
+    create_conversation,
+    execute_workspace_turn,
+    research_counts,
+)
+
+router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
+
+
+def _conversation_read(db: DbSession, item: AIWorkspaceConversation) -> AIWorkspaceConversationRead:
+    count = int(
+        db.scalar(
+            select(func.count()).select_from(AIWorkspaceMessage).where(
+                AIWorkspaceMessage.tenant_id == item.tenant_id,
+                AIWorkspaceMessage.conversation_id == item.id,
+            )
+        )
+        or 0
+    )
+    return AIWorkspaceConversationRead(
+        id=item.id,
+        conversation_key=item.conversation_key,
+        title=item.title,
+        mode=item.mode,
+        status=item.status,
+        last_execution_id=item.last_execution_id,
+        metadata=dict(item.conversation_metadata or {}),
+        message_count=count,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def _message_read(item: AIWorkspaceMessage) -> AIWorkspaceMessageRead:
+    return AIWorkspaceMessageRead(
+        id=item.id,
+        conversation_id=item.conversation_id,
+        role=item.role,
+        content=item.content,
+        execution_id=item.execution_id,
+        metadata=dict(item.message_metadata or {}),
+        created_at=item.created_at,
+    )
+
+
+def _research_read(db: DbSession, item: ResearchSession) -> ResearchSessionRead:
+    source_count, citation_count = research_counts(db, tenant_id=item.tenant_id, session_id=item.id)
+    return ResearchSessionRead(
+        id=item.id,
+        session_key=item.session_key,
+        title=item.title,
+        query=item.query,
+        status=item.status,
+        requested_scope=item.requested_scope,
+        job_run_id=item.job_run_id,
+        final_execution_id=item.final_execution_id,
+        result_summary=item.result_summary,
+        source_count=source_count,
+        citation_count=citation_count,
+        error_message=item.error_message,
+        metadata=dict(item.research_metadata or {}),
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+        completed_at=item.completed_at,
+    )
+
+
+def _source_read(item: ResearchSource) -> ResearchSourceRead:
+    return ResearchSourceRead(
+        id=item.id,
+        research_session_id=item.research_session_id,
+        source_type=item.source_type,
+        title=item.title,
+        url=item.url,
+        domain=item.domain,
+        snippet=item.snippet,
+        trust_score=item.trust_score,
+        published_at=item.published_at,
+        retrieved_at=item.retrieved_at,
+        metadata=dict(item.source_metadata or {}),
+        created_at=item.created_at,
+    )
+
+
+def _citation_read(item: ResearchCitation) -> ResearchCitationRead:
+    return ResearchCitationRead(
+        id=item.id,
+        research_session_id=item.research_session_id,
+        research_source_id=item.research_source_id,
+        execution_id=item.execution_id,
+        rank=item.rank,
+        claim_key=item.claim_key,
+        excerpt=item.excerpt,
+        metadata=dict(item.citation_metadata or {}),
+        created_at=item.created_at,
+    )
+
+
+def _plan_read(item: ExecutivePlan) -> ExecutivePlanRead:
+    return ExecutivePlanRead(
+        id=item.id,
+        plan_key=item.plan_key,
+        title=item.title,
+        horizon=item.horizon,
+        status=item.status,
+        objective=item.objective,
+        summary=item.summary,
+        priorities=list(item.priorities or []),
+        risks=list(item.risks or []),
+        decisions=list(item.decisions or []),
+        execution_id=item.execution_id,
+        metadata=dict(item.plan_metadata or {}),
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def _observation_read(item: ExecutiveObservation) -> ExecutiveObservationRead:
+    return ExecutiveObservationRead(
+        id=item.id,
+        observation_key=item.observation_key,
+        observation_type=item.observation_type,
+        title=item.title,
+        summary=item.summary,
+        severity=item.severity,
+        status=item.status,
+        evidence=dict(item.evidence or {}),
+        created_at=item.created_at,
+        resolved_at=item.resolved_at,
+    )
+
+
+def _require_research_session(db: DbSession, *, tenant_id: str, session_id: str) -> ResearchSession:
+    item = db.scalar(
+        select(ResearchSession).where(
+            ResearchSession.id == session_id,
+            ResearchSession.tenant_id == tenant_id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Research session not found")
+    return item
+
+
+def _queue_research_job(
+    db: DbSession,
+    *,
+    access: WorkspaceAccess,
+    session: ResearchSession,
+    idempotency_key: str | None,
+) -> JobRun:
+    if session.status in {"queued", "running"}:
+        raise HTTPException(status_code=409, detail="Research session already has an active run")
+    source_count, _ = research_counts(db, tenant_id=session.tenant_id, session_id=session.id)
+    if source_count < 1:
+        raise HTTPException(status_code=409, detail="Research synthesis requires at least one governed source")
+    key = idempotency_key or f"research-synthesis:{session.id}:{uuid4()}"
+    existing = db.scalar(
+        select(JobRun).where(JobRun.tenant_id == session.tenant_id, JobRun.idempotency_key == key)
+    )
+    if existing is not None:
+        return existing
+    job = JobRun(
+        tenant_id=session.tenant_id,
+        job_key=f"research-synthesis:{session.session_key}",
+        handler_key="internal.research_synthesis",
+        name=f"Deep research synthesis — {session.title}",
+        status="queued",
+        progress=0,
+        owner_type="user",
+        owner_id=access.user.id,
+        queue_name="default",
+        idempotency_key=key,
+        requires_approval=False,
+        max_attempts=1,
+        run_metadata={
+            "research_session_id": session.id,
+            "external_execution": False,
+            "web_search_executed": False,
+            "outbound_enabled": False,
+        },
+    )
+    db.add(job)
+    db.flush()
+    append_job_event(
+        db,
+        job,
+        event_type="created",
+        message="Governed deep-research synthesis queued from persisted sources.",
+        evidence={"research_session_id": session.id, "web_search_executed": False, "outbound_enabled": False},
+    )
+    session.job_run_id = job.id
+    session.status = "queued"
+    session.error_message = None
+    record_audit_event(
+        db,
+        tenant_id=session.tenant_id,
+        actor_user_id=access.user.id,
+        action="research.session.queued",
+        resource_type="research_session",
+        resource_id=session.id,
+        metadata={"job_run_id": job.id, "source_count": source_count, "live_web_search": False},
+    )
+    db.commit()
+    db.refresh(job)
+    db.refresh(session)
+    return job
+
+
+@router.get("/capabilities")
+def intelligence_capabilities(
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+) -> dict[str, object]:
+    del access
+    return {
+        "persistent_ai_workspace": True,
+        "company_brain_grounding": True,
+        "deep_research_synthesis": True,
+        "research_source_registry": True,
+        "research_citations": True,
+        "ai_ceo_internal_orchestration": True,
+        "live_web_search": False,
+        "live_web_search_status": "provider_activation_pending",
+        "external_actions": False,
+    }
+
+
+@router.get("/workspace/conversations", response_model=list[AIWorkspaceConversationRead])
+def list_conversations(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[AIWorkspaceConversationRead]:
+    items = db.scalars(
+        select(AIWorkspaceConversation)
+        .where(AIWorkspaceConversation.tenant_id == access.membership.tenant_id)
+        .order_by(AIWorkspaceConversation.updated_at.desc())
+        .limit(limit)
+    ).all()
+    return [_conversation_read(db, item) for item in items]
+
+
+@router.post("/workspace/conversations", response_model=AIWorkspaceConversationRead, status_code=status.HTTP_201_CREATED)
+def create_workspace_conversation(
+    payload: AIWorkspaceConversationCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> AIWorkspaceConversationRead:
+    item = create_conversation(
+        db,
+        tenant_id=access.membership.tenant_id,
+        user_id=access.user.id,
+        title=payload.title,
+        mode=payload.mode,
+        metadata=payload.metadata,
+    )
+    return _conversation_read(db, item)
+
+
+@router.get("/workspace/conversations/{conversation_id}/messages", response_model=list[AIWorkspaceMessageRead])
+def list_conversation_messages(
+    conversation_id: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+    limit: int = Query(default=100, ge=1, le=300),
+) -> list[AIWorkspaceMessageRead]:
+    conversation = db.scalar(
+        select(AIWorkspaceConversation).where(
+            AIWorkspaceConversation.id == conversation_id,
+            AIWorkspaceConversation.tenant_id == access.membership.tenant_id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    items = db.scalars(
+        select(AIWorkspaceMessage)
+        .where(
+            AIWorkspaceMessage.tenant_id == access.membership.tenant_id,
+            AIWorkspaceMessage.conversation_id == conversation.id,
+        )
+        .order_by(AIWorkspaceMessage.created_at.asc())
+        .limit(limit)
+    ).all()
+    return [_message_read(item) for item in items]
+
+
+@router.post("/workspace/conversations/{conversation_id}/messages", response_model=AIWorkspaceTurnRead)
+def create_conversation_message(
+    conversation_id: str,
+    payload: AIWorkspaceMessageCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> AIWorkspaceTurnRead:
+    conversation = db.scalar(
+        select(AIWorkspaceConversation).where(
+            AIWorkspaceConversation.id == conversation_id,
+            AIWorkspaceConversation.tenant_id == access.membership.tenant_id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if payload.use_company_brain and "brain.retrieve" not in access.permission_codes and not access.user.is_platform_admin:
+        raise HTTPException(status_code=403, detail="Missing required permission: brain.retrieve")
+    actor = RetrievalActor(
+        user_id=access.user.id,
+        role_code=access.membership.role.code,
+        permission_codes=frozenset(access.permission_codes),
+        is_platform_admin=access.user.is_platform_admin,
+    )
+    try:
+        user_message, assistant_message, execution, model, provider = execute_workspace_turn(
+            db,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            conversation=conversation,
+            content=payload.content,
+            actor=actor,
+            use_company_brain=payload.use_company_brain,
+            brain_limit=payload.brain_limit,
+            idempotency_key=payload.idempotency_key,
+            metadata=payload.metadata,
+        )
+    except ResearchIntelligenceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return AIWorkspaceTurnRead(
+        conversation=_conversation_read(db, conversation),
+        user_message=_message_read(user_message),
+        assistant_message=_message_read(assistant_message),
+        execution_id=execution.id,
+        provider_key=provider.provider_key,
+        model_key=model.model_key,
+        cost_microusd=execution.cost_microusd,
+        total_tokens=execution.total_tokens,
+    )
+
+
+@router.get("/research/sessions", response_model=list[ResearchSessionRead])
+def list_research_sessions(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+    limit: int = Query(default=50, ge=1, le=100),
+) -> list[ResearchSessionRead]:
+    items = db.scalars(
+        select(ResearchSession)
+        .where(ResearchSession.tenant_id == access.membership.tenant_id)
+        .order_by(ResearchSession.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [_research_read(db, item) for item in items]
+
+
+@router.post("/research/sessions", response_model=ResearchSessionRead, status_code=status.HTTP_201_CREATED)
+def create_research_session(
+    payload: ResearchSessionCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> ResearchSessionRead:
+    tenant_id = access.membership.tenant_id
+    session = ResearchSession(
+        tenant_id=tenant_id,
+        created_by_user_id=access.user.id,
+        session_key=f"research-{uuid4()}",
+        title=payload.title.strip(),
+        query=payload.query.strip(),
+        status="awaiting_sources",
+        requested_scope=payload.requested_scope,
+        research_metadata={
+            **payload.metadata,
+            "live_web_search": False,
+            "live_web_search_status": "provider_activation_pending",
+            "external_actions": False,
+        },
+    )
+    db.add(session)
+    db.flush()
+
+    for source in payload.sources:
+        if source.source_type != "manual":
+            raise HTTPException(status_code=409, detail="Only manual source registration is enabled until a live research provider is activated")
+        add_research_source(
+            db,
+            tenant_id=tenant_id,
+            session_id=session.id,
+            source_type="manual",
+            title=source.title,
+            url=source.url,
+            domain=source.domain,
+            snippet=source.snippet,
+            trust_score=source.trust_score,
+            published_at=source.published_at,
+            metadata=source.metadata,
+        )
+
+    if payload.include_company_brain:
+        if "brain.retrieve" not in access.permission_codes and not access.user.is_platform_admin:
+            raise HTTPException(status_code=403, detail="Missing required permission: brain.retrieve")
+        actor = RetrievalActor(
+            user_id=access.user.id,
+            role_code=access.membership.role.code,
+            permission_codes=frozenset(access.permission_codes),
+            is_platform_admin=access.user.is_platform_admin,
+        )
+        add_company_brain_sources(
+            db,
+            tenant_id=tenant_id,
+            session_id=session.id,
+            actor=actor,
+            query=session.query,
+            limit=payload.brain_limit,
+        )
+
+    source_count, _ = research_counts(db, tenant_id=tenant_id, session_id=session.id)
+    session.source_count = source_count
+    record_audit_event(
+        db,
+        tenant_id=tenant_id,
+        actor_user_id=access.user.id,
+        action="research.session.created",
+        resource_type="research_session",
+        resource_id=session.id,
+        metadata={
+            "requested_scope": session.requested_scope,
+            "source_count": source_count,
+            "company_brain_requested": payload.include_company_brain,
+            "live_web_search": False,
+        },
+    )
+    db.commit()
+    db.refresh(session)
+    if payload.queue_when_ready and source_count > 0:
+        _queue_research_job(db, access=access, session=session, idempotency_key=None)
+    return _research_read(db, session)
+
+
+@router.get("/research/sessions/{session_id}", response_model=ResearchSessionRead)
+def get_research_session(
+    session_id: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+) -> ResearchSessionRead:
+    return _research_read(db, _require_research_session(db, tenant_id=access.membership.tenant_id, session_id=session_id))
+
+
+@router.get("/research/sessions/{session_id}/sources", response_model=list[ResearchSourceRead])
+def list_research_sources(
+    session_id: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+) -> list[ResearchSourceRead]:
+    _require_research_session(db, tenant_id=access.membership.tenant_id, session_id=session_id)
+    items = db.scalars(
+        select(ResearchSource)
+        .where(
+            ResearchSource.tenant_id == access.membership.tenant_id,
+            ResearchSource.research_session_id == session_id,
+        )
+        .order_by(ResearchSource.trust_score.desc(), ResearchSource.created_at.asc())
+    ).all()
+    return [_source_read(item) for item in items]
+
+
+@router.post("/research/sessions/{session_id}/sources", response_model=ResearchSourceRead, status_code=status.HTTP_201_CREATED)
+def create_research_source(
+    session_id: str,
+    payload: ResearchSourceCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> ResearchSourceRead:
+    session = _require_research_session(db, tenant_id=access.membership.tenant_id, session_id=session_id)
+    if payload.source_type != "manual":
+        raise HTTPException(status_code=409, detail="Only manual source registration is enabled until a live research provider is activated")
+    item = add_research_source(
+        db,
+        tenant_id=access.membership.tenant_id,
+        session_id=session.id,
+        source_type="manual",
+        title=payload.title,
+        url=payload.url,
+        domain=payload.domain,
+        snippet=payload.snippet,
+        trust_score=payload.trust_score,
+        published_at=payload.published_at,
+        metadata=payload.metadata,
+    )
+    source_count, _ = research_counts(db, tenant_id=session.tenant_id, session_id=session.id)
+    session.source_count = source_count
+    if session.status in {"failed", "completed"}:
+        session.status = "awaiting_sources"
+    record_audit_event(
+        db,
+        tenant_id=session.tenant_id,
+        actor_user_id=access.user.id,
+        action="research.source.created",
+        resource_type="research_source",
+        resource_id=item.id,
+        metadata={"research_session_id": session.id, "source_type": item.source_type, "live_web_search": False},
+    )
+    db.commit()
+    db.refresh(item)
+    return _source_read(item)
+
+
+@router.get("/research/sessions/{session_id}/citations", response_model=list[ResearchCitationRead])
+def list_research_citations(
+    session_id: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))],
+) -> list[ResearchCitationRead]:
+    _require_research_session(db, tenant_id=access.membership.tenant_id, session_id=session_id)
+    items = db.scalars(
+        select(ResearchCitation)
+        .where(
+            ResearchCitation.tenant_id == access.membership.tenant_id,
+            ResearchCitation.research_session_id == session_id,
+        )
+        .order_by(ResearchCitation.rank.asc())
+    ).all()
+    return [_citation_read(item) for item in items]
+
+
+@router.post("/research/sessions/{session_id}/run", response_model=ResearchSessionRead)
+def run_research_session(
+    session_id: str,
+    payload: ResearchRunRequest,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> ResearchSessionRead:
+    session = _require_research_session(db, tenant_id=access.membership.tenant_id, session_id=session_id)
+    _queue_research_job(db, access=access, session=session, idempotency_key=payload.idempotency_key)
+    return _research_read(db, session)
+
+
+@router.get("/executive/plans", response_model=list[ExecutivePlanRead])
+def list_executive_plans(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+    limit: int = Query(default=30, ge=1, le=100),
+) -> list[ExecutivePlanRead]:
+    items = db.scalars(
+        select(ExecutivePlan)
+        .where(ExecutivePlan.tenant_id == access.membership.tenant_id)
+        .order_by(ExecutivePlan.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [_plan_read(item) for item in items]
+
+
+@router.get("/executive/observations", response_model=list[ExecutiveObservationRead])
+def list_executive_observations(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+    limit: int = Query(default=50, ge=1, le=200),
+) -> list[ExecutiveObservationRead]:
+    items = db.scalars(
+        select(ExecutiveObservation)
+        .where(ExecutiveObservation.tenant_id == access.membership.tenant_id)
+        .order_by(ExecutiveObservation.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [_observation_read(item) for item in items]
+
+
+@router.post("/executive/cycles", status_code=status.HTTP_202_ACCEPTED)
+def queue_executive_cycle(
+    payload: ExecutiveCycleCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> dict[str, object]:
+    key = payload.idempotency_key or f"ai-ceo-cycle:{payload.horizon}:{uuid4()}"
+    existing = db.scalar(
+        select(JobRun).where(
+            JobRun.tenant_id == access.membership.tenant_id,
+            JobRun.idempotency_key == key,
+        )
+    )
+    if existing is not None:
+        return {"job_run_id": existing.id, "status": existing.status, "idempotent_reuse": True}
+    job = JobRun(
+        tenant_id=access.membership.tenant_id,
+        job_key=f"ai-ceo-cycle:{payload.horizon}",
+        handler_key="internal.ai_ceo_review",
+        name=f"AI CEO {payload.horizon} governed company review",
+        status="queued",
+        progress=0,
+        owner_type="user",
+        owner_id=access.user.id,
+        queue_name="default",
+        idempotency_key=key,
+        requires_approval=False,
+        max_attempts=1,
+        run_metadata={
+            "horizon": payload.horizon,
+            "objective": payload.objective,
+            "external_execution": False,
+            "outbound_enabled": False,
+            "owner_final_authority": True,
+        },
+    )
+    db.add(job)
+    db.flush()
+    append_job_event(
+        db,
+        job,
+        event_type="created",
+        message="Governed AI CEO internal review queued. No external action is authorized.",
+        evidence={"horizon": payload.horizon, "outbound_enabled": False, "owner_final_authority": True},
+    )
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="executive.ai_ceo_cycle.queued",
+        resource_type="job_run",
+        resource_id=job.id,
+        metadata={"horizon": payload.horizon, "external_actions": False, "owner_final_authority": True},
+    )
+    db.commit()
+    db.refresh(job)
+    return {"job_run_id": job.id, "status": job.status, "idempotent_reuse": False}

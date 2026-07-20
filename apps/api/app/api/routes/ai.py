@@ -39,7 +39,13 @@ def gateway_status(db: DbSession, access: Annotated[WorkspaceAccess, Depends(req
     external_enabled = external_provider_execution_enabled()
     return AIGatewayStatus(
         gateway_status="external_text_ready" if external_enabled else "safe_internal_only",
-        safe_task_types=["text.safe_analysis", "text.company_brain_analysis"],
+        safe_task_types=[
+            "text.safe_analysis",
+            "text.company_brain_analysis",
+            "text.agent_operational_review",
+            "text.deep_research",
+            "text.executive_analysis",
+        ],
         external_provider_execution_enabled=external_enabled,
         provider_count=int(db.scalar(select(func.count()).select_from(AIProvider)) or 0),
         active_provider_count=int(db.scalar(select(func.count()).select_from(AIProvider).where(AIProvider.status == "active")) or 0),

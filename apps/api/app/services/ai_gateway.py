@@ -20,7 +20,13 @@ from app.services.ai_provider_adapters import (
 )
 from app.services.audit import record_audit_event
 
-SAFE_TASK_TYPES = {"text.safe_analysis", "text.company_brain_analysis", "text.agent_operational_review"}
+SAFE_TASK_TYPES = {
+    "text.safe_analysis",
+    "text.company_brain_analysis",
+    "text.agent_operational_review",
+    "text.deep_research",
+    "text.executive_analysis",
+}
 
 
 class AIGatewayError(RuntimeError):
@@ -314,6 +320,16 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             "text.agent_operational_review",
             False,
             "provider-backed operating-agent reasoning with no external actions",
+        ),
+        (
+            "text.deep_research",
+            False,
+            "provider-backed synthesis over a governed research source packet with traceable citations",
+        ),
+        (
+            "text.executive_analysis",
+            False,
+            "AI CEO executive analysis over tenant-scoped internal evidence with owner final authority",
         ),
     ]
     for task_type, brain_retrieval, purpose in policies:

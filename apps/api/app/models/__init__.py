@@ -25,6 +25,15 @@ from app.models.customer_experience import (
 )
 from app.models.ai import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger
 from app.models.developer_api import DeveloperAPIKey, DeveloperAPIRequest
+from app.models.intelligence import (
+    AIWorkspaceConversation,
+    AIWorkspaceMessage,
+    ExecutiveObservation,
+    ExecutivePlan,
+    ResearchCitation,
+    ResearchSession,
+    ResearchSource,
+)
 from app.models.access import Membership, Permission, Role, Tenant, User, role_permissions
 from app.models.governance import (
     ApprovalRequest,
@@ -88,6 +97,13 @@ __all__ = [
     "AIUsageLedger",
     "DeveloperAPIKey",
     "DeveloperAPIRequest",
+    "AIWorkspaceConversation",
+    "AIWorkspaceMessage",
+    "ExecutiveObservation",
+    "ExecutivePlan",
+    "ResearchCitation",
+    "ResearchSession",
+    "ResearchSource",
     "ApprovalRequest",
     "AuditEvent",
     "Department",
