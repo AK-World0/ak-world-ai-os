@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     worker_heartbeat_seconds: int = 10
     worker_stale_seconds: int = 45
     scheduler_poll_seconds: int = 5
-    ai_gateway_timeout_seconds: int = 20
+    ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
     ai_max_input_chars: int = 12000
     ai_external_providers_enabled: bool = False
     ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google"] = "internal"
