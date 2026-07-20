@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     openai_context_window: int = Field(default=0, ge=0)
     openai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    openai_web_search_enabled: bool = False
+    openai_web_search_context_size: Literal["low", "medium", "high"] = "low"
+    openai_web_search_max_tool_calls: int = Field(default=2, ge=1, le=5)
+    openai_web_search_cost_microusd_per_call: int = Field(default=0, ge=0)
+    openai_web_search_max_request_cost_microusd: int = Field(default=250_000, ge=1, le=5_000_000)
     anthropic_enabled: bool = False
     anthropic_api_key: str = ""
     anthropic_api_base_url: str = "https://api.anthropic.com/v1"
@@ -184,6 +189,17 @@ class Settings(BaseSettings):
                 raise ValueError("Selected AI primary text provider requires explicit positive input/output pricing rates")
         if self.openai_enabled and (not self.openai_api_key or not self.openai_model):
             raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY and OPENAI_MODEL")
+        if self.openai_web_search_enabled:
+            if not self.openai_enabled or not self.ai_external_providers_enabled:
+                raise ValueError(
+                    "OPENAI_WEB_SEARCH_ENABLED requires OPENAI_ENABLED=true and AI_EXTERNAL_PROVIDERS_ENABLED=true"
+                )
+            if self.ai_primary_text_provider != "openai":
+                raise ValueError("OPENAI_WEB_SEARCH_ENABLED requires AI_PRIMARY_TEXT_PROVIDER=openai")
+            if self.openai_web_search_cost_microusd_per_call <= 0:
+                raise ValueError(
+                    "OPENAI_WEB_SEARCH_ENABLED requires explicit positive OPENAI_WEB_SEARCH_COST_MICROUSD_PER_CALL"
+                )
         if self.anthropic_enabled and (not self.anthropic_api_key or not self.anthropic_model):
             raise ValueError("ANTHROPIC_ENABLED requires ANTHROPIC_API_KEY and ANTHROPIC_MODEL")
         if self.google_ai_enabled and (not self.google_ai_api_key or not self.google_ai_model):

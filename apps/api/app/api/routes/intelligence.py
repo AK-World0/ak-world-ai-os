@@ -6,6 +6,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 
+from app.core.config import get_settings
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import (
     AIWorkspaceConversation,
@@ -253,6 +254,7 @@ def intelligence_capabilities(
     access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
 ) -> dict[str, object]:
     del access
+    settings = get_settings()
     return {
         "persistent_ai_workspace": True,
         "company_brain_grounding": True,
@@ -260,8 +262,9 @@ def intelligence_capabilities(
         "research_source_registry": True,
         "research_citations": True,
         "ai_ceo_internal_orchestration": True,
-        "live_web_search": False,
-        "live_web_search_status": "provider_activation_pending",
+        "live_web_search": settings.openai_web_search_enabled,
+        "live_web_search_status": "active" if settings.openai_web_search_enabled else "disabled_by_configuration",
+        "live_web_search_provider": "openai_web_search" if settings.openai_web_search_enabled else None,
         "external_actions": False,
     }
 
@@ -407,8 +410,12 @@ def create_research_session(
         requested_scope=payload.requested_scope,
         research_metadata={
             **payload.metadata,
-            "live_web_search": False,
-            "live_web_search_status": "provider_activation_pending",
+            "live_web_search": payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled,
+            "live_web_search_status": (
+                "queued" if payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled
+                else "not_requested" if payload.requested_scope not in {"web", "mixed"}
+                else "disabled_by_configuration"
+            ),
             "external_actions": False,
         },
     )
@@ -463,12 +470,13 @@ def create_research_session(
             "requested_scope": session.requested_scope,
             "source_count": source_count,
             "company_brain_requested": payload.include_company_brain,
-            "live_web_search": False,
+            "live_web_search": payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled,
         },
     )
     db.commit()
     db.refresh(session)
-    if payload.queue_when_ready and source_count > 0:
+    web_ready = payload.requested_scope in {"web", "mixed"} and get_settings().openai_web_search_enabled
+    if payload.queue_when_ready and (source_count > 0 or web_ready):
         _queue_research_job(db, access=access, session=session, idempotency_key=None)
     return _research_read(db, session)
 

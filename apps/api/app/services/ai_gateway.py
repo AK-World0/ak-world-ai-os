@@ -40,11 +40,19 @@ class AdapterResult:
     input_tokens: int
     output_tokens: int
     latency_ms: int
+    additional_cost_microusd: int = 0
     safety_classification: str = "safe_text_only"
 
 
 class AIAdapter(Protocol):
-    def execute(self, *, input_text: str, instruction: str | None, max_output_tokens: int) -> AdapterResult: ...
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+    ) -> AdapterResult: ...
 
 
 def utc_now() -> datetime:
@@ -85,7 +93,16 @@ def _keywords(text: str) -> list[str]:
 
 
 class MockSafeTextAdapter:
-    def execute(self, *, input_text: str, instruction: str | None, max_output_tokens: int) -> AdapterResult:
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+    ) -> AdapterResult:
+        if tool_config:
+            raise AIGatewayError("Internal validation adapter does not execute external tools")
         start = time.perf_counter()
         sentences = _sentences(input_text)
         points = sentences[:4] or [input_text.strip()]
@@ -417,6 +434,8 @@ def execute_safe_text_analysis(
     context_text: str | None = None,
     context_metadata: dict[str, Any] | None = None,
     context_output_data: dict[str, Any] | None = None,
+    tool_config: dict[str, Any] | None = None,
+    request_cost_ceiling_microusd: int | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     if idempotency_key:
         existing = db.scalar(
@@ -433,6 +452,15 @@ def execute_safe_text_analysis(
             return existing, model, provider
 
     policy, model, provider = select_route(db, tenant_id=tenant_id, task_type=task_type)
+    settings = get_settings()
+    web_search_requested = bool(tool_config and tool_config.get("type") == "web_search")
+    if tool_config and not web_search_requested:
+        raise AIGatewayError("Unsupported governed AI tool configuration")
+    if web_search_requested:
+        if provider.adapter_type != "openai_responses":
+            raise AIGatewayError("Governed live web search currently requires the OpenAI Responses adapter")
+        if not settings.openai_web_search_enabled:
+            raise AIGatewayError("OpenAI live web search is disabled by configuration")
     normalized = input_text.strip()
     safe_context = (context_text or "").strip()
     adapter_input = normalized
@@ -449,9 +477,19 @@ def execute_safe_text_analysis(
         input_rate_per_1k=model.input_cost_microusd_per_1k,
         output_rate_per_1k=model.output_cost_microusd_per_1k,
     )
-    if model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k:
-        if estimated_cost > policy.max_cost_microusd:
-            raise AIGatewayError("Estimated request cost exceeds the routing policy ceiling")
+    if web_search_requested:
+        estimated_cost += (
+            settings.openai_web_search_max_tool_calls
+            * settings.openai_web_search_cost_microusd_per_call
+        )
+    effective_cost_ceiling = policy.max_cost_microusd
+    if request_cost_ceiling_microusd is not None:
+        if request_cost_ceiling_microusd < 1:
+            raise AIGatewayError("Request cost ceiling must be positive")
+        effective_cost_ceiling = min(effective_cost_ceiling, request_cost_ceiling_microusd)
+    if model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k or web_search_requested:
+        if estimated_cost > effective_cost_ceiling:
+            raise AIGatewayError("Estimated request cost exceeds the governed request cost ceiling")
 
     execution = AIExecution(
         tenant_id=tenant_id,
@@ -471,7 +509,10 @@ def execute_safe_text_analysis(
             **(request_metadata or {}),
             "instruction_supplied": bool(instruction),
             "router_capability_class": policy.capability_class,
-            "external_tools": False,
+            "external_tools": web_search_requested,
+            "web_search_requested": web_search_requested,
+            "web_search_external_access": web_search_requested,
+            "governed_request_cost_ceiling_microusd": effective_cost_ceiling,
             "external_provider_execution": provider.external_execution,
             "company_brain_retrieval": bool(safe_context),
             "company_brain_context_characters": len(safe_context),
@@ -491,15 +532,16 @@ def execute_safe_text_analysis(
             input_text=adapter_input,
             instruction=instruction,
             max_output_tokens=output_limit,
+            tool_config=tool_config,
         )
         cost = calculate_cost_microusd(
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
             input_rate_per_1k=model.input_cost_microusd_per_1k,
             output_rate_per_1k=model.output_cost_microusd_per_1k,
-        )
-        if (model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k) and cost > policy.max_cost_microusd:
-            raise AIGatewayError("Actual metered cost exceeded the route policy ceiling")
+        ) + int(result.additional_cost_microusd or 0)
+        if (model.input_cost_microusd_per_1k or model.output_cost_microusd_per_1k or web_search_requested) and cost > effective_cost_ceiling:
+            raise AIGatewayError("Actual metered cost exceeded the governed request cost ceiling")
         execution.status = "completed"
         execution.output_text = result.text
         execution.output_data = {**result.data, **(context_output_data or {})}
@@ -535,6 +577,9 @@ def execute_safe_text_analysis(
                 "total_tokens": execution.total_tokens,
                 "cost_microusd": execution.cost_microusd,
                 "external_provider_execution": provider.external_execution,
+                "web_search_executed": bool(result.data.get("web_search_executed")),
+                "web_search_call_count": int(result.data.get("web_search_call_count") or 0),
+                "additional_tool_cost_microusd": int(result.additional_cost_microusd or 0),
                 "external_actions": False,
             },
         )
@@ -554,6 +599,10 @@ def execute_safe_text_analysis(
                 "task_type": task_type,
                 "error": str(exc),
                 "external_provider_execution": provider.external_execution,
+                "web_search_requested": web_search_requested,
+                "web_search_executed": False,
+                "web_search_call_count": 0,
+                "additional_tool_cost_microusd": 0,
                 "external_actions": False,
             },
         )
