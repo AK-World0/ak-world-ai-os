@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     openai_web_search_max_tool_calls: int = Field(default=2, ge=1, le=5)
     openai_web_search_cost_microusd_per_call: int = Field(default=0, ge=0)
     openai_web_search_max_request_cost_microusd: int = Field(default=250_000, ge=1, le=5_000_000)
+    tavily_search_enabled: bool = False
+    tavily_api_key: str = ""
+    tavily_api_base_url: str = "https://api.tavily.com"
+    tavily_project_id: str = "ak-world-ai-os-staging"
+    tavily_search_depth: Literal["basic"] = "basic"
+    tavily_max_results: int = Field(default=8, ge=1, le=20)
+    tavily_max_credits_per_request: int = Field(default=1, ge=1, le=1)
+    tavily_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
+    tavily_query_max_characters: int = Field(default=400, ge=50, le=400)
     anthropic_enabled: bool = False
     anthropic_api_key: str = ""
     anthropic_api_base_url: str = "https://api.anthropic.com/v1"
@@ -200,6 +209,13 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "OPENAI_WEB_SEARCH_ENABLED requires explicit positive OPENAI_WEB_SEARCH_COST_MICROUSD_PER_CALL"
                 )
+        if self.tavily_search_enabled:
+            if not self.tavily_api_key:
+                raise ValueError("TAVILY_SEARCH_ENABLED requires TAVILY_API_KEY")
+            if self.tavily_search_depth != "basic":
+                raise ValueError("TAVILY_SEARCH_DEPTH must remain basic for governed staging search")
+            if self.tavily_max_credits_per_request != 1:
+                raise ValueError("TAVILY_MAX_CREDITS_PER_REQUEST must remain 1")
         if self.anthropic_enabled and (not self.anthropic_api_key or not self.anthropic_model):
             raise ValueError("ANTHROPIC_ENABLED requires ANTHROPIC_API_KEY and ANTHROPIC_MODEL")
         if self.google_ai_enabled and (not self.google_ai_api_key or not self.google_ai_model):

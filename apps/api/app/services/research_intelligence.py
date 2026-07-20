@@ -20,6 +20,12 @@ from app.core.config import get_settings
 from app.services.ai_gateway import execute_safe_text_analysis
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
+from app.services.web_search_provider import (
+    WebSearchGovernanceError,
+    WebSearchProviderError,
+    WebSearchResult,
+    execute_tavily_search,
+)
 
 
 class ResearchIntelligenceError(RuntimeError):
@@ -369,6 +375,55 @@ def _persist_web_sources(
     return items
 
 
+def _persist_tavily_sources(
+    db: Session,
+    *,
+    tenant_id: str,
+    session: ResearchSession,
+    result: WebSearchResult,
+) -> list[ResearchSource]:
+    items: list[ResearchSource] = []
+    existing_urls = {
+        str(url)
+        for url in db.scalars(
+            select(ResearchSource.url).where(
+                ResearchSource.tenant_id == tenant_id,
+                ResearchSource.research_session_id == session.id,
+                ResearchSource.url.is_not(None),
+            )
+        ).all()
+        if url
+    }
+    for rank, source in enumerate(result.results, start=1):
+        if source.url in existing_urls:
+            continue
+        item = add_research_source(
+            db,
+            tenant_id=tenant_id,
+            session_id=session.id,
+            source_type="web_search",
+            title=source.title,
+            url=source.url,
+            domain=_domain_from_url(source.url),
+            snippet=source.content,
+            trust_score=70,
+            published_at=None,
+            metadata={
+                "provider": "tavily",
+                "request_id": result.request_id,
+                "request_count": result.request_count,
+                "credits_used": result.credits_used,
+                "relevance_score": source.score,
+                "result_rank": rank,
+                "search_depth": "basic",
+                "read_only_external_research": True,
+            },
+        )
+        items.append(item)
+        existing_urls.add(source.url)
+    return items
+
+
 def _replace_citations(
     db: Session,
     *,
@@ -418,72 +473,158 @@ def run_research_synthesis(
 
     settings = get_settings()
     web_scope = session.requested_scope in {"web", "mixed"}
+    tavily_search_result: WebSearchResult | None = None
     web_search_execution = None
     web_search_cost = 0
+    web_search_call_count = 0
+    web_search_credits_used = 0
+    web_search_provider_key: str | None = None
+    web_search_request_id: str | None = None
 
     session.status = "running"
     session.error_message = None
     db.commit()
 
     if web_scope:
-        if not settings.openai_web_search_enabled:
-            session.status = "awaiting_sources"
-            session.error_message = "Live web research is requested but OpenAI web search is not enabled"
-            db.commit()
-            raise ResearchIntelligenceError(session.error_message)
-        try:
-            web_search_execution, web_model, web_provider = execute_safe_text_analysis(
+        if settings.tavily_search_enabled:
+            try:
+                tavily_search_result = execute_tavily_search(
+                    query=session.query,
+                    settings=settings,
+                )
+            except WebSearchGovernanceError as exc:
+                session.status = "failed"
+                session.error_message = str(exc)
+                session.research_metadata = {
+                    **(session.research_metadata or {}),
+                    "live_web_search": True,
+                    "live_web_search_status": "governance_failed",
+                    "web_search_provider_key": "tavily",
+                    "web_search_request_id": exc.request_id,
+                    "web_search_call_count": 1,
+                    "web_search_credits_used": exc.credits_used,
+                    "external_actions": False,
+                    "company_brain_shared_with_web_search": False,
+                }
+                record_audit_event(
+                    db,
+                    tenant_id=tenant_id,
+                    actor_user_id=actor_user_id,
+                    action="research.web_search.failed",
+                    resource_type="research_session",
+                    resource_id=session.id,
+                    outcome="failure",
+                    metadata={
+                        "provider": "tavily",
+                        "request_id": exc.request_id,
+                        "credits_used": exc.credits_used,
+                        "error": str(exc),
+                        "external_actions": False,
+                    },
+                )
+                db.commit()
+                raise ResearchIntelligenceError(str(exc)) from exc
+            except WebSearchProviderError as exc:
+                session.status = "failed"
+                session.error_message = str(exc)
+                session.research_metadata = {
+                    **(session.research_metadata or {}),
+                    "live_web_search": True,
+                    "live_web_search_status": "failed",
+                    "web_search_provider_key": "tavily",
+                    "external_actions": False,
+                    "company_brain_shared_with_web_search": False,
+                }
+                db.commit()
+                raise ResearchIntelligenceError(str(exc)) from exc
+
+            _persist_tavily_sources(
                 db,
                 tenant_id=tenant_id,
-                user_id=actor_user_id,
-                task_type="text.deep_research",
-                input_text=session.query,
-                instruction=(
-                    "Act as the AK World public-web Research Agent. Search the live public web read-only. "
-                    "Prioritize primary, authoritative and recent sources. Separate verified facts from inference, "
-                    "include inline citations, identify conflicts or uncertainty, and do not perform any outbound action. "
-                    "Do not request or expose private Company Brain information during this web-search phase."
-                ),
-                idempotency_key=f"{idempotency_key}:web" if idempotency_key else f"research:{session.id}:web",
-                max_output_tokens=700,
-                request_metadata={
-                    "surface": "research-engine",
-                    "research_session_id": session.id,
-                    "research_phase": "public_web_search",
-                    "live_web_search": True,
-                    "external_actions": False,
-                },
-                tool_config={"type": "web_search"},
-                request_cost_ceiling_microusd=settings.openai_web_search_max_request_cost_microusd,
+                session=session,
+                result=tavily_search_result,
             )
-        except Exception as exc:
-            session.status = "failed"
-            session.error_message = str(exc)
+            web_search_call_count = tavily_search_result.request_count
+            web_search_credits_used = tavily_search_result.credits_used
+            web_search_provider_key = "tavily"
+            web_search_request_id = tavily_search_result.request_id
+            session.research_metadata = {
+                **(session.research_metadata or {}),
+                "live_web_search": True,
+                "live_web_search_status": "completed",
+                "web_search_provider_key": "tavily",
+                "web_search_request_id": tavily_search_result.request_id,
+                "web_search_call_count": tavily_search_result.request_count,
+                "web_search_credits_used": tavily_search_result.credits_used,
+                "web_search_depth": "basic",
+                "web_search_result_count": len(tavily_search_result.results),
+                "company_brain_shared_with_web_search": False,
+                "external_actions": False,
+            }
             db.commit()
-            raise
-        if not bool((web_search_execution.output_data or {}).get("web_search_executed")):
-            session.status = "failed"
-            session.error_message = "Provider completed without executing the required live web search tool"
+        elif settings.openai_web_search_enabled:
+            try:
+                web_search_execution, web_model, web_provider = execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=actor_user_id,
+                    task_type="text.deep_research",
+                    input_text=session.query,
+                    instruction=(
+                        "Act as the AK World public-web Research Agent. Search the live public web read-only. "
+                        "Prioritize primary, authoritative and recent sources. Separate verified facts from inference, "
+                        "include inline citations, identify conflicts or uncertainty, and do not perform any outbound action. "
+                        "Do not request or expose private Company Brain information during this web-search phase."
+                    ),
+                    idempotency_key=f"{idempotency_key}:web" if idempotency_key else f"research:{session.id}:web",
+                    max_output_tokens=700,
+                    request_metadata={
+                        "surface": "research-engine",
+                        "research_session_id": session.id,
+                        "research_phase": "public_web_search",
+                        "live_web_search": True,
+                        "external_actions": False,
+                    },
+                    tool_config={"type": "web_search"},
+                    request_cost_ceiling_microusd=settings.openai_web_search_max_request_cost_microusd,
+                )
+            except Exception as exc:
+                session.status = "failed"
+                session.error_message = str(exc)
+                db.commit()
+                raise
+            if not bool((web_search_execution.output_data or {}).get("web_search_executed")):
+                session.status = "failed"
+                session.error_message = "Provider completed without executing the required live web search tool"
+                db.commit()
+                raise ResearchIntelligenceError(session.error_message)
+            _persist_web_sources(
+                db,
+                tenant_id=tenant_id,
+                session=session,
+                execution_id=web_search_execution.id,
+                output_data=dict(web_search_execution.output_data or {}),
+            )
+            web_search_cost = web_search_execution.cost_microusd
+            web_search_call_count = int((web_search_execution.output_data or {}).get("web_search_call_count") or 0)
+            web_search_provider_key = web_provider.provider_key
+            session.research_metadata = {
+                **(session.research_metadata or {}),
+                "live_web_search": True,
+                "live_web_search_status": "completed",
+                "web_search_execution_id": web_search_execution.id,
+                "web_search_provider_key": web_provider.provider_key,
+                "web_search_call_count": web_search_call_count,
+                "web_search_cost_microusd": web_search_execution.cost_microusd,
+                "company_brain_shared_with_web_search": False,
+                "external_actions": False,
+            }
+            db.commit()
+        else:
+            session.status = "awaiting_sources"
+            session.error_message = "Live web research is requested but no governed web search provider is enabled"
             db.commit()
             raise ResearchIntelligenceError(session.error_message)
-        _persist_web_sources(
-            db,
-            tenant_id=tenant_id,
-            session=session,
-            execution_id=web_search_execution.id,
-            output_data=dict(web_search_execution.output_data or {}),
-        )
-        web_search_cost = web_search_execution.cost_microusd
-        session.research_metadata = {
-            **(session.research_metadata or {}),
-            "live_web_search": True,
-            "live_web_search_status": "completed",
-            "web_search_execution_id": web_search_execution.id,
-            "web_search_provider_key": web_provider.provider_key,
-            "web_search_call_count": int((web_search_execution.output_data or {}).get("web_search_call_count") or 0),
-            "web_search_cost_microusd": web_search_execution.cost_microusd,
-        }
-        db.commit()
 
     sources = list(
         db.scalars(
@@ -538,6 +679,7 @@ def run_research_synthesis(
                     "source_count": len(sources),
                     "requested_scope": session.requested_scope,
                     "live_web_search": web_scope,
+                    "web_search_provider_key": web_search_provider_key,
                     "research_phase": "governed_synthesis",
                     "external_actions": False,
                 },
@@ -561,7 +703,10 @@ def run_research_synthesis(
     session.source_count = len(sources)
     session.citation_count = len(sources)
     session.completed_at = utc_now()
-    total_cost = web_search_cost + (0 if final_execution.id == getattr(web_search_execution, "id", None) else final_execution.cost_microusd)
+    total_cost = web_search_cost + (
+        0 if final_execution.id == getattr(web_search_execution, "id", None) else final_execution.cost_microusd
+    )
+    web_search_executed = bool(tavily_search_result is not None or web_search_execution is not None)
     session.research_metadata = {
         **(session.research_metadata or {}),
         "provider_key": provider.provider_key,
@@ -570,7 +715,11 @@ def run_research_synthesis(
         "total_research_cost_microusd": total_cost,
         "total_tokens": final_execution.total_tokens,
         "live_web_search": web_scope,
-        "web_search_executed": bool(web_search_execution),
+        "web_search_executed": web_search_executed,
+        "web_search_provider_key": web_search_provider_key,
+        "web_search_request_id": web_search_request_id,
+        "web_search_call_count": web_search_call_count,
+        "web_search_credits_used": web_search_credits_used,
         "external_actions": False,
         "company_brain_shared_with_web_search": False,
     }
@@ -584,6 +733,10 @@ def run_research_synthesis(
         metadata={
             "execution_id": final_execution.id,
             "web_search_execution_id": getattr(web_search_execution, "id", None),
+            "web_search_provider_key": web_search_provider_key,
+            "web_search_request_id": web_search_request_id,
+            "web_search_call_count": web_search_call_count,
+            "web_search_credits_used": web_search_credits_used,
             "source_count": len(sources),
             "citation_count": len(sources),
             "cost_microusd": total_cost,
@@ -599,6 +752,8 @@ def run_research_synthesis(
         "research_session_id": session.id,
         "execution_id": final_execution.id,
         "web_search_execution_id": getattr(web_search_execution, "id", None),
+        "web_search_provider_key": web_search_provider_key,
+        "web_search_request_id": web_search_request_id,
         "source_count": len(sources),
         "citation_count": len(sources),
         "provider_key": provider.provider_key,
@@ -607,8 +762,9 @@ def run_research_synthesis(
         "total_tokens": final_execution.total_tokens,
         "external_ai": provider.external_execution,
         "external_execution": False,
-        "web_search_executed": bool(web_search_execution),
-        "web_search_call_count": int((web_search_execution.output_data or {}).get("web_search_call_count") or 0) if web_search_execution else 0,
+        "web_search_executed": web_search_executed,
+        "web_search_call_count": web_search_call_count,
+        "web_search_credits_used": web_search_credits_used,
         "outbound_enabled": False,
     }
 
