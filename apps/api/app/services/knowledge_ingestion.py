@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
 from app.services.brain_storage import get_brain_storage
+from app.services.knowledge_embeddings import source_embedding_allowed
 from app.services.malware_scanning import MalwareScanError, scan_or_raise
 
 ALLOWED_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".pdf", ".docx"}
@@ -284,6 +285,11 @@ def process_document(db: Session, *, tenant_id: str, document_id: str) -> Ingest
             size=settings.brain_chunk_size_chars,
             overlap=settings.brain_chunk_overlap_chars,
         )
+        embeddings_pending = bool(
+            settings.brain_embeddings_enabled
+            and source_embedding_allowed(source, settings)
+        )
+        initial_embedding_status = "pending" if embeddings_pending else "disabled"
         if not chunks:
             raise KnowledgeIngestionError("No usable text chunks were produced")
 
@@ -303,8 +309,11 @@ def process_document(db: Session, *, tenant_id: str, document_id: str) -> Ingest
                     token_estimate=estimate_tokens(content),
                     page_number=item["page_number"],
                     section_title=item["section_title"],
-                    chunk_metadata={"retrieval_ready": True, "embedding_status": "disabled"},
-                    embedding_status="disabled",
+                    chunk_metadata={
+                        "retrieval_ready": True,
+                        "embedding_status": initial_embedding_status,
+                    },
+                    embedding_status=initial_embedding_status,
                     embedding_provider=None,
                     embedding_model=None,
                     embedding_dimensions=None,
@@ -319,6 +328,13 @@ def process_document(db: Session, *, tenant_id: str, document_id: str) -> Ingest
         document.chunk_count = len(chunks)
         document.processed_at = now
         document.error_message = None
+        document.document_metadata = {
+            **(document.document_metadata or {}),
+            "embedding_status": initial_embedding_status,
+            "embedding_provider": settings.brain_embedding_provider if embeddings_pending else None,
+            "embedding_model": settings.brain_embedding_model if embeddings_pending else None,
+            "embedding_dimensions": settings.brain_embedding_dimensions if embeddings_pending else None,
+        }
         source.status = "healthy"
         source.ingestion_status = "ready"
         source.last_synced_at = now
@@ -327,9 +343,11 @@ def process_document(db: Session, *, tenant_id: str, document_id: str) -> Ingest
             **(source.source_metadata or {}),
             "latest_document_id": document.id,
             "latest_filename": document.original_filename,
-            "retrieval_method": get_settings().brain_retrieval_method,
-            "embedding_status": "disabled" if not get_settings().brain_embeddings_enabled else "configured",
-            "storage_backend": get_settings().brain_storage_backend,
+            "retrieval_method": settings.brain_retrieval_method,
+            "embedding_status": initial_embedding_status,
+            "embedding_provider": settings.brain_embedding_provider if embeddings_pending else None,
+            "embedding_model": settings.brain_embedding_model if embeddings_pending else None,
+            "storage_backend": settings.brain_storage_backend,
         }
         db.commit()
         return IngestionResult(

@@ -100,6 +100,18 @@ class KnowledgeDocumentRead(BaseModel):
     ingestion_job_id: str | None = None
 
 
+
+
+class KnowledgeEmbeddingJobRead(BaseModel):
+    job_id: str
+    document_id: str
+    status: str
+    force: bool
+    provider: str
+    model: str
+    dimensions: int
+
+
 class KnowledgeChunkRead(BaseModel):
     id: str
     source_id: str
