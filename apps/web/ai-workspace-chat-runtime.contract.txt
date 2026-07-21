@@ -1,0 +1,8 @@
+AI Workspace conversational runtime contract
+
+- Uses /intelligence/workspace/conversations
+- Uses /intelligence/workspace/conversations/{conversation_id}/messages
+- Does not use /ai/execute as the primary composer path
+- Conversation ID is retained for subsequent turns in the current browser session
+- Company Brain remains optional per message
+- External actions remain disabled

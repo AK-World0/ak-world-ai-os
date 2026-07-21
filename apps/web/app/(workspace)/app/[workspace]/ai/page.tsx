@@ -34,6 +34,31 @@ interface ConversationMessage {
   execution?: AIExecutionRead;
 }
 
+interface AIWorkspaceConversationReadLocal {
+  id: string;
+  title: string;
+  mode: string;
+  status: string;
+}
+
+interface AIWorkspaceMessageReadLocal {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  execution_id: string | null;
+}
+
+interface AIWorkspaceTurnReadLocal {
+  conversation: AIWorkspaceConversationReadLocal;
+  user_message: AIWorkspaceMessageReadLocal;
+  assistant_message: AIWorkspaceMessageReadLocal;
+  execution_id: string;
+  provider_key: string;
+  model_key: string;
+  cost_microusd: number;
+  total_tokens: number;
+}
+
 const promptSuggestions = [
   "Summarize this business update and flag attention risks",
   "Turn these notes into an executive action plan",
@@ -74,6 +99,7 @@ export default function AiWorkspacePage() {
   const [usage, setUsage] = useState<AIUsageSummary | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
   const [selectedExecutionId, setSelectedExecutionId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -135,6 +161,7 @@ export default function AiWorkspacePage() {
     setMessages(initialMessages);
     setComposer("");
     setSelectedExecutionId(null);
+    setConversationId(null);
     setError(null);
   }
 
@@ -169,47 +196,78 @@ export default function AiWorkspacePage() {
     const input = composer.trim();
     if (!input || !canExecute || sending) return;
 
+    const optimisticUserId = `user-${Date.now()}`;
+
     setMessages((current) => [
       ...current,
-      { id: `user-${Date.now()}`, role: "user", text: input }
+      { id: optimisticUserId, role: "user", text: input }
     ]);
     setComposer("");
     setSending(true);
     setError(null);
 
     try {
-      const execution = await apiFetch<AIExecutionRead>(
-        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/ai/execute`,
+      const intelligenceBase =
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/intelligence`;
+
+      let activeConversationId = conversationId;
+
+      if (!activeConversationId) {
+        const conversation = await apiFetch<AIWorkspaceConversationReadLocal>(
+          `${intelligenceBase}/workspace/conversations`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              title: input.length > 72 ? `${input.slice(0, 69)}...` : input,
+              mode: "chat",
+              metadata: {
+                surface: "ai-workspace",
+                persistent_history: true,
+                external_actions_requested: false
+              }
+            })
+          }
+        );
+
+        activeConversationId = conversation.id;
+        setConversationId(conversation.id);
+      }
+
+      const turn = await apiFetch<AIWorkspaceTurnReadLocal>(
+        `${intelligenceBase}/workspace/conversations/${encodeURIComponent(activeConversationId)}/messages`,
         {
           method: "POST",
           body: JSON.stringify({
-            task_type: useBrain ? "text.company_brain_analysis" : "text.safe_analysis",
-            input_text: input,
-            instruction: useBrain
-              ? "Answer using only the approved Company Brain evidence, identify key points, and preserve citation traceability."
-              : "Summarize the business context, identify key points and flag governance or attention risks.",
-            brain_query: useBrain ? input : undefined,
+            content: input,
+            use_company_brain: useBrain,
             brain_limit: 5,
-            idempotency_key: `workspace-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+            idempotency_key: `workspace-chat-${Date.now()}-${Math.random().toString(16).slice(2)}`,
             metadata: {
               surface: "ai-workspace",
               external_actions_requested: false,
-              company_brain_requested: useBrain
+              company_brain_requested: useBrain,
+              conversational_mode: true
             }
           })
         }
       );
 
+      const execution = await apiFetch<AIExecutionRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/ai/executions/${encodeURIComponent(turn.execution_id)}`
+      );
+
       setMessages((current) => [
         ...current,
         {
-          id: execution.id,
+          id: turn.assistant_message.id,
           role: "assistant",
-          text: execution.output_text ?? "Analysis completed.",
+          text: turn.assistant_message.content,
           execution
         }
       ]);
+
       setSelectedExecutionId(execution.id);
+
       setExecutions((current) => [
         execution,
         ...current.filter((item) => item.id !== execution.id)
@@ -223,14 +281,16 @@ export default function AiWorkspacePage() {
     } catch (caught) {
       const message = caught instanceof Error
         ? caught.message
-        : "The governed AI execution failed.";
+        : "The governed AI conversation failed.";
+
       setError(message);
+
       setMessages((current) => [
         ...current,
         {
           id: `error-${Date.now()}`,
           role: "assistant",
-          text: `Execution failed safely: ${message}`
+          text: `Chat failed safely: ${message}`
         }
       ]);
     } finally {
