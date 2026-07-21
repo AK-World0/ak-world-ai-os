@@ -176,6 +176,18 @@ class Settings(BaseSettings):
     marketing_max_output_tokens: int = Field(default=900, ge=200, le=1600)
     marketing_max_request_cost_microusd: int = Field(default=250000, ge=1, le=5000000)
     marketing_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
+    media_runtime_enabled: bool = False
+    media_ai_generation_enabled: bool = False
+    media_render_execution_enabled: bool = False
+    media_voice_synthesis_enabled: bool = False
+    media_transcription_enabled: bool = False
+    media_voice_cloning_enabled: bool = False
+    media_max_projects_per_tenant: int = Field(default=25, ge=1, le=500)
+    media_max_packages_per_project: int = Field(default=50, ge=1, le=500)
+    media_max_brief_characters: int = Field(default=12000, ge=500, le=12000)
+    media_max_output_tokens: int = Field(default=900, ge=200, le=1600)
+    media_max_request_cost_microusd: int = Field(default=250000, ge=1, le=5000000)
+    media_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
     jwt_secret: str = "dev-only-not-for-production"
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = "ak-world-ai-os"
@@ -346,6 +358,21 @@ class Settings(BaseSettings):
                 raise ValueError("Marketing AI generation requires an approved external primary text provider")
         if self.social_outbound_publish_enabled:
             raise ValueError("SOCIAL_OUTBOUND_PUBLISH_ENABLED is not available in the controlled runtime foundation")
+        if self.media_ai_generation_enabled:
+            if not self.media_runtime_enabled:
+                raise ValueError("MEDIA_AI_GENERATION_ENABLED requires MEDIA_RUNTIME_ENABLED=true")
+            if not self.ai_external_providers_enabled:
+                raise ValueError("MEDIA_AI_GENERATION_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true")
+            if self.ai_primary_text_provider == "internal":
+                raise ValueError("Media AI planning generation requires an approved external primary text provider")
+        if self.media_render_execution_enabled:
+            raise ValueError("MEDIA_RENDER_EXECUTION_ENABLED is not available in the controlled runtime foundation")
+        if self.media_voice_synthesis_enabled:
+            raise ValueError("MEDIA_VOICE_SYNTHESIS_ENABLED is not available in the controlled runtime foundation")
+        if self.media_transcription_enabled:
+            raise ValueError("MEDIA_TRANSCRIPTION_ENABLED is not available in the controlled runtime foundation")
+        if self.media_voice_cloning_enabled:
+            raise ValueError("MEDIA_VOICE_CLONING_ENABLED is not available in the controlled runtime foundation")
         return self
 
 

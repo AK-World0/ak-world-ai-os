@@ -17,6 +17,8 @@ from app.models import (
     BuilderRevision,
     MarketingCampaign,
     MarketingContentItem,
+    MediaProject,
+    MediaProductionPackage,
     AuditEvent,
     CalendarEventMirror,
     CustomerConversation,
@@ -39,6 +41,7 @@ from app.models import (
 )
 from app.services.builder_runtime import BuilderRuntimeError, generate_builder_blueprint
 from app.services.marketing_runtime import MarketingRuntimeError, generate_marketing_content_package
+from app.services.media_runtime import MediaRuntimeError, generate_media_production_package
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
@@ -66,6 +69,7 @@ SAFE_HANDLER_KEYS = {
     "brain.embed_document",
     "builder.generate_blueprint",
     "marketing.generate_content_package",
+    "media.generate_production_package",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
@@ -662,6 +666,102 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 "external_publish": False,
                 "connector_write": False,
                 "ad_spend": False,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+        )
+
+    if job.handler_key == "media.generate_production_package":
+        media_project_id = str(job.run_metadata.get("media_project_id") or "").strip()
+        production_package_id = str(
+            job.run_metadata.get("media_production_package_id") or ""
+        ).strip()
+        if not media_project_id or not production_package_id:
+            raise ControlledJobError(
+                "Media generation job is missing media_project_id or media_production_package_id"
+            )
+        project = db.scalar(
+            select(MediaProject).where(
+                MediaProject.id == media_project_id,
+                MediaProject.tenant_id == job.tenant_id,
+            )
+        )
+        package = db.scalar(
+            select(MediaProductionPackage).where(
+                MediaProductionPackage.id == production_package_id,
+                MediaProductionPackage.tenant_id == job.tenant_id,
+                MediaProductionPackage.media_project_id == media_project_id,
+            )
+        )
+        if project is None or package is None:
+            raise ControlledJobError("Media project or production package was not found")
+        try:
+            result = generate_media_production_package(
+                db,
+                tenant_id=job.tenant_id,
+                media_project_id=media_project_id,
+                production_package_id=production_package_id,
+                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+            )
+        except MediaRuntimeError as exc:
+            raise ControlledJobError(str(exc)) from exc
+        return HandlerResult(
+            message=(
+                "Governed video or voice production planning package generated and stored "
+                "as a private JSON artifact. No rendering, audio/video generation, voice "
+                "synthesis, transcription, voice cloning, command execution, upload or "
+                "publishing was performed."
+            ),
+            result={
+                "media_project_id": result.media_project_id,
+                "media_production_package_id": result.production_package_id,
+                "media_artifact_id": result.artifact_id,
+                "ai_execution_id": result.ai_execution_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "total_tokens": result.total_tokens,
+                "cost_microusd": result.cost_microusd,
+                "artifact_bytes": result.artifact_bytes,
+                "artifact_checksum": result.artifact_checksum,
+                "scene_count": result.scene_count,
+                "video_generation": False,
+                "audio_generation": False,
+                "voice_synthesis": False,
+                "transcription": False,
+                "voice_cloning": False,
+                "real_person_impersonation": False,
+                "command_execution": False,
+                "ffmpeg_execution": False,
+                "render_execution": False,
+                "external_upload": False,
+                "publishing": False,
+                "web_search_calls": 0,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+            evidence={
+                "handler": job.handler_key,
+                "media_project_id": result.media_project_id,
+                "media_production_package_id": result.production_package_id,
+                "media_artifact_id": result.artifact_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "cost_microusd": result.cost_microusd,
+                "artifact_checksum": result.artifact_checksum,
+                "content_persisted_in_job_evidence": False,
+                "video_generation": False,
+                "audio_generation": False,
+                "voice_synthesis": False,
+                "transcription": False,
+                "voice_cloning": False,
+                "real_person_impersonation": False,
+                "command_execution": False,
+                "ffmpeg_execution": False,
+                "render_execution": False,
+                "external_upload": False,
+                "publishing": False,
                 "external_execution": True,
                 "outbound_enabled": False,
             },

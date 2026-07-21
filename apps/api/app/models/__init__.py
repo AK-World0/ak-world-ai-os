@@ -1,6 +1,7 @@
 from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
 from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
 from app.models.marketing_runtime import CreativeAsset, MarketingCampaign, MarketingContentItem, SocialPublishRequest
+from app.models.media_runtime import MediaArtifact, MediaProductionPackage, MediaProject, MediaRenderRequest
 from app.models.integrations import (
     IntegrationAttachmentMetadata,
     IntegrationConnection,
@@ -77,6 +78,10 @@ __all__ = [
     "MarketingCampaign",
     "MarketingContentItem",
     "SocialPublishRequest",
+    "MediaArtifact",
+    "MediaProductionPackage",
+    "MediaProject",
+    "MediaRenderRequest",
     "PlanEntitlement",
     "SubscriptionEvent",
     "SubscriptionPlan",
