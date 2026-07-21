@@ -99,6 +99,9 @@ BACKEND_MODULES: set[str] = {
     "video_api",
     "voice_api",
     "media_api",
+    "communication_api",
+    "finance_api",
+    "autonomous_company_api",
 }
 
 STARTER_MODULES = {
@@ -157,9 +160,12 @@ PROFESSIONAL_MODULES = GROWTH_MODULES | {
     "video_api",
     "voice_api",
     "media_api",
+    "communication_api",
+    "finance_api",
 }
 
 BUSINESS_MODULES = PROFESSIONAL_MODULES | {
+    "autonomous_company_api",
     "executive",
     "website_builder",
     "software_builder",
@@ -422,6 +428,10 @@ def module_key_for_api_path(path: str) -> str | None:
         "video": "video_api",
         "voice": "voice_api",
         "media": "media_api",
+        "communication": "communication_api",
+        "finance-runtime": "finance_api",
+        "company-runtime": "autonomous_company_api",
+        "core-artifacts": "finance_api",
         "customer-experience": "customer_experience_api",
         "workforce": "workforce_api",
         "members": "governance_api",

@@ -29,6 +29,9 @@ SAFE_TASK_TYPES = {
     "text.builder_blueprint",
     "text.marketing_content_package",
     "text.media_production_package",
+    "text.customer_reply_draft",
+    "text.finance_operating_summary",
+    "text.company_operating_plan",
 }
 
 
@@ -396,6 +399,21 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             "text.media_production_package",
             False,
             "governed video or voice text planning package with no rendering, synthesis, transcription, voice cloning, uploads or publishing",
+        ),
+        (
+            "text.customer_reply_draft",
+            False,
+            "governed customer reply drafting with no outbound delivery or connector credential access",
+        ),
+        (
+            "text.finance_operating_summary",
+            False,
+            "governed finance operating summary with no payment, refund, subscription or webhook execution",
+        ),
+        (
+            "text.company_operating_plan",
+            False,
+            "governed cross-company operating plan with no autonomous external action execution",
         ),
     ]
     for task_type, brain_retrieval, purpose in policies:

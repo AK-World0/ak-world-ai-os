@@ -11,6 +11,7 @@ from app.api.routes import (
     brain,
     command_center,
     customer_experience,
+    core_runtime,
     developer_api,
     health,
     integrations,
@@ -41,6 +42,10 @@ api_router.include_router(projects.router)
 api_router.include_router(prompt_templates.router)
 api_router.include_router(revenue.router)
 api_router.include_router(customer_experience.router)
+api_router.include_router(core_runtime.communication_router)
+api_router.include_router(core_runtime.finance_router)
+api_router.include_router(core_runtime.company_router)
+api_router.include_router(core_runtime.core_artifact_router)
 api_router.include_router(integrations.router)
 api_router.include_router(integrations.public_router)
 api_router.include_router(intelligence.router)

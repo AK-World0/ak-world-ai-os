@@ -203,8 +203,40 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
+    customer_communication_runtime_enabled: bool = False
+    customer_communication_ai_drafting_enabled: bool = False
+    customer_communication_outbound_enabled: bool = False
+    customer_communication_max_output_tokens: int = Field(default=700, ge=1, le=4000)
+    customer_communication_max_request_cost_microusd: int = Field(default=250000, ge=0)
+
+    finance_runtime_enabled: bool = False
+    finance_ai_summary_enabled: bool = False
+    finance_payment_execution_enabled: bool = False
+    finance_max_output_tokens: int = Field(default=700, ge=1, le=4000)
+    finance_max_request_cost_microusd: int = Field(default=250000, ge=0)
+
+    autonomous_company_runtime_enabled: bool = False
+    autonomous_company_ai_planning_enabled: bool = False
+    autonomous_company_external_actions_enabled: bool = False
+    autonomous_company_max_output_tokens: int = Field(default=700, ge=1, le=4000)
+    autonomous_company_max_request_cost_microusd: int = Field(default=250000, ge=0)
+
+    core_runtime_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
+
     @model_validator(mode="after")
     def reject_insecure_production_secret(self) -> "Settings":
+        if self.customer_communication_ai_drafting_enabled and not self.customer_communication_runtime_enabled:
+            raise ValueError("Customer Communication AI drafting requires Customer Communication runtime")
+        if self.customer_communication_outbound_enabled:
+            raise ValueError("Customer Communication outbound execution is unavailable in this foundation")
+        if self.finance_ai_summary_enabled and not self.finance_runtime_enabled:
+            raise ValueError("Finance AI summary requires Finance runtime")
+        if self.finance_payment_execution_enabled:
+            raise ValueError("Finance payment execution is unavailable in this foundation")
+        if self.autonomous_company_ai_planning_enabled and not self.autonomous_company_runtime_enabled:
+            raise ValueError("Autonomous Company AI planning requires Autonomous Company runtime")
+        if self.autonomous_company_external_actions_enabled:
+            raise ValueError("Autonomous Company external actions are unavailable in this foundation")
         if self.app_env in {"staging", "production"}:
             if self.jwt_secret == "dev-only-not-for-production" or len(self.jwt_secret) < 32:
                 raise ValueError("JWT_SECRET must be a strong secret in staging and production")
