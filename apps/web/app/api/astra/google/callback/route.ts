@@ -3,9 +3,10 @@ import { DEFAULT_SESSION_MAX_AGE_SECONDS, SESSION_COOKIE_NAME } from "../../../.
 import { AK_API_BASE_URL, astraBackendHeaders, readBackendPayload } from "../../../../../lib/astra-server";
 
 const ASTRA_OAUTH_STATE_COOKIE = "astra_oauth_state";
+const ASTRA_PUBLIC_BASE_URL = process.env.ASTRA_PUBLIC_BASE_URL ?? "https://astraai.pro";
 
 function redirectWithClearedState(request: NextRequest, path: string) {
-  const response = NextResponse.redirect(new URL(path, request.url));
+  const response = NextResponse.redirect(new URL(path, ASTRA_PUBLIC_BASE_URL));
   response.cookies.set(ASTRA_OAUTH_STATE_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",
