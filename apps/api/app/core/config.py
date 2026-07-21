@@ -167,6 +167,15 @@ class Settings(BaseSettings):
     builder_max_output_tokens: int = Field(default=700, ge=200, le=1200)
     builder_max_request_cost_microusd: int = Field(default=250000, ge=1, le=5000000)
     builder_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
+    marketing_runtime_enabled: bool = False
+    marketing_ai_generation_enabled: bool = False
+    social_outbound_publish_enabled: bool = False
+    marketing_max_campaigns_per_tenant: int = Field(default=50, ge=1, le=1000)
+    marketing_max_content_items_per_campaign: int = Field(default=200, ge=1, le=5000)
+    marketing_max_brief_characters: int = Field(default=12000, ge=500, le=12000)
+    marketing_max_output_tokens: int = Field(default=900, ge=200, le=1600)
+    marketing_max_request_cost_microusd: int = Field(default=250000, ge=1, le=5000000)
+    marketing_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
     jwt_secret: str = "dev-only-not-for-production"
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = "ak-world-ai-os"
@@ -328,6 +337,15 @@ class Settings(BaseSettings):
                 raise ValueError("BUILDER_AI_GENERATION_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true")
             if self.ai_primary_text_provider == "internal":
                 raise ValueError("Builder AI generation requires an approved external primary text provider")
+        if self.marketing_ai_generation_enabled:
+            if not self.marketing_runtime_enabled:
+                raise ValueError("MARKETING_AI_GENERATION_ENABLED requires MARKETING_RUNTIME_ENABLED=true")
+            if not self.ai_external_providers_enabled:
+                raise ValueError("MARKETING_AI_GENERATION_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true")
+            if self.ai_primary_text_provider == "internal":
+                raise ValueError("Marketing AI generation requires an approved external primary text provider")
+        if self.social_outbound_publish_enabled:
+            raise ValueError("SOCIAL_OUTBOUND_PUBLISH_ENABLED is not available in the controlled runtime foundation")
         return self
 
 
