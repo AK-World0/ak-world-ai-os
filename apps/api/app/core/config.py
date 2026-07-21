@@ -90,6 +90,20 @@ class Settings(BaseSettings):
     google_ai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     google_ai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     public_base_url: str = "http://localhost:3000"
+    astra_public_base_url: str = "http://localhost:3000"
+    astra_bff_secret: str = ""
+    astra_business_os_base_url: str = "http://localhost:3000"
+    astra_guest_free_responses: int = Field(default=1, ge=1, le=1)
+    astra_guest_max_output_tokens: int = Field(default=500, ge=100, le=1200)
+    astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
+    astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
+    astra_google_auth_enabled: bool = False
+    astra_google_client_id: str = ""
+    astra_google_client_secret: str = ""
+    astra_google_redirect_uri: str = "http://localhost:3000/api/astra/google/callback"
+    astra_google_authorization_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    astra_google_token_url: str = "https://oauth2.googleapis.com/token"
+    astra_google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"
     paypal_enabled: bool = False
     paypal_environment: Literal["sandbox", "live"] = "sandbox"
     paypal_client_id: str = ""
@@ -315,6 +329,18 @@ class Settings(BaseSettings):
             raise ValueError("GOOGLE_AI_ENABLED requires GOOGLE_AI_API_KEY and GOOGLE_AI_MODEL")
         if self.app_env in {"staging", "production"} and not self.public_base_url.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use HTTPS in staging and production")
+        if self.app_env in {"staging", "production"}:
+            if len(self.astra_bff_secret) < 32:
+                raise ValueError("ASTRA_BFF_SECRET must contain at least 32 characters in staging and production")
+            if not self.astra_public_base_url.startswith("https://"):
+                raise ValueError("ASTRA_PUBLIC_BASE_URL must use HTTPS in staging and production")
+            if not self.astra_business_os_base_url.startswith("https://"):
+                raise ValueError("ASTRA_BUSINESS_OS_BASE_URL must use HTTPS in staging and production")
+        if self.astra_google_auth_enabled:
+            if not self.astra_google_client_id or not self.astra_google_client_secret:
+                raise ValueError("ASTRA_GOOGLE_AUTH_ENABLED requires ASTRA_GOOGLE_CLIENT_ID and ASTRA_GOOGLE_CLIENT_SECRET")
+            if self.app_env in {"staging", "production"} and not self.astra_google_redirect_uri.startswith("https://"):
+                raise ValueError("ASTRA_GOOGLE_REDIRECT_URI must use HTTPS in staging and production")
         if self.paypal_enabled:
             if not self.paypal_client_id or not self.paypal_client_secret or not self.paypal_webhook_id:
                 raise ValueError("PayPal billing requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET and PAYPAL_WEBHOOK_ID")

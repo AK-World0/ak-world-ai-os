@@ -1,0 +1,481 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import httpx
+import jwt
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.core.config import get_settings
+from app.core.dependencies import CurrentUser, DbSession, WorkspaceAccess, require_permission
+from app.core.security import create_access_token, create_short_lived_token, decode_typed_token, hash_password
+from app.models import AIWorkspaceConversation, AIWorkspaceMessage, User
+from app.models.billing import SubscriptionPlan, TenantSubscription
+from app.models.astra import AstraGuestUsage, AstraSsoTicket
+from app.schemas.astra import (
+    AstraGoogleStartRead,
+    AstraGuestChatRequest,
+    AstraGuestChatResponse,
+    AstraImportGuestRead,
+    AstraImportGuestRequest,
+    AstraPlanRead,
+    AstraPublicConfigRead,
+    AstraRegisterRequest,
+    AstraSsoExchangeRequest,
+    AstraSsoTicketCreate,
+    AstraSsoTicketRead,
+)
+from app.schemas.auth import AuthResponse
+from app.services.access import (
+    get_membership_for_workspace,
+    load_user_with_memberships,
+    serialize_user,
+    serialize_workspaces,
+)
+from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis
+from app.services.astra_access import (
+    ASTRA_PLAN_CODES,
+    ensure_astra_guest_tenant,
+    ensure_astra_personal_workspace,
+    random_unusable_password_hash,
+)
+from app.services.audit import record_audit_event
+from app.services.entitlements import ensure_plan_catalog
+
+router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
+settings = get_settings()
+
+
+def _secure_hash(value: str) -> str:
+    return hmac.new(settings.jwt_secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _require_bff(request: Request) -> None:
+    supplied = request.headers.get("x-astra-bff-secret", "")
+    if not settings.astra_bff_secret or not hmac.compare_digest(supplied, settings.astra_bff_secret):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Astra public gateway authorization failed")
+
+
+def _request_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if forwarded:
+        return forwarded.split(",", 1)[0].strip()[:128]
+    return (request.client.host if request.client else "unknown")[:128]
+
+
+def _auth_response(db: DbSession, user: User) -> AuthResponse:
+    refreshed = load_user_with_memberships(db, user.id)
+    if refreshed is None:
+        raise HTTPException(status_code=500, detail="User account could not be reloaded")
+    return AuthResponse(
+        access_token=create_access_token(user_id=refreshed.id, session_version=refreshed.session_version),
+        user=serialize_user(refreshed),
+        workspaces=serialize_workspaces(db, refreshed),
+    )
+
+
+def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
+    plans = ensure_plan_catalog(db)
+    credits_per = settings.astra_credits_per_standard_response
+    definitions = [
+        (
+            "astra_free",
+            "$0",
+            ["Astra AI chat", "Conversation history after sign-in", "Projects", "100 signup credits"],
+            False,
+        ),
+        (
+            "astra_pro",
+            "Pricing before launch",
+            ["Everything in Free", "Higher usage limits", "AI Tools", "Prompt templates", "Research-ready workflow"],
+            False,
+        ),
+        (
+            "astra_max",
+            "Pricing before launch",
+            ["Everything in Pro", "Highest personal limits", "Company Brain access", "Priority capability access"],
+            False,
+        ),
+    ]
+    result: list[AstraPlanRead] = []
+    for code, display_price, features, upgrade_available in definitions:
+        plan = plans[code]
+        executions = plan.ai_credits_monthly
+        credits_label = "Unlimited" if executions is None else f"{executions * credits_per:,} Astra Credits / month"
+        result.append(
+            AstraPlanRead(
+                code=code,
+                name=plan.name,
+                description=plan.description,
+                display_price=display_price,
+                credits_label=credits_label,
+                features=features,
+                upgrade_available=upgrade_available,
+            )
+        )
+    return result
+
+
+@router.get("/public/config", response_model=AstraPublicConfigRead)
+def public_config(db: DbSession) -> AstraPublicConfigRead:
+    return AstraPublicConfigRead(
+        guest_free_responses=settings.astra_guest_free_responses,
+        registered_free_credits=(ensure_plan_catalog(db)["astra_free"].ai_credits_monthly or 0)
+        * settings.astra_credits_per_standard_response,
+        credits_per_standard_response=settings.astra_credits_per_standard_response,
+        google_sign_in_enabled=settings.astra_google_auth_enabled,
+        business_os_base_url=settings.astra_business_os_base_url.rstrip("/"),
+        plans=_astra_plans(db),
+    )
+
+
+@router.post("/public/guest-chat", response_model=AstraGuestChatResponse)
+def guest_chat(payload: AstraGuestChatRequest, request: Request, db: DbSession) -> AstraGuestChatResponse:
+    _require_bff(request)
+    tenant = ensure_astra_guest_tenant(db)
+
+    guest_hash = _secure_hash(payload.guest_key.strip())
+    ip_hash = _secure_hash(_request_ip(request))
+    prompt = payload.prompt.strip()
+    usage_day = datetime.now(UTC).date()
+    reservation = AstraGuestUsage(
+        guest_key_hash=guest_hash,
+        ip_hash=ip_hash,
+        prompt_hash=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+        usage_day=usage_day,
+        status="reserved",
+    )
+    db.add(reservation)
+    try:
+        # The database uniqueness constraints make the one-free-response rule atomic
+        # even when the same browser or IP sends parallel requests.
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Your free guest response has been used. Sign in or create a free account to continue.",
+        ) from exc
+
+    try:
+        execution, _model, _provider = execute_safe_text_analysis(
+            db,
+            tenant_id=tenant.id,
+            user_id=None,
+            task_type="text.safe_analysis",
+            input_text=prompt,
+            instruction=(
+                "You are Astra AI, the public conversational experience powered by the same governed AK World Intelligence core. "
+                "Answer the user's request directly and professionally in the same language unless they ask for another language. "
+                "Do not claim that external actions, purchases, messages, deployments or file changes occurred."
+            ),
+            idempotency_key=f"astra-guest-{reservation.id}",
+            max_output_tokens=settings.astra_guest_max_output_tokens,
+            request_metadata={
+                "surface": "astra-public-guest",
+                "guest": True,
+                "external_actions_requested": False,
+            },
+            request_cost_ceiling_microusd=settings.astra_guest_max_request_cost_microusd,
+        )
+    except AIGatewayError as exc:
+        reservation.status = "failed"
+        db.commit()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        reservation.status = "failed"
+        db.commit()
+        raise HTTPException(status_code=503, detail="Astra AI is temporarily unavailable") from exc
+
+    if execution.status != "completed" or not execution.output_text:
+        reservation.status = "failed"
+        reservation.execution_id = execution.id
+        db.commit()
+        raise HTTPException(status_code=503, detail="Astra AI could not complete the guest response")
+
+    reservation.status = "completed"
+    reservation.execution_id = execution.id
+    db.commit()
+    return AstraGuestChatResponse(
+        answer=execution.output_text,
+        execution_id=execution.id,
+        model_label="Astra Smart",
+        guest_responses_remaining=0,
+        credits_used=settings.astra_credits_per_standard_response,
+    )
+
+
+@router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+def register(payload: AstraRegisterRequest, request: Request, db: DbSession) -> AuthResponse:
+    _require_bff(request)
+    normalized_email = payload.email.strip().lower()
+    if db.scalar(select(User).where(User.email == normalized_email)) is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account already exists for this email")
+
+    try:
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    user = User(
+        email=normalized_email,
+        full_name=payload.full_name.strip(),
+        password_hash=password_hash,
+        is_active=True,
+        is_platform_admin=False,
+    )
+    db.add(user)
+    db.flush()
+    membership = ensure_astra_personal_workspace(db, user)
+    record_audit_event(
+        db,
+        tenant_id=membership.tenant_id,
+        actor_user_id=user.id,
+        action="astra.account.registered",
+        resource_type="user",
+        resource_id=user.id,
+        metadata={"plan_code": "astra_free", "google_auth": False},
+    )
+    db.commit()
+    return _auth_response(db, user)
+
+
+@router.post("/auth/ensure-workspace", response_model=AuthResponse)
+def ensure_personal_workspace(current_user: CurrentUser, db: DbSession) -> AuthResponse:
+    membership = ensure_astra_personal_workspace(db, current_user)
+    record_audit_event(
+        db,
+        tenant_id=membership.tenant_id,
+        actor_user_id=current_user.id,
+        action="astra.account.workspace_ensured",
+        resource_type="tenant",
+        resource_id=membership.tenant_id,
+        metadata={"plan_code": "astra_free"},
+    )
+    db.commit()
+    return _auth_response(db, current_user)
+
+
+@router.get("/auth/google/start", response_model=AstraGoogleStartRead)
+def google_start(request: Request) -> AstraGoogleStartRead:
+    _require_bff(request)
+    if not settings.astra_google_auth_enabled:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured yet")
+    state = create_short_lived_token(
+        user_id="astra-oauth",
+        session_version=0,
+        token_type="astra_oauth_state",
+        expires_seconds=600,
+        extra_claims={"return_to": "/"},
+    )
+    query = urlencode(
+        {
+            "client_id": settings.astra_google_client_id,
+            "redirect_uri": settings.astra_google_redirect_uri,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "state": state,
+            "prompt": "select_account",
+        }
+    )
+    return AstraGoogleStartRead(authorization_url=f"{settings.astra_google_authorization_url}?{query}")
+
+
+@router.get("/auth/google/callback", response_model=AuthResponse)
+def google_callback(code: str, state: str, request: Request, db: DbSession) -> AuthResponse:
+    _require_bff(request)
+    if not settings.astra_google_auth_enabled:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured yet")
+    try:
+        decode_typed_token(state, expected_type="astra_oauth_state")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Google sign-in state is invalid or expired") from exc
+
+    try:
+        response = httpx.post(
+            settings.astra_google_token_url,
+            data={
+                "code": code,
+                "client_id": settings.astra_google_client_id,
+                "client_secret": settings.astra_google_client_secret,
+                "redirect_uri": settings.astra_google_redirect_uri,
+                "grant_type": "authorization_code",
+            },
+            timeout=20.0,
+        )
+        response.raise_for_status()
+        token_payload = response.json()
+        id_token = str(token_payload.get("id_token") or "")
+        if not id_token:
+            raise ValueError("Google token response did not include an ID token")
+        jwks_client = jwt.PyJWKClient(settings.astra_google_jwks_url)
+        signing_key = jwks_client.get_signing_key_from_jwt(id_token)
+        claims = jwt.decode(
+            id_token,
+            signing_key.key,
+            algorithms=["RS256"],
+            audience=settings.astra_google_client_id,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Google sign-in could not be verified") from exc
+
+    if claims.get("iss") not in {"https://accounts.google.com", "accounts.google.com"}:
+        raise HTTPException(status_code=401, detail="Google sign-in issuer is invalid")
+    if claims.get("email_verified") is not True:
+        raise HTTPException(status_code=401, detail="Google account email is not verified")
+    normalized_email = str(claims.get("email") or "").strip().lower()
+    if not normalized_email:
+        raise HTTPException(status_code=401, detail="Google account did not provide an email")
+    full_name = str(claims.get("name") or normalized_email.split("@", 1)[0]).strip()[:160]
+
+    user = db.scalar(select(User).where(User.email == normalized_email))
+    created = False
+    if user is None:
+        user = User(
+            email=normalized_email,
+            full_name=full_name or "Astra User",
+            password_hash=random_unusable_password_hash(),
+            is_active=True,
+            is_platform_admin=False,
+        )
+        db.add(user)
+        db.flush()
+        created = True
+    elif not user.is_active:
+        raise HTTPException(status_code=403, detail="This account is inactive")
+
+    membership = ensure_astra_personal_workspace(db, user)
+    record_audit_event(
+        db,
+        tenant_id=membership.tenant_id,
+        actor_user_id=user.id,
+        action="astra.auth.google",
+        resource_type="user",
+        resource_id=user.id,
+        metadata={"account_created": created, "scopes": ["openid", "email", "profile"]},
+    )
+    db.commit()
+    return _auth_response(db, user)
+
+
+@router.post("/workspaces/{workspace}/import-guest", response_model=AstraImportGuestRead)
+def import_guest_conversation(
+    payload: AstraImportGuestRequest,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraImportGuestRead:
+    conversation = AIWorkspaceConversation(
+        tenant_id=access.membership.tenant_id,
+        created_by_user_id=access.user.id,
+        conversation_key=f"astra-import-{uuid4()}",
+        title=(payload.prompt.strip()[:72] or "Astra conversation"),
+        mode="chat",
+        status="active",
+        conversation_metadata={
+            **payload.metadata,
+            "surface": "astra-public-chat",
+            "imported_guest_turn": True,
+            "external_actions": False,
+            "persistent_history": True,
+        },
+    )
+    db.add(conversation)
+    db.flush()
+    db.add_all(
+        [
+            AIWorkspaceMessage(
+                tenant_id=access.membership.tenant_id,
+                conversation_id=conversation.id,
+                role="user",
+                content=payload.prompt.strip(),
+                message_metadata={"surface": "astra-public-chat", "imported_guest_turn": True},
+            ),
+            AIWorkspaceMessage(
+                tenant_id=access.membership.tenant_id,
+                conversation_id=conversation.id,
+                role="assistant",
+                content=payload.answer.strip(),
+                message_metadata={"surface": "astra-public-chat", "imported_guest_turn": True, "guest_execution_replayed": False},
+            ),
+        ]
+    )
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="astra.guest_conversation.imported",
+        resource_type="ai_workspace_conversation",
+        resource_id=conversation.id,
+        metadata={"external_actions": False},
+    )
+    db.commit()
+    return AstraImportGuestRead(conversation_id=conversation.id)
+
+
+@router.post("/sso/ticket", response_model=AstraSsoTicketRead)
+def create_sso_ticket(payload: AstraSsoTicketCreate, current_user: CurrentUser, db: DbSession) -> AstraSsoTicketRead:
+    membership = get_membership_for_workspace(
+        db,
+        user_id=current_user.id,
+        workspace_slug=payload.target_workspace.strip().lower(),
+    )
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Business OS workspace not found for this account")
+    subscription = db.execute(
+        select(TenantSubscription, SubscriptionPlan)
+        .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+        .where(TenantSubscription.tenant_id == membership.tenant_id)
+    ).first()
+    if subscription is None or subscription[0].status not in {"active", "trialing"}:
+        raise HTTPException(status_code=403, detail="Business OS subscription is not active")
+    if subscription[1].code in ASTRA_PLAN_CODES:
+        raise HTTPException(status_code=400, detail="Astra personal workspaces do not use the Business OS SSO handoff")
+    expires_at = datetime.now(UTC) + timedelta(seconds=120)
+    row = AstraSsoTicket(
+        user_id=current_user.id,
+        target_workspace=membership.tenant.slug,
+        expires_at=expires_at,
+    )
+    db.add(row)
+    db.flush()
+    ticket = create_short_lived_token(
+        user_id=current_user.id,
+        session_version=current_user.session_version,
+        token_type="astra_business_sso",
+        expires_seconds=120,
+        extra_claims={"sso_id": row.id, "workspace": membership.tenant.slug},
+    )
+    db.commit()
+    return AstraSsoTicketRead(ticket=ticket)
+
+
+@router.post("/sso/exchange", response_model=AuthResponse)
+def exchange_sso_ticket(payload: AstraSsoExchangeRequest, db: DbSession) -> AuthResponse:
+    try:
+        claims = decode_typed_token(payload.ticket, expected_type="astra_business_sso")
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="SSO ticket is invalid or expired") from exc
+    sso_id = str(claims.get("sso_id") or "")
+    workspace = str(claims.get("workspace") or "")
+    row = db.get(AstraSsoTicket, sso_id)
+    if row is None or row.used_at is not None or row.target_workspace != workspace:
+        raise HTTPException(status_code=401, detail="SSO ticket has already been used or is invalid")
+    now = datetime.now(UTC)
+    expires_at = row.expires_at if row.expires_at.tzinfo is not None else row.expires_at.replace(tzinfo=UTC)
+    if expires_at <= now:
+        raise HTTPException(status_code=401, detail="SSO ticket has expired")
+    user = load_user_with_memberships(db, row.user_id)
+    if user is None or not user.is_active or int(claims.get("sv", -1)) != user.session_version:
+        raise HTTPException(status_code=401, detail="SSO account session is no longer valid")
+    membership = get_membership_for_workspace(db, user_id=user.id, workspace_slug=workspace)
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Workspace access is no longer available")
+    row.used_at = now
+    db.commit()
+    return _auth_response(db, user)

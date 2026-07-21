@@ -3,7 +3,7 @@
   admin off
 }
 
-{$AK_STAGING_HOST} {
+{$AK_STAGING_HOST}, {$ASTRA_AI_HOST} {
   encode zstd gzip
 
   @api_live path /_health/api/live
@@ -41,4 +41,9 @@
     output stdout
     format json
   }
+}
+
+
+www.{$ASTRA_AI_HOST} {
+  redir https://{$ASTRA_AI_HOST}{uri} permanent
 }

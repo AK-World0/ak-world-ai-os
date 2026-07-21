@@ -82,7 +82,12 @@ def get_workspace_access(
                 detail=f"Current subscription does not include module access: {module_key}",
             )
 
-    if request.method.upper() == "POST" and request.url.path.endswith("/ai/execute"):
+    is_direct_ai_execute = request.url.path.endswith("/ai/execute")
+    is_conversation_turn = (
+        "/intelligence/workspace/conversations/" in request.url.path
+        and request.url.path.endswith("/messages")
+    )
+    if request.method.upper() == "POST" and (is_direct_ai_execute or is_conversation_turn):
         try:
             ensure_quota_available(db, tenant_id=membership.tenant_id, resource="ai_credits_monthly")
         except QuotaExceededError as exc:

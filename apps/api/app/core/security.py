@@ -51,6 +51,48 @@ def create_access_token(
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
+
+def create_short_lived_token(
+    *,
+    user_id: str,
+    session_version: int,
+    token_type: str,
+    expires_seconds: int,
+    extra_claims: dict[str, Any] | None = None,
+) -> str:
+    settings = get_settings()
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "sub": user_id,
+        "type": token_type,
+        "iss": settings.jwt_issuer,
+        "aud": settings.jwt_audience,
+        "iat": now,
+        "exp": now + timedelta(seconds=expires_seconds),
+        "jti": str(uuid4()),
+        "sv": session_version,
+    }
+    if extra_claims:
+        payload.update(extra_claims)
+    return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_typed_token(token: str, *, expected_type: str) -> dict[str, Any]:
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token,
+            settings.jwt_secret,
+            algorithms=[settings.jwt_algorithm],
+            audience=settings.jwt_audience,
+            issuer=settings.jwt_issuer,
+        )
+    except InvalidTokenError as exc:
+        raise ValueError("Invalid or expired token") from exc
+    if payload.get("type") != expected_type or not payload.get("sub"):
+        raise ValueError("Invalid token payload")
+    return payload
+
 def decode_access_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     try:

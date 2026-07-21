@@ -4,6 +4,7 @@ from app.api.routes import (
     ai,
     agents,
     approvals,
+    astra,
     billing,
     builders,
     audit,
@@ -29,6 +30,7 @@ from app.api.routes import (
 api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
+api_router.include_router(astra.router)
 api_router.include_router(workspaces.router)
 api_router.include_router(command_center.router)
 api_router.include_router(approvals.router)
