@@ -26,6 +26,7 @@ SAFE_TASK_TYPES = {
     "text.agent_operational_review",
     "text.deep_research",
     "text.executive_analysis",
+    "text.builder_blueprint",
 }
 
 
@@ -378,6 +379,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             "text.executive_analysis",
             False,
             "AI CEO executive analysis over tenant-scoped internal evidence with owner final authority",
+        ),
+        (
+            "text.builder_blueprint",
+            False,
+            "governed website or software planning blueprint with no code execution, repository writes or deployment",
         ),
     ]
     for task_type, brain_retrieval, purpose in policies:

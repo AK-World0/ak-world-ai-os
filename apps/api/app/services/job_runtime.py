@@ -13,6 +13,8 @@ from app.core.config import get_settings
 from app.models import (
     AIEmployee,
     ApprovalRequest,
+    BuilderProject,
+    BuilderRevision,
     AuditEvent,
     CalendarEventMirror,
     CustomerConversation,
@@ -33,6 +35,7 @@ from app.models import (
     WorkTask,
     WorkerHeartbeat,
 )
+from app.services.builder_runtime import BuilderRuntimeError, generate_builder_blueprint
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
@@ -58,6 +61,7 @@ SAFE_HANDLER_KEYS = {
     "internal.ai_ceo_review",
     "brain.ingest_document",
     "brain.embed_document",
+    "builder.generate_blueprint",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
@@ -498,6 +502,83 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 "connection_id": connection_id,
                 "read_only": True,
                 "attachment_downloads": False,
+                "outbound_enabled": False,
+            },
+        )
+
+    if job.handler_key == "builder.generate_blueprint":
+        project_id = str(job.run_metadata.get("builder_project_id") or "").strip()
+        revision_id = str(job.run_metadata.get("builder_revision_id") or "").strip()
+        if not project_id or not revision_id:
+            raise ControlledJobError(
+                "Builder generation job is missing builder_project_id or builder_revision_id"
+            )
+        project = db.scalar(
+            select(BuilderProject).where(
+                BuilderProject.id == project_id,
+                BuilderProject.tenant_id == job.tenant_id,
+            )
+        )
+        revision = db.scalar(
+            select(BuilderRevision).where(
+                BuilderRevision.id == revision_id,
+                BuilderRevision.tenant_id == job.tenant_id,
+                BuilderRevision.builder_project_id == project_id,
+            )
+        )
+        if project is None or revision is None:
+            raise ControlledJobError("Builder project or revision was not found")
+        try:
+            result = generate_builder_blueprint(
+                db,
+                tenant_id=job.tenant_id,
+                project_id=project_id,
+                revision_id=revision_id,
+                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+            )
+        except BuilderRuntimeError as exc:
+            raise ControlledJobError(str(exc)) from exc
+        return HandlerResult(
+            message=(
+                f"Governed {project.builder_kind} blueprint generated and stored as a private artifact. "
+                "No executable source, repository write, preview runtime or deployment was performed."
+            ),
+            result={
+                "builder_project_id": result.project_id,
+                "builder_revision_id": result.revision_id,
+                "builder_artifact_id": result.artifact_id,
+                "ai_execution_id": result.ai_execution_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "total_tokens": result.total_tokens,
+                "cost_microusd": result.cost_microusd,
+                "artifact_bytes": result.artifact_bytes,
+                "artifact_checksum": result.artifact_checksum,
+                "file_count": result.file_count,
+                "source_code_generated": False,
+                "repository_write": False,
+                "preview_execution": False,
+                "deployment": False,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+            evidence={
+                "handler": job.handler_key,
+                "builder_project_id": result.project_id,
+                "builder_revision_id": result.revision_id,
+                "builder_artifact_id": result.artifact_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "cost_microusd": result.cost_microusd,
+                "artifact_checksum": result.artifact_checksum,
+                "content_persisted_in_job_evidence": False,
+                "source_code_generated": False,
+                "repository_write": False,
+                "preview_execution": False,
+                "deployment": False,
+                "external_execution": True,
                 "outbound_enabled": False,
             },
         )
