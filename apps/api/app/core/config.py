@@ -159,6 +159,14 @@ class Settings(BaseSettings):
     brain_hybrid_rrf_k: int = Field(default=60, ge=1, le=500)
     brain_hybrid_lexical_weight: float = Field(default=0.55, ge=0.0, le=1.0)
     brain_hybrid_semantic_weight: float = Field(default=0.45, ge=0.0, le=1.0)
+    builder_runtime_enabled: bool = False
+    builder_ai_generation_enabled: bool = False
+    builder_max_projects_per_tenant: int = Field(default=25, ge=1, le=500)
+    builder_max_revisions_per_project: int = Field(default=20, ge=1, le=200)
+    builder_max_brief_characters: int = Field(default=12000, ge=500, le=12000)
+    builder_max_output_tokens: int = Field(default=700, ge=200, le=1200)
+    builder_max_request_cost_microusd: int = Field(default=250000, ge=1, le=5000000)
+    builder_max_artifact_bytes: int = Field(default=2097152, ge=1024, le=10485760)
     jwt_secret: str = "dev-only-not-for-production"
     jwt_algorithm: str = "HS256"
     jwt_issuer: str = "ak-world-ai-os"
@@ -313,6 +321,13 @@ class Settings(BaseSettings):
             (self.brain_hybrid_lexical_weight + self.brain_hybrid_semantic_weight) - 1.0
         ) > 0.000001:
             raise ValueError("Company Brain hybrid lexical and semantic weights must sum to 1.0")
+        if self.builder_ai_generation_enabled:
+            if not self.builder_runtime_enabled:
+                raise ValueError("BUILDER_AI_GENERATION_ENABLED requires BUILDER_RUNTIME_ENABLED=true")
+            if not self.ai_external_providers_enabled:
+                raise ValueError("BUILDER_AI_GENERATION_ENABLED requires AI_EXTERNAL_PROVIDERS_ENABLED=true")
+            if self.ai_primary_text_provider == "internal":
+                raise ValueError("Builder AI generation requires an approved external primary text provider")
         return self
 
 

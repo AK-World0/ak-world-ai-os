@@ -1,4 +1,5 @@
 from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
+from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
 from app.models.integrations import (
     IntegrationAttachmentMetadata,
     IntegrationConnection,
@@ -68,6 +69,9 @@ from app.models.revenue import (
 from app.models.workforce import AIEmployee, Department, HumanEmployee, OrganizationRelation, WorkHandoff
 
 __all__ = [
+    "BuilderArtifact",
+    "BuilderProject",
+    "BuilderRevision",
     "PlanEntitlement",
     "SubscriptionEvent",
     "SubscriptionPlan",

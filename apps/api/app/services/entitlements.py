@@ -91,6 +91,8 @@ BACKEND_MODULES: set[str] = {
     "integrations_api",
     "workforce_api",
     "prompt_templates_api",
+    "website_builder_api",
+    "software_builder_api",
 }
 
 STARTER_MODULES = {
@@ -114,6 +116,8 @@ STARTER_MODULES = {
     "jobs_api",
     "calendar_api",
     "prompt_templates_api",
+    "website_builder_api",
+    "software_builder_api",
 }
 
 GROWTH_MODULES = STARTER_MODULES | {
@@ -147,6 +151,8 @@ BUSINESS_MODULES = PROFESSIONAL_MODULES | {
     "executive",
     "website_builder",
     "software_builder",
+    "website_builder_api",
+    "software_builder_api",
 }
 
 PLAN_MODULES: dict[str, set[str]] = {
@@ -378,6 +384,14 @@ def module_key_for_api_path(path: str) -> str | None:
         if joined in calendar_read_surfaces or joined.startswith("calendar/") or "/calendar/" in joined:
             return "calendar_api"
         return "integrations_api"
+
+    if segment == "builders":
+        builder_kind = remainder[0] if remainder else ""
+        if builder_kind == "website":
+            return "website_builder_api"
+        if builder_kind == "software":
+            return "software_builder_api"
+        return None
 
     mapping = {
         "command-center": "home",

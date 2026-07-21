@@ -5,6 +5,7 @@ from app.api.routes import (
     agents,
     approvals,
     billing,
+    builders,
     audit,
     auth,
     brain,
@@ -30,6 +31,7 @@ api_router.include_router(command_center.router)
 api_router.include_router(approvals.router)
 api_router.include_router(billing.router)
 api_router.include_router(billing.public_router)
+api_router.include_router(builders.router)
 api_router.include_router(audit.router)
 api_router.include_router(jobs.router)
 api_router.include_router(agents.router)
