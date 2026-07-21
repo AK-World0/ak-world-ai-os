@@ -447,6 +447,10 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             policy.primary_model_id = selected_model.id
             policy.capability_class = selected_model.capability_class
             policy.fallback_model_ids = [internal_model.id] if selected_model.id != internal_model.id else []
+            policy.max_input_chars = min(settings.ai_max_input_chars, 12000)
+            policy.max_output_tokens = 700
+            policy.max_cost_microusd = 5_000_000
+            policy.enabled = True
             policy.policy_metadata = {**(policy.policy_metadata or {}), **metadata}
     db.flush()
 
