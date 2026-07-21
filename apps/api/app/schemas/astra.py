@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, EmailStr, Field
+
+
+class AstraGuestChatRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    guest_key: str = Field(min_length=16, max_length=160)
+
+
+class AstraGuestChatResponse(BaseModel):
+    answer: str
+    execution_id: str
+    model_label: str = "Astra Smart"
+    guest_responses_remaining: int = 0
+    credits_used: int = 5
+
+
+class AstraRegisterRequest(BaseModel):
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=160)
+    password: str = Field(min_length=12, max_length=256)
+
+
+class AstraGoogleStartRead(BaseModel):
+    authorization_url: str
+
+
+class AstraImportGuestRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=12000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AstraImportGuestRead(BaseModel):
+    conversation_id: str
+
+
+class AstraSsoTicketCreate(BaseModel):
+    target_workspace: str = Field(min_length=2, max_length=80)
+
+
+class AstraSsoTicketRead(BaseModel):
+    ticket: str
+    expires_in_seconds: int = 120
+
+
+class AstraSsoExchangeRequest(BaseModel):
+    ticket: str = Field(min_length=32, max_length=4096)
+
+
+class AstraPlanRead(BaseModel):
+    code: str
+    name: str
+    description: str
+    display_price: str
+    credits_label: str
+    features: list[str]
+    upgrade_available: bool
+
+
+class AstraPublicConfigRead(BaseModel):
+    product_name: str = "Astra AI"
+    guest_free_responses: int
+    registered_free_credits: int
+    credits_per_standard_response: int
+    google_sign_in_enabled: bool
+    business_os_base_url: str
+    plans: list[AstraPlanRead]

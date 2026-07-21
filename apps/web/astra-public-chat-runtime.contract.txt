@@ -1,0 +1,16 @@
+Astra AI public chat runtime contract
+
+- astraai.pro root is internally rewritten to /astra; the browser keeps the public root URL.
+- staging.akworldservice.com retains the existing Business OS root and /app/* authentication behavior.
+- Astra public UI is scoped under components/astra and does not edit Business OS global styling.
+- Guest receives one governed AI response through the existing backend AI Gateway.
+- A second guest prompt requires sign-in or registration.
+- Google identity OAuth uses only openid/email/profile and is separate from Gmail/Calendar connector OAuth.
+- Google OAuth state is bound to the initiating browser with an HTTP-only SameSite=Lax cookie.
+- Registered Astra users get a restricted personal Astra tenant on the hidden Astra Free plan.
+- Authenticated chat persists through the existing intelligence/workspace/conversations API.
+- Authenticated conversation turns consume the existing ai_credits_monthly execution quota.
+- Projects use the existing tenant-scoped Projects API.
+- Research is not exposed as an unmetered live-web call in the public personal surface.
+- Business OS handoff uses a short-lived one-time SSO ticket in a URL fragment, not a query string.
+- No external outbound action is enabled by the Astra public chat foundation.

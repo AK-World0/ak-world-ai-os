@@ -1,0 +1,704 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FormEvent } from "react";
+import { ArrowUp } from "@phosphor-icons/react/ArrowUp";
+import { Buildings } from "@phosphor-icons/react/Buildings";
+import { CaretDown } from "@phosphor-icons/react/CaretDown";
+import { ChatsCircle } from "@phosphor-icons/react/ChatsCircle";
+import { CheckCircle } from "@phosphor-icons/react/CheckCircle";
+import { Code } from "@phosphor-icons/react/Code";
+import { FileText } from "@phosphor-icons/react/FileText";
+import { Briefcase } from "@phosphor-icons/react/Briefcase";
+import { List } from "@phosphor-icons/react/List";
+import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
+import { PaintBrush } from "@phosphor-icons/react/PaintBrush";
+import { Paperclip } from "@phosphor-icons/react/Paperclip";
+import { Plus } from "@phosphor-icons/react/Plus";
+import { Sparkle } from "@phosphor-icons/react/Sparkle";
+import { User } from "@phosphor-icons/react/User";
+import { X } from "@phosphor-icons/react/X";
+import type { BillingSummaryRead, SessionResponse, WorkspaceSummary } from "../../lib/api-types";
+import styles from "./astra-chat.module.css";
+
+type AstraPlan = {
+  code: string;
+  name: string;
+  description: string;
+  display_price: string;
+  credits_label: string;
+  features: string[];
+  upgrade_available: boolean;
+};
+
+type AstraConfig = {
+  product_name: string;
+  guest_free_responses: number;
+  registered_free_credits: number;
+  credits_per_standard_response: number;
+  google_sign_in_enabled: boolean;
+  business_os_base_url: string;
+  plans: AstraPlan[];
+};
+
+type ConversationSummary = {
+  id: string;
+  title: string;
+  mode: string;
+  status: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+type PersistedMessage = {
+  id: string;
+  conversation_id: string;
+  role: "user" | "assistant";
+  content: string;
+  execution_id: string | null;
+  created_at: string;
+};
+
+type TurnRead = {
+  conversation: ConversationSummary;
+  user_message: PersistedMessage;
+  assistant_message: PersistedMessage;
+  execution_id: string;
+  provider_key: string;
+  model_key: string;
+  cost_microusd: number;
+  total_tokens: number;
+};
+
+type UiMessage = { id: string; role: "user" | "assistant"; text: string };
+type GuestTranscript = { prompt: string; answer: string };
+
+type AstraAccount = {
+  workspace: WorkspaceSummary;
+  businessWorkspaces: WorkspaceSummary[];
+  creditsLimit: number | null;
+  creditsUsed: number;
+  creditsRemaining: number | null;
+};
+
+type AstraProject = {
+  id: string;
+  project_key: string;
+  name: string;
+  description: string;
+  status: string;
+  priority: string;
+  progress: number;
+  task_count: number;
+  completed_task_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
+const GUEST_KEY = "astra-ai-guest-key-v1";
+const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
+
+async function readJson<T>(response: Response): Promise<T> {
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = payload && typeof payload === "object" && "detail" in payload
+      ? String((payload as { detail?: unknown }).detail ?? "Request failed")
+      : `Request failed (${response.status})`;
+    throw new Error(detail);
+  }
+  return payload as T;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {})
+    },
+    cache: "no-store"
+  });
+  return readJson<T>(response);
+}
+
+function getGuestKey(): string {
+  if (typeof window === "undefined") return "";
+  const current = window.localStorage.getItem(GUEST_KEY);
+  if (current && current.length >= 16) return current;
+  const value = `${crypto.randomUUID()}-${crypto.randomUUID()}`;
+  window.localStorage.setItem(GUEST_KEY, value);
+  return value;
+}
+
+function getStoredGuestTranscript(): GuestTranscript | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(GUEST_TRANSCRIPT_KEY);
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<GuestTranscript>;
+    if (!value.prompt || !value.answer) return null;
+    return value as GuestTranscript;
+  } catch {
+    return null;
+  }
+}
+
+function storeGuestTranscript(value: GuestTranscript) {
+  window.localStorage.setItem(GUEST_TRANSCRIPT_KEY, JSON.stringify(value));
+}
+
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return parts.length ? parts.slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") : "A";
+}
+
+function personalWorkspace(workspaces: WorkspaceSummary[]) {
+  return workspaces.find((workspace) => workspace.plan_code?.startsWith("astra_")) ?? null;
+}
+
+function companyWorkspaces(workspaces: WorkspaceSummary[]) {
+  return workspaces.filter((workspace) => !workspace.plan_code?.startsWith("astra_"));
+}
+
+export function AstraChat() {
+  const [sessionStatus, setSessionStatus] = useState<"loading" | "guest" | "authenticated">("loading");
+  const [session, setSession] = useState<SessionResponse | null>(null);
+  const [account, setAccount] = useState<AstraAccount | null>(null);
+  const [config, setConfig] = useState<AstraConfig | null>(null);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
+  const [composer, setComposer] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [guestUsed, setGuestUsed] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authName, setAuthName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [pricingOpen, setPricingOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projects, setProjects] = useState<AstraProject[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [projectDescription, setProjectDescription] = useState("");
+  const [projectSaving, setProjectSaving] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string } | null>(null);
+  const [modelMenu, setModelMenu] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
+
+  const loadConversations = useCallback(async (workspaceSlug: string) => {
+    const items = await fetchJson<ConversationSummary[]>(
+      `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/intelligence/workspace/conversations?limit=50`
+    );
+    setConversations(items);
+    return items;
+  }, []);
+
+  const buildAccount = useCallback(async (payload: SessionResponse): Promise<AstraAccount | null> => {
+    const workspace = personalWorkspace(payload.workspaces);
+    if (!workspace) return null;
+    let billing: BillingSummaryRead | null = null;
+    try {
+      billing = await fetchJson<BillingSummaryRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace.slug)}/billing/summary`
+      );
+    } catch {
+      billing = null;
+    }
+    const creditsLimit = billing?.quotas.limits.ai_credits_monthly ?? workspace.limits.ai_credits_monthly ?? null;
+    const creditsUsed = billing?.quotas.usage.ai_credits_monthly ?? 0;
+    const creditsRemaining = billing?.quotas.remaining.ai_credits_monthly ?? (
+      typeof creditsLimit === "number" ? Math.max(0, creditsLimit - creditsUsed) : null
+    );
+    return {
+      workspace,
+      businessWorkspaces: companyWorkspaces(payload.workspaces),
+      creditsLimit,
+      creditsUsed,
+      creditsRemaining
+    };
+  }, []);
+
+  const importGuestIfNeeded = useCallback(async (nextAccount: AstraAccount) => {
+    const guest = getStoredGuestTranscript();
+    if (!guest) return;
+    const imported = await fetchJson<{ conversation_id: string }>("/api/astra/import-guest", {
+      method: "POST",
+      body: JSON.stringify({
+        workspace: nextAccount.workspace.slug,
+        prompt: guest.prompt,
+        answer: guest.answer,
+        metadata: { surface: "astra-ai", preserved_after_sign_in: true }
+      })
+    });
+    window.localStorage.removeItem(GUEST_TRANSCRIPT_KEY);
+    setConversationId(imported.conversation_id);
+    setMessages([
+      { id: `guest-user-${imported.conversation_id}`, role: "user", text: guest.prompt },
+      { id: `guest-assistant-${imported.conversation_id}`, role: "assistant", text: guest.answer }
+    ]);
+  }, []);
+
+  const establishAuthenticatedAccount = useCallback(async () => {
+    const ensured = await fetchJson<SessionResponse>("/api/astra/ensure-workspace", { method: "POST" });
+    setSession(ensured);
+    const nextAccount = await buildAccount(ensured);
+    if (!nextAccount) throw new Error("Astra AI personal workspace could not be created.");
+    setAccount(nextAccount);
+    await importGuestIfNeeded(nextAccount);
+    await loadConversations(nextAccount.workspace.slug);
+    return nextAccount;
+  }, [buildAccount, importGuestIfNeeded, loadConversations]);
+
+  const refreshIdentity = useCallback(async () => {
+    setSessionStatus("loading");
+    try {
+      const response = await fetch("/api/session/me", { cache: "no-store" });
+      if (response.status === 401) {
+        setSession(null);
+        setAccount(null);
+        setSessionStatus("guest");
+        const guest = getStoredGuestTranscript();
+        if (guest) {
+          setGuestUsed(true);
+          setMessages([
+            { id: "guest-user", role: "user", text: guest.prompt },
+            { id: "guest-assistant", role: "assistant", text: guest.answer }
+          ]);
+        }
+        return;
+      }
+      const payload = await readJson<SessionResponse>(response);
+      setSession(payload);
+      setSessionStatus("authenticated");
+      await establishAuthenticatedAccount();
+    } catch (caught) {
+      setSessionStatus("guest");
+      setError(caught instanceof Error ? caught.message : "Unable to load Astra AI.");
+    }
+  }, [establishAuthenticatedAccount]);
+
+  useEffect(() => {
+    void fetchJson<AstraConfig>("/api/astra/config").then(setConfig).catch((caught) => {
+      setError(caught instanceof Error ? caught.message : "Unable to load Astra configuration.");
+    });
+    void refreshIdentity();
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get("auth_error");
+    if (authError) setError(authError);
+  }, [refreshIdentity]);
+
+  useEffect(() => {
+    if (sessionStatus !== "authenticated" || !account) return;
+    const pending = window.localStorage.getItem(PENDING_MESSAGE_KEY);
+    if (!pending) return;
+    window.localStorage.removeItem(PENDING_MESSAGE_KEY);
+    setComposer(pending);
+  }, [account, sessionStatus]);
+
+  const openConversation = useCallback(async (conversation: ConversationSummary) => {
+    if (!account) return;
+    setError(null);
+    try {
+      const items = await fetchJson<PersistedMessage[]>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/conversations/${encodeURIComponent(conversation.id)}/messages?limit=200`
+      );
+      setConversationId(conversation.id);
+      setMessages(items.map((item) => ({ id: item.id, role: item.role, text: item.content })));
+      setMobileMenu(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to open this chat.");
+    }
+  }, [account]);
+
+  function newChat() {
+    setConversationId(null);
+    setMessages([]);
+    setComposer("");
+    setError(null);
+    setMobileMenu(false);
+  }
+
+  function requireAuth(message?: string) {
+    if (message?.trim()) {
+      window.localStorage.setItem(PENDING_MESSAGE_KEY, message.trim());
+    }
+    setAuthMode("login");
+    setAuthError(null);
+    setAuthOpen(true);
+  }
+
+  const sendAuthenticated = useCallback(async (input: string) => {
+    if (!account) {
+      requireAuth(input);
+      return;
+    }
+    const intelligenceBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence`;
+    let activeConversationId = conversationId;
+    if (!activeConversationId) {
+      const created = await fetchJson<ConversationSummary>(`${intelligenceBase}/workspace/conversations`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: input.length > 72 ? `${input.slice(0, 69)}...` : input,
+          mode: "chat",
+          metadata: { surface: "astra-ai", persistent_history: true, external_actions_requested: false }
+        })
+      });
+      activeConversationId = created.id;
+      setConversationId(created.id);
+    }
+    const turn = await fetchJson<TurnRead>(
+      `${intelligenceBase}/workspace/conversations/${encodeURIComponent(activeConversationId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          content: input,
+          use_company_brain: false,
+          brain_limit: 5,
+          idempotency_key: `astra-chat-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          metadata: { surface: "astra-ai", external_actions_requested: false, conversational_mode: true }
+        })
+      }
+    );
+    setMessages((current) => [...current, {
+      id: turn.assistant_message.id,
+      role: "assistant",
+      text: turn.assistant_message.content
+    }]);
+    const currentSession = session;
+    if (currentSession) {
+      const nextAccount = await buildAccount(currentSession);
+      if (nextAccount) setAccount(nextAccount);
+    }
+    await loadConversations(account.workspace.slug);
+  }, [account, buildAccount, conversationId, loadConversations, session]);
+
+  async function sendMessage() {
+    const input = composer.trim();
+    if (!input || sending) return;
+    if (sessionStatus === "guest" && (guestUsed || getStoredGuestTranscript())) {
+      requireAuth(input);
+      return;
+    }
+    const optimisticId = `user-${Date.now()}`;
+    setMessages((current) => [...current, { id: optimisticId, role: "user", text: input }]);
+    setComposer("");
+    setSending(true);
+    setError(null);
+    try {
+      if (sessionStatus === "guest") {
+        const result = await fetchJson<{
+          answer: string;
+          guest_responses_remaining: number;
+          credits_used: number;
+        }>("/api/astra/guest", {
+          method: "POST",
+          body: JSON.stringify({ prompt: input, guest_key: getGuestKey() })
+        });
+        setMessages((current) => [...current, { id: `assistant-${Date.now()}`, role: "assistant", text: result.answer }]);
+        setGuestUsed(true);
+        storeGuestTranscript({ prompt: input, answer: result.answer });
+      } else {
+        await sendAuthenticated(input);
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "Astra AI could not complete that message.";
+      setError(message);
+      if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
+      if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function submitAuth(event: FormEvent) {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const endpoint = authMode === "login" ? "/api/session/login" : "/api/session/register";
+      const payload = authMode === "login"
+        ? { email: authEmail, password: authPassword }
+        : { full_name: authName, email: authEmail, password: authPassword };
+      await fetchJson(endpoint, { method: "POST", body: JSON.stringify(payload) });
+      setAuthOpen(false);
+      setAuthPassword("");
+      await refreshIdentity();
+    } catch (caught) {
+      setAuthError(caught instanceof Error ? caught.message : "Unable to continue.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function continueWithGoogle() {
+    if (!config?.google_sign_in_enabled) return;
+    try {
+      if (composer.trim()) window.localStorage.setItem(PENDING_MESSAGE_KEY, composer.trim());
+      const value = await fetchJson<{ authorization_url: string }>("/api/astra/google/start");
+      window.location.assign(value.authorization_url);
+    } catch (caught) {
+      setAuthError(caught instanceof Error ? caught.message : "Unable to start Google sign-in.");
+    }
+  }
+
+  async function openProjects() {
+    if (sessionStatus === "guest" || !account) {
+      requireAuth();
+      return;
+    }
+    setProjectsOpen(true);
+    setMobileMenu(false);
+    setProjectsLoading(true);
+    setProjectError(null);
+    try {
+      const items = await fetchJson<AstraProject[]>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/projects`
+      );
+      setProjects(items);
+    } catch (caught) {
+      setProjectError(caught instanceof Error ? caught.message : "Unable to load projects.");
+    } finally {
+      setProjectsLoading(false);
+    }
+  }
+
+  async function createProject(event: FormEvent) {
+    event.preventDefault();
+    if (!account || !projectName.trim() || projectSaving) return;
+    setProjectSaving(true);
+    setProjectError(null);
+    try {
+      const base = projectName
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "")
+        .slice(0, 90) || "astra-project";
+      const created = await fetchJson<AstraProject>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/projects`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            project_key: `${base}-${Date.now().toString().slice(-8)}`,
+            name: projectName.trim(),
+            description: projectDescription.trim(),
+            status: "planned",
+            priority: "P3",
+            progress: 0,
+            owner_type: "human",
+            metadata: { surface: "astra-ai", external_action: false }
+          })
+        }
+      );
+      setProjects((current) => [created, ...current]);
+      setProjectName("");
+      setProjectDescription("");
+    } catch (caught) {
+      setProjectError(caught instanceof Error ? caught.message : "Unable to create this project.");
+    } finally {
+      setProjectSaving(false);
+    }
+  }
+
+  function showControlledFeature(title: string, body: string) {
+    setMobileMenu(false);
+    setFeatureNotice({ title, body });
+  }
+
+  async function openBusinessOs() {
+    if (!account?.businessWorkspaces.length) {
+      setPricingOpen(true);
+      return;
+    }
+    try {
+      const target = account.businessWorkspaces[0];
+      const value = await fetchJson<{ destination: string }>("/api/astra/sso", {
+        method: "POST",
+        body: JSON.stringify({ target_workspace: target.slug })
+      });
+      window.location.assign(value.destination);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to open Business OS.");
+    }
+  }
+
+  const greeting = useMemo(() => {
+    if (!session?.user.full_name) return "How can I help you today?";
+    return `Hello, ${session.user.full_name.trim().split(/\s+/)[0]}`;
+  }, [session]);
+
+  const creditsPer = config?.credits_per_standard_response ?? 5;
+  const creditsRemaining = account?.creditsRemaining == null ? null : account.creditsRemaining * creditsPer;
+  const planLabel = account?.workspace.plan_name ?? "Free";
+
+  return (
+    <main className={styles.shell}>
+      <button type="button" className={styles.mobileMenuButton} onClick={() => setMobileMenu(true)} aria-label="Open menu">
+        <List size={21} />
+      </button>
+
+      <aside className={`${styles.sidebar} ${mobileMenu ? styles.sidebarOpen : ""}`}>
+        <div className={styles.sidebarHeader}>
+          <div className={styles.brand}><span className={styles.brandMark}><Sparkle size={19} weight="fill" /></span><strong>Astra AI</strong></div>
+          <div className={styles.headerTools}><MagnifyingGlass size={18} /><button type="button" className={styles.mobileClose} onClick={() => setMobileMenu(false)}><X size={18} /></button></div>
+        </div>
+
+        <nav className={styles.primaryNav}>
+          <button type="button" onClick={newChat}><span><Plus size={18} /></span> New chat</button>
+          <button type="button" className={styles.activeNav} onClick={() => setMobileMenu(false)}><span><ChatsCircle size={18} /></span> Chats</button>
+          <button type="button" onClick={() => void openProjects()}><span><Briefcase size={18} /></span> Projects</button>
+          <button type="button" onClick={() => showControlledFeature("Artifacts", "Artifact storage will be enabled only when the existing governed file-storage pipeline is connected to Astra AI. No fake uploads or generated files are shown here.")}><span><FileText size={18} /></span> Artifacts</button>
+          <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}><span><Code size={18} /></span> AI Tools</button>
+          <button type="button" onClick={() => showControlledFeature("Research", "Live Research already exists in the shared AK World intelligence core. Astra AI will expose it after personal-tier web-search credit and cost controls are finalized, so a free account cannot accidentally create unbounded provider cost.")}><span><MagnifyingGlass size={18} /></span> Research</button>
+          <button type="button" onClick={() => showControlledFeature("Design", "Astra Design is reserved for the governed creative runtime. The current public chat does not pretend that image or design rendering is connected.")}><span><PaintBrush size={18} /></span> Design</button>
+          <button type="button" onClick={() => void openBusinessOs()}><span><Buildings size={18} /></span> Business OS</button>
+        </nav>
+
+        <div className={styles.recentSection}>
+          <div className={styles.sectionLabel}>Recents</div>
+          {sessionStatus === "authenticated" && conversations.length ? conversations.slice(0, 12).map((item) => (
+            <button type="button" key={item.id} className={conversationId === item.id ? styles.recentActive : ""} onClick={() => void openConversation(item)}>{item.title}</button>
+          )) : <p>{sessionStatus === "guest" ? "Your chats will appear here after sign in." : "No saved chats yet."}</p>}
+        </div>
+
+        <div className={styles.sidebarFooter}>
+          <button type="button" className={styles.profileButton} onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}>
+            <span className={styles.avatar}>{session?.user ? initials(session.user.full_name) : <User size={24} />}</span>
+            <span><strong>{session?.user.full_name ?? "Guest"}</strong><small>{sessionStatus === "authenticated" ? `${planLabel} plan` : "Free preview"}</small></span>
+            <CaretDown size={14} />
+          </button>
+        </div>
+      </aside>
+
+      <section className={styles.stage}>
+        <header className={styles.topbar}>
+          <div />
+          <button type="button" className={styles.planPill} onClick={() => setPricingOpen(true)}>{sessionStatus === "authenticated" ? `${planLabel} plan` : "Free plan"}<span>·</span><u>Upgrade</u></button>
+          <div className={styles.topbarRight}>
+            {sessionStatus === "guest" ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button> : <span className={styles.creditPill}>{creditsRemaining == null ? "Unlimited" : `${creditsRemaining} credits left`}</span>}
+          </div>
+        </header>
+
+        <div className={`${styles.chatArea} ${messages.length ? styles.chatAreaActive : ""}`}>
+          {!messages.length ? (
+            <div className={styles.welcome}>
+              <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
+              <div className={styles.composerCard}>
+                <textarea rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                <div className={styles.composerToolbar}>
+                  <button type="button" className={styles.circleTool} title="File upload will connect to the existing governed storage foundation in a later batch"><Plus size={20} /></button>
+                  <div className={styles.toolbarRight}>
+                    <div className={styles.modelWrap}>
+                      <button type="button" className={styles.modelButton} onClick={() => setModelMenu((value) => !value)}>Astra Smart <span>Active</span> <CaretDown size={13} /></button>
+                      {modelMenu ? <div className={styles.modelMenu}>
+                        <button type="button" onClick={() => setModelMenu(false)}><span><strong>Astra Smart</strong><small>Governed everyday intelligence</small></span><CheckCircle size={16} /></button>
+                        <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Available with upgraded Astra plans</small></span></button>
+                      </div> : null}
+                    </div>
+                    <button type="button" className={styles.sendButton} disabled={!composer.trim() || sending} onClick={() => void sendMessage()} aria-label="Send message"><ArrowUp size={19} weight="bold" /></button>
+                  </div>
+                </div>
+              </div>
+              <div className={styles.quickActions}>{[
+                ["Write", "Help me write something clear and professional."],
+                ["Learn", "Teach me a topic step by step."],
+                ["Code", "Help me plan or debug code carefully."],
+                ["Research", "Help me structure a research question and compare evidence."]
+              ].map(([label, prompt]) => <button type="button" key={label} onClick={() => setComposer(prompt)}>{label}</button>)}</div>
+              {sessionStatus === "guest" ? <p className={styles.guestNote}>Your first real AI reply is free. On your second message, sign in to keep the conversation and receive {config?.registered_free_credits ?? 100} free Astra Credits.</p> : null}
+            </div>
+          ) : (
+            <div className={styles.thread}>
+              <div className={styles.threadMessages}>
+                {messages.map((message) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
+                  {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
+                  <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}<p>{message.text}</p></div>
+                </article>)}
+                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong><p className={styles.typing}>Thinking<span>.</span><span>.</span><span>.</span></p></div></article> : null}
+              </div>
+              <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
+                <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="Reply to Astra AI..." />
+                <div className={styles.threadTools}><button type="button" title="Attachment support uses the existing governed storage foundation in a later batch"><Paperclip size={18} /></button><button type="button" className={styles.sendButton} disabled={!composer.trim() || sending} onClick={() => void sendMessage()}><ArrowUp size={18} weight="bold" /></button></div>
+              </div></div>
+            </div>
+          )}
+          {error ? <div className={styles.errorBanner}><span>{error}</span><button type="button" onClick={() => setError(null)}><X size={14} /></button></div> : null}
+        </div>
+      </section>
+
+      {authOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false); }}>
+        <section className={styles.authModal} role="dialog" aria-modal="true" aria-label="Astra AI sign in">
+          <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
+          <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
+          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your Astra Credits." : `Create an account and receive ${config?.registered_free_credits ?? 100} free Astra Credits.`}</p>
+          <button type="button" className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`} onClick={() => void continueWithGoogle()} disabled={!config?.google_sign_in_enabled}><span>G</span>{config?.google_sign_in_enabled ? "Continue with Google" : "Google sign-in · setup pending"}</button>
+          <div className={styles.divider}><span>or</span></div>
+          <form onSubmit={submitAuth}>
+            {authMode === "register" ? <label><span>Full name</span><input value={authName} onChange={(event) => setAuthName(event.target.value)} required minLength={2} autoComplete="name" /></label> : null}
+            <label><span>Email</span><input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} required autoComplete="email" /></label>
+            <label><span>Password</span><input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required minLength={12} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
+            {authMode === "register" ? <small className={styles.passwordHint}>Use at least 12 characters.</small> : null}
+            {authError ? <div className={styles.authError}>{authError}</div> : null}
+            <button type="submit" className={styles.authSubmit} disabled={authBusy}>{authBusy ? "Please wait..." : authMode === "login" ? "Sign in" : "Create free account"}</button>
+          </form>
+          <button type="button" className={styles.switchAuth} onClick={() => { setAuthError(null); setAuthMode((mode) => mode === "login" ? "register" : "login"); }}>{authMode === "login" ? "New to Astra AI? Create an account" : "Already have an account? Sign in"}</button>
+        </section>
+      </div> : null}
+
+      {projectsOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setProjectsOpen(false); }}>
+        <section className={styles.projectsModal} role="dialog" aria-modal="true" aria-label="Astra AI projects">
+          <button type="button" className={styles.modalClose} onClick={() => setProjectsOpen(false)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Briefcase size={18} weight="fill" /></span>Astra Projects</div>
+          <h2>Keep important work organized</h2>
+          <p className={styles.projectsLead}>These are real persistent project records in your personal Astra workspace, backed by the same tenant-scoped Projects API used by Business OS.</p>
+          <form className={styles.projectForm} onSubmit={createProject}>
+            <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Project name" minLength={3} required />
+            <input value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="Short description (optional)" />
+            <button type="submit" disabled={projectSaving}>{projectSaving ? "Creating..." : "Create project"}</button>
+          </form>
+          {projectError ? <div className={styles.authError}>{projectError}</div> : null}
+          <div className={styles.projectList}>
+            {projectsLoading ? <p>Loading projects...</p> : projects.length ? projects.map((project) => <article key={project.id}>
+              <div><strong>{project.name}</strong><span>{project.status.replaceAll("_", " ")} · {project.task_count} tasks</span></div>
+              <small>{project.description || "No description yet."}</small>
+            </article>) : <p>No projects yet. Create your first project above.</p>}
+          </div>
+        </section>
+      </div> : null}
+
+      {featureNotice ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setFeatureNotice(null); }}>
+        <section className={styles.featureModal} role="dialog" aria-modal="true" aria-label={featureNotice.title}>
+          <button type="button" className={styles.modalClose} onClick={() => setFeatureNotice(null)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
+          <h2>{featureNotice.title}</h2>
+          <p>{featureNotice.body}</p>
+          <button type="button" className={styles.authSubmit} onClick={() => setFeatureNotice(null)}>Got it</button>
+        </section>
+      </div> : null}
+
+      {pricingOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPricingOpen(false); }}>
+        <section className={styles.pricingModal} role="dialog" aria-modal="true" aria-label="Astra AI plans">
+          <button type="button" className={styles.modalClose} onClick={() => setPricingOpen(false)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
+          <h2>Plans that grow with you</h2>
+          <p className={styles.pricingLead}>Chat plans use the same governed AK World AI core. Paid Astra pricing remains disabled until final billing values are approved.</p>
+          <div className={styles.planGrid}>{(config?.plans ?? []).map((plan) => <article key={plan.code}>
+            <span className={styles.planIcon}><Sparkle size={30} /></span><h3>{plan.name}</h3><p>{plan.description}</p><strong>{plan.display_price}</strong>
+            <button type="button" disabled={!plan.upgrade_available}>{plan.code === "astra_free" ? "Current free plan" : "Pricing before launch"}</button>
+            <ul><li><CheckCircle size={14} /> {plan.credits_label}</li>{plan.features.map((feature) => <li key={feature}><CheckCircle size={14} /> {feature}</li>)}</ul>
+          </article>)}</div>
+          <div className={styles.businessUpsell}><Buildings size={30} /><div><strong>Need the full company operating system?</strong><p>CRM, workforce, Company Brain, finance, marketing, builders, approvals and AI employees remain available through Business OS company plans.</p></div><button type="button" onClick={() => void openBusinessOs()}>{account?.businessWorkspaces.length ? "Open Business OS" : "Business OS plans"}</button></div>
+        </section>
+      </div> : null}
+    </main>
+  );
+}

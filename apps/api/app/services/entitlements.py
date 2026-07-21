@@ -11,6 +11,30 @@ from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscrip
 
 
 PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
+    "astra_free": {
+        "name": "Free",
+        "description": "Astra AI personal chat with a controlled monthly free-credit allowance.",
+        "sort_order": 1,
+        "is_public": False,
+        "product_family": "astra_chat",
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 20, "storage_mb": 0},
+    },
+    "astra_pro": {
+        "name": "Pro",
+        "description": "Higher Astra AI limits for research, writing, coding and organized projects.",
+        "sort_order": 2,
+        "is_public": False,
+        "product_family": "astra_chat",
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 1000, "storage_mb": 512},
+    },
+    "astra_max": {
+        "name": "Max",
+        "description": "Highest Astra AI personal limits and priority access for intensive work.",
+        "sort_order": 3,
+        "is_public": False,
+        "product_family": "astra_chat",
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 5000, "storage_mb": 2048},
+    },
     "starter": {
         "name": "Starter",
         "description": "Core AI workspace, projects, Company Brain, CRM and calendar for a small team.",
@@ -173,7 +197,29 @@ BUSINESS_MODULES = PROFESSIONAL_MODULES | {
     "software_builder_api",
 }
 
+ASTRA_FREE_MODULES = {
+    "ai_workspace",
+    "projects",
+    "billing",
+    "ai_api",
+    "projects_api",
+}
+
+ASTRA_PRO_MODULES = ASTRA_FREE_MODULES | {
+    "ai_tools",
+    "prompt_templates",
+    "prompt_templates_api",
+}
+
+ASTRA_MAX_MODULES = ASTRA_PRO_MODULES | {
+    "company_brain",
+    "brain_api",
+}
+
 PLAN_MODULES: dict[str, set[str]] = {
+    "astra_free": ASTRA_FREE_MODULES,
+    "astra_pro": ASTRA_PRO_MODULES,
+    "astra_max": ASTRA_MAX_MODULES,
     "starter": STARTER_MODULES,
     "growth": GROWTH_MODULES,
     "professional": PROFESSIONAL_MODULES,
@@ -214,8 +260,11 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
                 description=definition["description"],
                 status="active",
                 sort_order=definition["sort_order"],
-                is_public=True,
-                plan_metadata={"pricing_status": "configure_before_launch"},
+                is_public=bool(definition.get("is_public", True)),
+                plan_metadata={
+                    "pricing_status": "configure_before_launch",
+                    "product_family": str(definition.get("product_family", "business_os")),
+                },
             )
             db.add(plan)
             db.flush()
@@ -224,6 +273,12 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
             plan.description = definition["description"]
             plan.sort_order = definition["sort_order"]
             plan.status = "active"
+            plan.is_public = bool(definition.get("is_public", True))
+            plan.plan_metadata = {
+                **dict(plan.plan_metadata or {}),
+                "pricing_status": str((plan.plan_metadata or {}).get("pricing_status", "configure_before_launch")),
+                "product_family": str(definition.get("product_family", "business_os")),
+            }
 
         limits = definition["limits"]
         plan.user_limit = limits["users"]
@@ -231,7 +286,7 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
         plan.integration_limit = limits["integrations"]
         plan.ai_credits_monthly = limits["ai_credits_monthly"]
         plan.storage_mb = limits["storage_mb"]
-        monthly_plan_id, annual_plan_id = paypal_plan_ids[code]
+        monthly_plan_id, annual_plan_id = paypal_plan_ids.get(code, (None, None))
         if monthly_plan_id:
             plan.paypal_monthly_plan_id = monthly_plan_id
         if annual_plan_id:
@@ -414,6 +469,7 @@ def module_key_for_api_path(path: str) -> str | None:
     mapping = {
         "command-center": "home",
         "ai": "ai_api",
+        "intelligence": "ai_api",
         "agents": "agents_api",
         "approvals": "governance_api",
         "audit": "governance_api",
