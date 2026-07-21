@@ -93,6 +93,9 @@ BACKEND_MODULES: set[str] = {
     "prompt_templates_api",
     "website_builder_api",
     "software_builder_api",
+    "marketing_api",
+    "social_api",
+    "creative_api",
 }
 
 STARTER_MODULES = {
@@ -145,6 +148,9 @@ PROFESSIONAL_MODULES = GROWTH_MODULES | {
     "video",
     "ai_tools",
     "finance",
+    "marketing_api",
+    "social_api",
+    "creative_api",
 }
 
 BUSINESS_MODULES = PROFESSIONAL_MODULES | {
@@ -404,6 +410,9 @@ def module_key_for_api_path(path: str) -> str | None:
         "projects": "projects_api",
         "tasks": "projects_api",
         "prompt-templates": "prompt_templates_api",
+        "marketing": "marketing_api",
+        "social": "social_api",
+        "creative": "creative_api",
         "customer-experience": "customer_experience_api",
         "workforce": "workforce_api",
         "members": "governance_api",

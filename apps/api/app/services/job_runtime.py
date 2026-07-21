@@ -15,6 +15,8 @@ from app.models import (
     ApprovalRequest,
     BuilderProject,
     BuilderRevision,
+    MarketingCampaign,
+    MarketingContentItem,
     AuditEvent,
     CalendarEventMirror,
     CustomerConversation,
@@ -36,6 +38,7 @@ from app.models import (
     WorkerHeartbeat,
 )
 from app.services.builder_runtime import BuilderRuntimeError, generate_builder_blueprint
+from app.services.marketing_runtime import MarketingRuntimeError, generate_marketing_content_package
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
@@ -62,6 +65,7 @@ SAFE_HANDLER_KEYS = {
     "brain.ingest_document",
     "brain.embed_document",
     "builder.generate_blueprint",
+    "marketing.generate_content_package",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
@@ -578,6 +582,86 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
                 "repository_write": False,
                 "preview_execution": False,
                 "deployment": False,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+        )
+
+    if job.handler_key == "marketing.generate_content_package":
+        campaign_id = str(job.run_metadata.get("marketing_campaign_id") or "").strip()
+        content_item_id = str(job.run_metadata.get("marketing_content_item_id") or "").strip()
+        if not campaign_id or not content_item_id:
+            raise ControlledJobError(
+                "Marketing generation job is missing marketing_campaign_id or marketing_content_item_id"
+            )
+        campaign = db.scalar(
+            select(MarketingCampaign).where(
+                MarketingCampaign.id == campaign_id,
+                MarketingCampaign.tenant_id == job.tenant_id,
+            )
+        )
+        item = db.scalar(
+            select(MarketingContentItem).where(
+                MarketingContentItem.id == content_item_id,
+                MarketingContentItem.tenant_id == job.tenant_id,
+                MarketingContentItem.campaign_id == campaign_id,
+            )
+        )
+        if campaign is None or item is None:
+            raise ControlledJobError("Marketing campaign or content item was not found")
+        try:
+            result = generate_marketing_content_package(
+                db,
+                tenant_id=job.tenant_id,
+                campaign_id=campaign_id,
+                content_item_id=content_item_id,
+                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+            )
+        except MarketingRuntimeError as exc:
+            raise ControlledJobError(str(exc)) from exc
+        return HandlerResult(
+            message=(
+                "Governed marketing content package generated and stored as a private creative artifact. "
+                "No publishing, connector write, image/video generation or ad spend was performed."
+            ),
+            result={
+                "marketing_campaign_id": result.campaign_id,
+                "marketing_content_item_id": result.content_item_id,
+                "creative_artifact_id": result.artifact_id,
+                "ai_execution_id": result.ai_execution_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "total_tokens": result.total_tokens,
+                "cost_microusd": result.cost_microusd,
+                "artifact_bytes": result.artifact_bytes,
+                "artifact_checksum": result.artifact_checksum,
+                "content_variant_count": result.content_variant_count,
+                "image_generation": False,
+                "video_generation": False,
+                "external_publish": False,
+                "connector_write": False,
+                "ad_spend": False,
+                "web_search_calls": 0,
+                "external_execution": True,
+                "outbound_enabled": False,
+            },
+            evidence={
+                "handler": job.handler_key,
+                "marketing_campaign_id": result.campaign_id,
+                "marketing_content_item_id": result.content_item_id,
+                "creative_artifact_id": result.artifact_id,
+                "provider_key": result.provider_key,
+                "model_key": result.model_key,
+                "cost_microusd": result.cost_microusd,
+                "artifact_checksum": result.artifact_checksum,
+                "content_persisted_in_job_evidence": False,
+                "image_generation": False,
+                "video_generation": False,
+                "external_publish": False,
+                "connector_write": False,
+                "ad_spend": False,
                 "external_execution": True,
                 "outbound_enabled": False,
             },

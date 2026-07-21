@@ -27,6 +27,7 @@ SAFE_TASK_TYPES = {
     "text.deep_research",
     "text.executive_analysis",
     "text.builder_blueprint",
+    "text.marketing_content_package",
 }
 
 
@@ -384,6 +385,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             "text.builder_blueprint",
             False,
             "governed website or software planning blueprint with no code execution, repository writes or deployment",
+        ),
+        (
+            "text.marketing_content_package",
+            False,
+            "governed marketing, social and creative text package with no publishing, account writes, media generation or ad spend",
         ),
     ]
     for task_type, brain_retrieval, purpose in policies:
