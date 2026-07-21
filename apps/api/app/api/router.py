@@ -16,6 +16,7 @@ from app.api.routes import (
     integrations,
     intelligence,
     marketing_runtime,
+    media_runtime,
     jobs,
     projects,
     prompt_templates,
@@ -46,6 +47,9 @@ api_router.include_router(intelligence.router)
 api_router.include_router(marketing_runtime.marketing_router)
 api_router.include_router(marketing_runtime.social_router)
 api_router.include_router(marketing_runtime.creative_router)
+api_router.include_router(media_runtime.video_router)
+api_router.include_router(media_runtime.voice_router)
+api_router.include_router(media_runtime.media_router)
 api_router.include_router(brain.router)
 api_router.include_router(workforce.router)
 api_router.include_router(ai.router)
