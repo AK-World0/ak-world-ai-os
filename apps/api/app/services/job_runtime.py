@@ -42,6 +42,12 @@ from app.models import (
 from app.services.builder_runtime import BuilderRuntimeError, generate_builder_blueprint
 from app.services.marketing_runtime import MarketingRuntimeError, generate_marketing_content_package
 from app.services.media_runtime import MediaRuntimeError, generate_media_production_package
+from app.services.core_runtime import (
+    CoreRuntimeError,
+    generate_company_plan,
+    generate_customer_reply_draft,
+    generate_finance_summary,
+)
 from app.services.gmail_connector import sync_gmail_connection
 from app.services.executive_intelligence import run_executive_cycle
 from app.services.google_calendar_connector import sync_google_calendar_connection
@@ -70,6 +76,9 @@ SAFE_HANDLER_KEYS = {
     "builder.generate_blueprint",
     "marketing.generate_content_package",
     "media.generate_production_package",
+    "communication.generate_reply_draft",
+    "finance.generate_operating_summary",
+    "company.generate_operating_plan",
     "integration.gmail_sync",
     "integration.google_calendar_sync",
 }
@@ -478,6 +487,51 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             raise ControlledJobError("Calendar sync job is missing connection_id")
         result = sync_google_calendar_connection(db, tenant_id=job.tenant_id, connection_id=connection_id, actor_user_id=job.owner_id)
         return HandlerResult(message="Read-only Google Calendar sync completed.", result={"connection_id": connection_id, "sync_run_id": result.sync_run_id, "imported": result.imported, "skipped": result.skipped, "cursor": result.cursor, "external_execution": False, "outbound_enabled": False}, evidence={"handler": job.handler_key, "read_only": True, "outbound_enabled": False})
+
+    if job.handler_key == "communication.generate_reply_draft":
+        conversation_id = str(job.run_metadata.get("conversation_id") or "").strip()
+        draft_id = str(job.run_metadata.get("reply_draft_id") or "").strip()
+        if not conversation_id or not draft_id:
+            raise ControlledJobError("Communication job is missing conversation_id or reply_draft_id")
+        try:
+            result = generate_customer_reply_draft(db, tenant_id=job.tenant_id, conversation_id=conversation_id, draft_id=draft_id, actor_user_id=job.owner_id)
+        except CoreRuntimeError as exc:
+            raise ControlledJobError(f"Customer reply drafting failed safely: {exc}") from exc
+        return HandlerResult(
+            message="Governed customer reply draft generated.",
+            result={"reply_draft_id": result.resource_id, "ai_execution_id": result.ai_execution_id, "cost_microusd": result.cost_microusd, "outbound_enabled": False},
+            evidence={"handler": job.handler_key, "email_sent": False, "message_sent": False, "connector_credentials_accessed": False},
+        )
+
+    if job.handler_key == "finance.generate_operating_summary":
+        record_id = str(job.run_metadata.get("finance_record_id") or "").strip()
+        instruction = str(job.run_metadata.get("instruction") or "Create a governed finance operating summary.")
+        if not record_id:
+            raise ControlledJobError("Finance job is missing finance_record_id")
+        try:
+            result = generate_finance_summary(db, tenant_id=job.tenant_id, finance_record_id=record_id, actor_user_id=job.owner_id, instruction=instruction)
+        except CoreRuntimeError as exc:
+            raise ControlledJobError(f"Finance summary failed safely: {exc}") from exc
+        return HandlerResult(
+            message="Governed finance operating summary generated.",
+            result={"finance_record_id": result.resource_id, "artifact_id": result.artifact_id, "ai_execution_id": result.ai_execution_id, "cost_microusd": result.cost_microusd, "payment_execution": False},
+            evidence={"handler": job.handler_key, "payment_captured": False, "refund_created": False, "provider_credentials_accessed": False},
+        )
+
+    if job.handler_key == "company.generate_operating_plan":
+        cycle_id = str(job.run_metadata.get("operating_cycle_id") or "").strip()
+        instruction = str(job.run_metadata.get("instruction") or "Create a governed cross-company operating plan.")
+        if not cycle_id:
+            raise ControlledJobError("Company job is missing operating_cycle_id")
+        try:
+            result = generate_company_plan(db, tenant_id=job.tenant_id, operating_cycle_id=cycle_id, actor_user_id=job.owner_id, instruction=instruction)
+        except CoreRuntimeError as exc:
+            raise ControlledJobError(f"Company operating plan failed safely: {exc}") from exc
+        return HandlerResult(
+            message="Governed cross-company operating plan generated.",
+            result={"operating_cycle_id": result.resource_id, "artifact_id": result.artifact_id, "ai_execution_id": result.ai_execution_id, "cost_microusd": result.cost_microusd, "external_actions": False},
+            evidence={"handler": job.handler_key, "external_action_executed": False, "connector_write_performed": False, "payment_action_started": False},
+        )
 
     if job.handler_key == "integration.gmail_sync":
         connection_id = str(job.run_metadata.get("connection_id") or "").strip()

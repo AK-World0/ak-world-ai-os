@@ -70,7 +70,22 @@ from app.models.revenue import (
 )
 from app.models.workforce import AIEmployee, Department, HumanEmployee, OrganizationRelation, WorkHandoff
 
+from app.models.core_runtime import (
+    CompanyActionRequest,
+    CompanyOperatingCycle,
+    CoreCommunicationRequest,
+    CoreRuntimeArtifact,
+    FinancePaymentRequest,
+    FinanceRecord,
+)
+
 __all__ = [
+    "CompanyActionRequest",
+    "CompanyOperatingCycle",
+    "CoreCommunicationRequest",
+    "CoreRuntimeArtifact",
+    "FinancePaymentRequest",
+    "FinanceRecord",
     "BuilderArtifact",
     "BuilderProject",
     "BuilderRevision",
