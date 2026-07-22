@@ -125,6 +125,15 @@ type SpeechRecognitionLike = {
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
+type MicrophoneAction = "dictation" | "live";
+type GenerationStage = "idle" | "connecting" | "generating" | "finalizing";
+
+type MicrophoneNotice = {
+  action: MicrophoneAction;
+  title: string;
+  body: string;
+};
+
 type AstraAccount = {
   workspace: WorkspaceSummary;
   businessWorkspaces: WorkspaceSummary[];
@@ -165,6 +174,43 @@ function recognitionConstructor(): SpeechRecognitionConstructor | null {
     webkitSpeechRecognition?: SpeechRecognitionConstructor;
   };
   return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition ?? null;
+}
+
+function microphoneErrorMessage(error: unknown): { title: string; body: string } {
+  const name = error instanceof DOMException ? error.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return {
+      title: "Microphone permission is blocked",
+      body: "Allow microphone access for astraai.pro in your browser, then press Retry. Astra asks only after you click a voice control.",
+    };
+  }
+  if (name === "NotFoundError") {
+    return {
+      title: "No microphone was found",
+      body: "Connect or enable a microphone, then press Retry.",
+    };
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return {
+      title: "Microphone is busy",
+      body: "Close other apps using the microphone, then press Retry.",
+    };
+  }
+  return {
+    title: "Microphone could not start",
+    body: "Check browser and system microphone permissions, then press Retry.",
+  };
+}
+
+function friendlyRequestError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "Astra AI could not complete that message.";
+  if (/backend api is unavailable|backend service|failed to fetch|networkerror/i.test(message)) {
+    return "Astra AI could not reach the server. Your message was not completed; please retry in a moment.";
+  }
+  if (/timed out/i.test(message)) {
+    return "The connection stopped before the response completed. Astra does not impose a fixed generation timer; please retry this message.";
+  }
+  return message;
 }
 
 function messageTruncated(metadata?: Record<string, unknown>): boolean {
@@ -292,6 +338,10 @@ export function AstraChat() {
   const [dictating, setDictating] = useState(false);
   const [liveVoice, setLiveVoice] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "thinking" | "speaking">("idle");
+  const [microphoneNotice, setMicrophoneNotice] = useState<MicrophoneNotice | null>(null);
+  const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [generationStage, setGenerationStage] = useState<GenerationStage>("idle");
+  const [generationSeconds, setGenerationSeconds] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveVoiceRef = useRef(false);
@@ -409,6 +459,28 @@ export function AstraChat() {
   }, [refreshIdentity]);
 
   useEffect(() => {
+    if (!sourceMenuOpen) return;
+    const closeSourceMenu = (event: MouseEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest(`.${styles.sourceMenuWrap}`)) setSourceMenuOpen(false);
+    };
+    document.addEventListener("mousedown", closeSourceMenu);
+    return () => document.removeEventListener("mousedown", closeSourceMenu);
+  }, [sourceMenuOpen]);
+
+  useEffect(() => {
+    if (!sending) {
+      setGenerationSeconds(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const update = () => setGenerationSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
+
+  useEffect(() => {
     if (sessionStatus !== "authenticated" || !account) return;
     const pending = window.localStorage.getItem(PENDING_MESSAGE_KEY);
     if (!pending) return;
@@ -468,6 +540,7 @@ export function AstraChat() {
       throw new Error("Sign in to continue.");
     }
     const intelligenceBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence`;
+    setGenerationStage("connecting");
     let activeConversationId = conversationId;
     if (!activeConversationId) {
       const created = await fetchJson<ConversationSummary>(`${intelligenceBase}/workspace/conversations`, {
@@ -481,6 +554,7 @@ export function AstraChat() {
       activeConversationId = created.id;
       setConversationId(created.id);
     }
+    setGenerationStage("generating");
     const turn = await fetchJson<TurnRead>(
       `${intelligenceBase}/workspace/conversations/${encodeURIComponent(activeConversationId)}/messages`,
       {
@@ -501,6 +575,7 @@ export function AstraChat() {
         })
       }
     );
+    setGenerationStage("finalizing");
     const assistant: UiMessage = {
       id: turn.assistant_message.id,
       role: "assistant",
@@ -544,10 +619,14 @@ export function AstraChat() {
     }
     setComposer("");
     setSending(true);
+    setGenerationStage("connecting");
+    setGenerationSeconds(0);
     setError(null);
+    setSourceMenuOpen(false);
     try {
       let assistant: UiMessage;
       if (sessionStatus === "guest") {
+        setGenerationStage("generating");
         const result = await fetchJson<{
           answer: string;
           guest_responses_remaining: number;
@@ -557,6 +636,7 @@ export function AstraChat() {
           method: "POST",
           body: JSON.stringify({ prompt: input, guest_key: getGuestKey() })
         });
+        setGenerationStage("finalizing");
         assistant = {
           id: `assistant-${Date.now()}`,
           role: "assistant",
@@ -576,7 +656,7 @@ export function AstraChat() {
       if (options.speakResponse) speakAssistant(assistant.text);
       return assistant;
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Astra AI could not complete that message.";
+      const message = friendlyRequestError(caught);
       setError(message);
       if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
@@ -587,6 +667,7 @@ export function AstraChat() {
       return null;
     } finally {
       setSending(false);
+      setGenerationStage("idle");
     }
   }, [attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
 
@@ -654,6 +735,7 @@ export function AstraChat() {
   }
 
   function openAttachmentPicker() {
+    setSourceMenuOpen(false);
     if (sessionStatus !== "authenticated" || !account) {
       requireAuth(composer);
       return;
@@ -665,17 +747,49 @@ export function AstraChat() {
     fileInputRef.current?.click();
   }
 
+  function showCloudSourceNotice(source: "Google Drive" | "OneDrive / SharePoint" | "Company Brain") {
+    setSourceMenuOpen(false);
+    const descriptions = {
+      "Google Drive": "Google Drive will be connected through a secure OAuth picker in the Cloud Sources implementation batch. Astra will never ask you to paste Drive credentials.",
+      "OneDrive / SharePoint": "Microsoft cloud files will be connected through the governed Microsoft connector batch with user and tenant isolation.",
+      "Company Brain": "Company Brain sources are available through Business OS workspaces and will appear here after plan and workspace entitlement routing is connected.",
+    } as const;
+    showControlledFeature(source, descriptions[source]);
+  }
+
+  async function ensureMicrophonePermission(action: MicrophoneAction): Promise<boolean> {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setMicrophoneNotice({
+        action,
+        title: "Microphone access is not supported",
+        body: "Use a current version of Chrome, Edge, or Safari over HTTPS.",
+      });
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      setMicrophoneNotice(null);
+      return true;
+    } catch (caught) {
+      const detail = microphoneErrorMessage(caught);
+      setMicrophoneNotice({ action, ...detail });
+      return false;
+    }
+  }
+
   function stopRecognition() {
     recognitionRef.current?.abort();
     recognitionRef.current = null;
     setDictating(false);
   }
 
-  function startDictation() {
+  async function startDictation(permissionGranted = false) {
     if (dictating) {
       stopRecognition();
       return;
     }
+    if (!permissionGranted && !(await ensureMicrophonePermission("dictation"))) return;
     const Constructor = recognitionConstructor();
     if (!Constructor) {
       setError("Voice typing is not supported in this browser. Use current Chrome, Edge, or Safari.");
@@ -701,7 +815,15 @@ export function AstraChat() {
       if (finalText.trim()) dictationBaseRef.current = [base, finalText.trim()].filter(Boolean).join(" ");
     };
     recognition.onerror = (event) => {
-      if (event.error !== "aborted" && event.error !== "no-speech") setError(`Voice typing stopped: ${event.error}.`);
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setMicrophoneNotice({
+          action: "dictation",
+          title: "Microphone permission is blocked",
+          body: "Allow microphone access for astraai.pro in your browser, then press Retry.",
+        });
+      } else if (event.error !== "aborted" && event.error !== "no-speech") {
+        setError("Voice typing stopped unexpectedly. Check your microphone and try again.");
+      }
       setDictating(false);
     };
     recognition.onend = () => {
@@ -776,8 +898,15 @@ export function AstraChat() {
     recognition.onerror = (event) => {
       if (!liveVoiceRef.current) return;
       if (event.error === "no-speech") window.setTimeout(() => startLiveListening(), 300);
-      else if (event.error !== "aborted") {
-        setError(`Live voice stopped: ${event.error}.`);
+      else if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setMicrophoneNotice({
+          action: "live",
+          title: "Microphone permission is blocked",
+          body: "Allow microphone access for astraai.pro in your browser, then press Retry.",
+        });
+        stopLiveVoice();
+      } else if (event.error !== "aborted") {
+        setError("Live voice stopped unexpectedly. Check your microphone and try again.");
         stopLiveVoice();
       }
     };
@@ -798,15 +927,12 @@ export function AstraChat() {
     recognition.start();
   }
 
-  function toggleLiveVoice() {
-    if (liveVoice) {
-      stopLiveVoice();
-      return;
-    }
+  async function startLiveVoice(permissionGranted = false) {
     if (sessionStatus !== "authenticated") {
       requireAuth(composer);
       return;
     }
+    if (!permissionGranted && !(await ensureMicrophonePermission("live"))) return;
     const Constructor = recognitionConstructor();
     if (!Constructor || typeof window === "undefined" || !("speechSynthesis" in window)) {
       setError("Live voice is not supported in this browser. Use current Chrome, Edge, or Safari.");
@@ -817,6 +943,22 @@ export function AstraChat() {
     setLiveVoice(true);
     setVoiceStatus("listening");
     startLiveListening();
+  }
+
+  async function toggleLiveVoice() {
+    if (liveVoice) {
+      stopLiveVoice();
+      return;
+    }
+    await startLiveVoice();
+  }
+
+  async function retryMicrophonePermission() {
+    const action = microphoneNotice?.action;
+    if (!action) return;
+    setMicrophoneNotice(null);
+    if (action === "dictation") await startDictation();
+    else await startLiveVoice();
   }
 
   function regenerateMessage(index: number) {
@@ -1031,9 +1173,17 @@ export function AstraChat() {
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
                   <div className={styles.composerLeftTools}>
-                    <button type="button" className={styles.circleTool} title="Upload image, PDF or document" onClick={openAttachmentPicker} disabled={uploadingAttachment}><Plus size={20} /></button>
-                    <button type="button" className={`${styles.circleTool} ${dictating ? styles.toolActive : ""}`} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={startDictation}>{dictating ? <StopCircle size={20} weight="fill" /> : <Microphone size={20} />}</button>
-                    <button type="button" className={`${styles.liveVoiceButton} ${liveVoice ? styles.liveVoiceActive : ""}`} onClick={toggleLiveVoice}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}<span>{liveVoice ? "End live" : "Live"}</span></button>
+                    <div className={styles.sourceMenuWrap}>
+                      <button type="button" className={styles.circleTool} title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Plus size={20} /></button>
+                      {sourceMenuOpen ? <div className={styles.sourceMenu} role="menu">
+                        <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
+                        <button type="button" onClick={() => showCloudSourceNotice("Google Drive")}><FileText size={17} /><span><strong>Google Drive</strong><small>Secure cloud-file picker</small></span><em>Connector batch</em></button>
+                        <button type="button" onClick={() => showCloudSourceNotice("OneDrive / SharePoint")}><FileText size={17} /><span><strong>OneDrive / SharePoint</strong><small>Microsoft cloud files</small></span><em>Connector batch</em></button>
+                        <button type="button" onClick={() => showCloudSourceNotice("Company Brain")}><Buildings size={17} /><span><strong>Company Brain</strong><small>Approved business knowledge</small></span><em>Business</em></button>
+                      </div> : null}
+                    </div>
+                    <button type="button" className={`${styles.circleTool} ${dictating ? styles.toolActive : ""}`} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={20} weight="fill" /> : <Microphone size={20} />}</button>
+                    <button type="button" className={`${styles.liveVoiceButton} ${liveVoice ? styles.liveVoiceActive : ""}`} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}<span>{liveVoice ? "End live" : "Live"}</span></button>
                   </div>
                   <div className={styles.toolbarRight}>
                     <div className={styles.modelWrap}>
@@ -1071,16 +1221,24 @@ export function AstraChat() {
                     {message.role === "assistant" ? <AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /> : <p>{message.text}</p>}
                   </div>
                 </article>)}
-                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong><p className={styles.typing}>Thinking<span>.</span><span>.</span><span>.</span></p></div></article> : null}
+                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong><div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{generationStage === "connecting" ? "Connecting to Astra…" : generationStage === "finalizing" ? "Formatting the response…" : "Generating your response…"}</b><small>{generationSeconds}s elapsed · no fixed response timer</small></div></div></div></article> : null}
                 <div ref={messagesEndRef} />
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
                 <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.threadTools}>
-                  <button type="button" title="Upload image, PDF or document" onClick={openAttachmentPicker} disabled={uploadingAttachment}><Paperclip size={18} /></button>
-                  <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={startDictation}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
-                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : "Start live voice"} onClick={toggleLiveVoice}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
+                  <div className={styles.sourceMenuWrap}>
+                    <button type="button" title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Paperclip size={18} /></button>
+                    {sourceMenuOpen ? <div className={`${styles.sourceMenu} ${styles.threadSourceMenu}`} role="menu">
+                      <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
+                      <button type="button" onClick={() => showCloudSourceNotice("Google Drive")}><FileText size={17} /><span><strong>Google Drive</strong><small>Secure cloud-file picker</small></span><em>Connector batch</em></button>
+                      <button type="button" onClick={() => showCloudSourceNotice("OneDrive / SharePoint")}><FileText size={17} /><span><strong>OneDrive / SharePoint</strong><small>Microsoft cloud files</small></span><em>Connector batch</em></button>
+                      <button type="button" onClick={() => showCloudSourceNotice("Company Brain")}><Buildings size={17} /><span><strong>Company Brain</strong><small>Approved business knowledge</small></span><em>Business</em></button>
+                    </div> : null}
+                  </div>
+                  <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
+                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : "Start live voice"} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
                   <button type="button" className={styles.sendButton} disabled={(!composer.trim() && !attachments.length) || sending || uploadingAttachment} onClick={() => void sendMessage()}><ArrowUp size={18} weight="bold" /></button>
                 </div>
               </div></div>
@@ -1127,6 +1285,19 @@ export function AstraChat() {
               <div><strong>{project.name}</strong><span>{project.status.replaceAll("_", " ")} · {project.task_count} tasks</span></div>
               <small>{project.description || "No description yet."}</small>
             </article>) : <p>No projects yet. Create your first project above.</p>}
+          </div>
+        </section>
+      </div> : null}
+
+      {microphoneNotice ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setMicrophoneNotice(null); }}>
+        <section className={styles.featureModal} role="dialog" aria-modal="true" aria-label={microphoneNotice.title}>
+          <button type="button" className={styles.modalClose} onClick={() => setMicrophoneNotice(null)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Microphone size={18} weight="fill" /></span>Astra Voice</div>
+          <h2>{microphoneNotice.title}</h2>
+          <p>{microphoneNotice.body}</p>
+          <div className={styles.permissionActions}>
+            <button type="button" className={styles.secondaryAction} onClick={() => setMicrophoneNotice(null)}>Not now</button>
+            <button type="button" className={styles.authSubmit} onClick={() => void retryMicrophonePermission()}>Retry microphone</button>
           </div>
         </section>
       </div> : null}

@@ -38,7 +38,13 @@ def get_quota_snapshot(db: Session, tenant_id: str) -> QuotaSnapshot:
     )) or 0)
     agents = int(db.scalar(select(func.count(AIEmployee.id)).where(AIEmployee.tenant_id == tenant_id, AIEmployee.is_active.is_(True))) or 0)
     integrations = int(db.scalar(select(func.count(IntegrationConnection.id)).where(IntegrationConnection.tenant_id == tenant_id)) or 0)
-    ai_credits_monthly = int(db.scalar(select(func.count(AIExecution.id)).where(AIExecution.tenant_id == tenant_id, AIExecution.created_at >= _month_start())) or 0)
+    # Reserve a credit while an execution is running, and keep it only after successful completion.
+    # Failed provider calls remain auditable but do not consume the customer's usable credits.
+    ai_credits_monthly = int(db.scalar(select(func.count(AIExecution.id)).where(
+        AIExecution.tenant_id == tenant_id,
+        AIExecution.created_at >= _month_start(),
+        AIExecution.status.in_(("running", "completed")),
+    )) or 0)
     storage_bytes = int(db.scalar(select(func.coalesce(func.sum(KnowledgeDocument.byte_size), 0)).where(KnowledgeDocument.tenant_id == tenant_id)) or 0)
     storage_mb = (storage_bytes + (1024 * 1024) - 1) // (1024 * 1024)
     usage = {
