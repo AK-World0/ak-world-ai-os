@@ -97,6 +97,10 @@ class Settings(BaseSettings):
     astra_guest_max_output_tokens: int = Field(default=500, ge=100, le=1200)
     astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
+    astra_personal_max_output_tokens: int = Field(default=3000, ge=700, le=4000)
+    astra_attachment_ttl_minutes: int = Field(default=20, ge=10, le=120)
+    astra_memory_enabled: bool = True
+    astra_memory_max_items: int = Field(default=200, ge=20, le=1000)
     astra_google_auth_enabled: bool = False
     astra_google_client_id: str = ""
     astra_google_client_secret: str = ""

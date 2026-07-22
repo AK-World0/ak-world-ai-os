@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, EmailStr, Field
@@ -16,6 +17,36 @@ class AstraGuestChatResponse(BaseModel):
     model_label: str = "Astra Smart"
     guest_responses_remaining: int = 0
     credits_used: int = 5
+    truncated: bool = False
+
+
+class AstraAttachmentPolicyRead(BaseModel):
+    plan_code: str
+    max_files_per_message: int
+    image_max_bytes: int
+    document_max_bytes: int
+    ttl_minutes: int
+    allowed_content_types: list[str]
+
+
+class AstraAttachmentRead(BaseModel):
+    id: str
+    original_filename: str
+    content_type: str
+    attachment_kind: str
+    byte_size: int
+    status: str
+    expires_at: datetime
+    created_at: datetime
+
+
+class AstraMemoryRead(BaseModel):
+    id: str
+    category: str
+    memory_text: str
+    confidence: int
+    created_at: datetime
+    updated_at: datetime
 
 
 class AstraRegisterRequest(BaseModel):

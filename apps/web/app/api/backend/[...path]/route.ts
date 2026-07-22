@@ -37,7 +37,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       headers,
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(20_000)
+      signal: AbortSignal.timeout(contentType?.includes("multipart/form-data") ? 60_000 : 20_000)
     });
     const payload = await response.arrayBuffer();
     const responseHeaders = new Headers();

@@ -36,6 +36,7 @@ class AIWorkspaceMessageCreate(BaseModel):
     brain_limit: int = Field(default=5, ge=1, le=10)
     idempotency_key: str | None = Field(default=None, min_length=3, max_length=180)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class AIWorkspaceMessageRead(BaseModel):
