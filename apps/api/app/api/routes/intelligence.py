@@ -24,6 +24,8 @@ from app.schemas.intelligence import (
     AIWorkspaceMessageCreate,
     AIWorkspaceMessageRead,
     AIWorkspaceTurnRead,
+    AstraRunRead,
+    AstraVoiceTranscriptCreate,
     ExecutiveCycleCreate,
     ExecutiveObservationRead,
     ExecutivePlanRead,
@@ -39,6 +41,7 @@ from app.services.entitlements import tenant_has_module
 from app.services.job_runtime import append_job_event
 from app.services.knowledge_retrieval import RetrievalActor
 from app.services.research_intelligence import (
+    AstraGenerationCancelled,
     ResearchIntelligenceError,
     add_company_brain_sources,
     add_research_source,
@@ -46,6 +49,8 @@ from app.services.research_intelligence import (
     execute_workspace_turn,
     research_counts,
 )
+from app.services.astra_attachments import current_plan_code
+from app.services.astra_runs import AstraRunStateError, begin_run, finish_run, read_run, request_cancel
 
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
 
@@ -361,6 +366,42 @@ def list_conversation_messages(
     return [_message_read(item) for item in items]
 
 
+@router.get("/workspace/runs/{run_id}", response_model=AstraRunRead)
+def get_workspace_run(
+    run_id: str,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> AstraRunRead:
+    try:
+        state = read_run(
+            run_id=run_id,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+        )
+    except AstraRunStateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if state is None:
+        raise HTTPException(status_code=404, detail="Astra generation run not found")
+    return AstraRunRead.model_validate(state)
+
+
+@router.post("/workspace/runs/{run_id}/cancel", response_model=AstraRunRead, status_code=status.HTTP_202_ACCEPTED)
+def cancel_workspace_run(
+    run_id: str,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> AstraRunRead:
+    try:
+        state = request_cancel(
+            run_id=run_id,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+        )
+    except AstraRunStateError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if state is None:
+        raise HTTPException(status_code=404, detail="Astra generation run not found")
+    return AstraRunRead.model_validate(state)
+
+
 @router.post("/workspace/conversations/{conversation_id}/messages", response_model=AIWorkspaceTurnRead)
 def create_conversation_message(
     conversation_id: str,
@@ -387,6 +428,20 @@ def create_conversation_message(
         permission_codes=frozenset(access.permission_codes),
         is_platform_admin=access.user.is_platform_admin,
     )
+    run_id = str(payload.metadata.get("astra_run_id") or "").strip()
+    if run_id:
+        if len(run_id) > 120 or not all(character.isalnum() or character in "-_" for character in run_id):
+            raise HTTPException(status_code=422, detail="Invalid Astra run id")
+        try:
+            begin_run(
+                run_id=run_id,
+                tenant_id=access.membership.tenant_id,
+                user_id=access.user.id,
+                plan_code=current_plan_code(db, access.membership.tenant_id),
+                mode=str(payload.metadata.get("agent_mode") or "smart"),
+            )
+        except AstraRunStateError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
     try:
         user_message, assistant_message, execution, model, provider = execute_workspace_turn(
             db,
@@ -401,8 +456,16 @@ def create_conversation_message(
             metadata=payload.metadata,
             attachment_ids=payload.attachment_ids,
         )
+    except AstraGenerationCancelled as exc:
+        finish_run(run_id or None, status="cancelled", detail=str(exc))
+        raise HTTPException(status_code=409, detail={"code": "ASTRA_RUN_CANCELLED", "message": str(exc)}) from exc
     except ResearchIntelligenceError as exc:
+        finish_run(run_id or None, status="failed", detail=str(exc))
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        finish_run(run_id or None, status="failed", detail="Astra could not complete this run")
+        raise
+    finish_run(run_id or None, status="completed")
     return AIWorkspaceTurnRead(
         conversation=_conversation_read(db, conversation),
         user_message=_message_read(user_message),
@@ -413,6 +476,50 @@ def create_conversation_message(
         cost_microusd=execution.cost_microusd,
         total_tokens=execution.total_tokens,
     )
+
+
+@router.post("/workspace/conversations/{conversation_id}/voice-transcript", response_model=list[AIWorkspaceMessageRead], status_code=status.HTTP_201_CREATED)
+def persist_voice_transcript(
+    conversation_id: str,
+    payload: AstraVoiceTranscriptCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
+) -> list[AIWorkspaceMessageRead]:
+    conversation = db.scalar(
+        select(AIWorkspaceConversation).where(
+            AIWorkspaceConversation.id == conversation_id,
+            AIWorkspaceConversation.tenant_id == access.membership.tenant_id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    common = {
+        "surface": "astra-live-voice",
+        "realtime": True,
+        "raw_audio_persisted": False,
+        **dict(payload.metadata or {}),
+    }
+    user_message = AIWorkspaceMessage(
+        tenant_id=access.membership.tenant_id,
+        conversation_id=conversation.id,
+        role="user",
+        content=payload.user_text.strip(),
+        message_metadata=common,
+    )
+    assistant_message = AIWorkspaceMessage(
+        tenant_id=access.membership.tenant_id,
+        conversation_id=conversation.id,
+        role="assistant",
+        content=payload.assistant_text.strip(),
+        message_metadata=common,
+    )
+    db.add_all([user_message, assistant_message])
+    conversation.updated_at = func.now()
+    db.add(conversation)
+    db.commit()
+    db.refresh(user_message)
+    db.refresh(assistant_message)
+    return [_message_read(user_message), _message_read(assistant_message)]
 
 
 @router.get("/research/sessions", response_model=list[ResearchSessionRead])

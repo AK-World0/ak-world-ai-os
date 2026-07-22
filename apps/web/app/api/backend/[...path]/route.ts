@@ -37,9 +37,15 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     && /^api\/v1\/workspaces\/[^/]+\/intelligence\/workspace\/conversations\/[^/]+\/messages$/.test(path.join("/"));
   const isGoogleDriveImport = method === "POST"
     && /^api\/v1\/astra\/workspaces\/[^/]+\/attachments\/google-drive$/.test(path.join("/"));
-  const timeoutSignal = isConversationGeneration
-    ? undefined
-    : AbortSignal.timeout((contentType?.includes("multipart/form-data") || isGoogleDriveImport) ? 120_000 : 30_000);
+  const isRealtimeCall = method === "POST"
+    && /^api\/v1\/astra\/workspaces\/[^/]+\/realtime\/call$/.test(path.join("/"));
+  const upstreamSignal = isConversationGeneration
+    ? request.signal
+    : AbortSignal.timeout(
+        isRealtimeCall ? 60_000
+          : (contentType?.includes("multipart/form-data") || isGoogleDriveImport) ? 120_000
+          : 30_000,
+      );
 
   try {
     const response = await fetch(upstreamUrl, {
@@ -47,7 +53,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       headers,
       body,
       cache: "no-store",
-      signal: timeoutSignal
+      signal: upstreamSignal
     });
     const payload = await response.arrayBuffer();
     const responseHeaders = new Headers();

@@ -8,14 +8,14 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUser, DbSession, WorkspaceAccess, require_permission
 from app.core.security import create_access_token, create_short_lived_token, decode_typed_token, hash_password
-from app.models import AIWorkspaceConversation, AIWorkspaceMessage, AstraAttachment, AstraUserMemory, User
+from app.models import AIExecution, AIWorkspaceConversation, AIWorkspaceMessage, AstraAttachment, AstraUserMemory, User
 from app.models.billing import SubscriptionPlan, TenantSubscription
 from app.models.astra import AstraGuestUsage, AstraSsoTicket
 from app.schemas.astra import (
@@ -55,11 +55,14 @@ from app.services.astra_attachments import (
     AstraAttachmentError,
     attachment_policy,
     create_attachment,
+    current_plan_code,
     delete_attachment,
 )
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
+from app.services.astra_realtime import AstraRealtimeError, create_realtime_call
 from app.services.entitlements import ensure_plan_catalog
+from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
 settings = get_settings()
@@ -147,6 +150,9 @@ def public_config(db: DbSession) -> AstraPublicConfigRead:
         google_drive_client_id=settings.astra_google_drive_client_id if settings.astra_google_drive_enabled else "",
         google_drive_picker_api_key=settings.astra_google_drive_picker_api_key if settings.astra_google_drive_enabled else "",
         google_drive_app_id=settings.astra_google_drive_app_id if settings.astra_google_drive_enabled else "",
+        realtime_enabled=settings.astra_realtime_enabled,
+        realtime_model_label="Astra Live",
+        realtime_voice=settings.astra_realtime_voice if settings.astra_realtime_enabled else "",
         business_os_base_url=settings.astra_business_os_base_url.rstrip("/"),
         plans=_astra_plans(db),
     )
@@ -251,6 +257,82 @@ def _memory_read(item: AstraUserMemory) -> AstraMemoryRead:
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
+
+
+
+
+@router.post("/workspaces/{workspace}/realtime/call")
+async def create_live_voice_call(
+    request: Request,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> Response:
+    plan_code = current_plan_code(db, access.membership.tenant_id)
+    if plan_code not in set(settings.astra_realtime_allowed_plan_codes):
+        raise HTTPException(status_code=403, detail="Astra Live Voice is not included in the current plan")
+    try:
+        offer_sdp = (await request.body()).decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=422, detail="Invalid realtime session offer") from exc
+    try:
+        ensure_quota_available(db, tenant_id=access.membership.tenant_id, resource="ai_credits_monthly")
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=429, detail="Astra credits are exhausted for the current billing period") from exc
+
+    reservation = AIExecution(
+        tenant_id=access.membership.tenant_id,
+        requested_by_user_id=access.user.id,
+        idempotency_key=f"astra-realtime-{uuid4()}",
+        task_type="astra.realtime.voice",
+        status="running",
+        input_hash=hashlib.sha256(offer_sdp.encode("utf-8")).hexdigest(),
+        input_preview="Astra Live Voice WebRTC session",
+        input_characters=len(offer_sdp),
+        safety_classification="realtime_audio",
+        external_actions_allowed=False,
+        started_at=datetime.now(UTC),
+        execution_metadata={
+            "surface": "astra-live-voice",
+            "plan_code": plan_code,
+            "model": settings.astra_realtime_model,
+            "voice": settings.astra_realtime_voice,
+            "raw_audio_persisted": False,
+        },
+    )
+    db.add(reservation)
+    db.commit()
+    db.refresh(reservation)
+    try:
+        answer = await create_realtime_call(offer_sdp=offer_sdp, user_id=access.user.id, settings=settings)
+    except AstraRealtimeError as exc:
+        reservation.status = "failed"
+        reservation.error_message = str(exc)[:500]
+        reservation.completed_at = datetime.now(UTC)
+        db.add(reservation)
+        db.commit()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    reservation.status = "completed"
+    reservation.output_data = {"session_created": True, "provider_request_id": answer.request_id}
+    reservation.completed_at = datetime.now(UTC)
+    db.add(reservation)
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="astra.realtime.session.created",
+        resource_type="astra_realtime_session",
+        metadata={
+            "plan_code": plan_code,
+            "model": settings.astra_realtime_model,
+            "voice": settings.astra_realtime_voice,
+            "provider_request_id": answer.request_id,
+            "raw_audio_persisted": False,
+            "execution_id": reservation.id,
+        },
+    )
+    db.commit()
+    return Response(content=answer.sdp, media_type="application/sdp", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/workspaces/{workspace}/attachment-policy", response_model=AstraAttachmentPolicyRead)

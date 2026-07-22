@@ -1858,3 +1858,114 @@
 }
 
 .sourceActive { display: inline-flex; align-items: center; gap: 6px; width: fit-content; margin: 6px 0 0; padding: 6px 9px; border: 1px solid rgba(43, 111, 238, .24); border-radius: 999px; background: rgba(43, 111, 238, .08); color: var(--astra-accent, #2b6fee); font-size: 11px; font-weight: 700; }
+
+/* Astra run engine: stop, edit/resend and factual paid-plan activity */
+.stopButton {
+  background: #2f2a26;
+  box-shadow: 0 0 0 3px rgba(47, 42, 38, 0.08);
+  opacity: 1 !important;
+}
+
+.stopButton:hover {
+  background: #1f1c19;
+}
+
+.editMessageButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  border-radius: 7px;
+  padding: 3px 6px;
+  color: #766e65;
+  font-size: 9px;
+  font-weight: 650;
+  opacity: 0;
+  transition: opacity 130ms ease, background 130ms ease;
+}
+
+.userMessage:hover .editMessageButton,
+.editMessageButton:focus-visible {
+  opacity: 1;
+}
+
+.editMessageButton:hover {
+  background: rgba(255, 255, 255, 0.58);
+  color: #3d3833;
+}
+
+.activityTimeline {
+  display: grid;
+  gap: 8px;
+  min-width: min(440px, 72vw);
+  padding: 2px 0 0;
+}
+
+.activityTimeline > div {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  color: #8b837a;
+}
+
+.activityTimeline > div > span {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 999px;
+  background: #c9c1b8;
+}
+
+.activityTimeline > div > div {
+  display: grid;
+  gap: 2px;
+}
+
+.activityTimeline b {
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.activityTimeline small {
+  color: #978f87;
+  font-size: 9px;
+}
+
+.activityTimeline .activityCurrent {
+  color: #3f3933;
+}
+
+.activityTimeline .activityCurrent > span {
+  background: var(--astra-accent);
+  box-shadow: 0 0 0 0 rgba(177, 87, 59, 0.28);
+  animation: astraGenerationPulse 1.4s infinite;
+}
+
+.incompleteCodeNotice {
+  border-bottom: 1px solid #3c3834;
+  background: #352f2a;
+  padding: 9px 13px;
+  color: #f2c9b9;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.codeBlock header button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+@media (hover: none) {
+  .editMessageButton {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .activityTimeline {
+    min-width: 0;
+    width: 100%;
+  }
+}

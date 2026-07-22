@@ -14,6 +14,7 @@ import { List } from "@phosphor-icons/react/List";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { Microphone } from "@phosphor-icons/react/Microphone";
 import { PaintBrush } from "@phosphor-icons/react/PaintBrush";
+import { PencilSimple } from "@phosphor-icons/react/PencilSimple";
 import { Paperclip } from "@phosphor-icons/react/Paperclip";
 import { Plus } from "@phosphor-icons/react/Plus";
 import { Sparkle } from "@phosphor-icons/react/Sparkle";
@@ -45,6 +46,9 @@ type AstraConfig = {
   google_drive_client_id: string;
   google_drive_picker_api_key: string;
   google_drive_app_id: string;
+  realtime_enabled: boolean;
+  realtime_model_label: string;
+  realtime_voice: string;
   business_os_base_url: string;
   plans: AstraPlan[];
 };
@@ -130,12 +134,36 @@ type SpeechRecognitionLike = {
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 type MicrophoneAction = "dictation" | "live";
-type GenerationStage = "idle" | "connecting" | "generating" | "finalizing";
-
 type MicrophoneNotice = {
   action: MicrophoneAction;
   title: string;
   body: string;
+};
+
+type AstraRunEvent = {
+  code: string;
+  label: string;
+  category: string;
+  detail?: string | null;
+  at: string;
+};
+
+type AstraRunRead = {
+  run_id: string;
+  status: string;
+  cancel_requested: boolean;
+  plan_code?: string | null;
+  mode: string;
+  events: AstraRunEvent[];
+};
+
+type RealtimeServerEvent = {
+  type?: string;
+  item_id?: string;
+  response_id?: string;
+  delta?: string;
+  transcript?: string;
+  error?: { message?: string };
 };
 
 type AstraAccount = {
@@ -268,14 +296,20 @@ function messageAttachments(metadata?: Record<string, unknown>): AstraAttachment
   });
 }
 
+function responseDetail(payload: unknown, fallback: string): string {
+  if (!payload || typeof payload !== "object" || !("detail" in payload)) return fallback;
+  const detail = (payload as { detail?: unknown }).detail;
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (detail && typeof detail === "object" && "message" in detail) {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string" && message.trim()) return message;
+  }
+  return fallback;
+}
+
 async function readJson<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const detail = payload && typeof payload === "object" && "detail" in payload
-      ? String((payload as { detail?: unknown }).detail ?? "Request failed")
-      : `Request failed (${response.status})`;
-    throw new Error(detail);
-  }
+  if (!response.ok) throw new Error(responseDetail(payload, `Request failed (${response.status})`));
   return payload as T;
 }
 
@@ -370,13 +404,27 @@ export function AstraChat() {
   const [microphoneNotice, setMicrophoneNotice] = useState<MicrophoneNotice | null>(null);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [companyBrainSelected, setCompanyBrainSelected] = useState(false);
-  const [generationStage, setGenerationStage] = useState<GenerationStage>("idle");
-  const [generationSeconds, setGenerationSeconds] = useState(0);
+  const [runEvents, setRunEvents] = useState<AstraRunEvent[]>([]);
+  const [stoppingGeneration, setStoppingGeneration] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveVoiceRef = useRef(false);
   const dictationBaseRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const runPollRef = useRef<number | null>(null);
+  const conversationIdRef = useRef<string | null>(null);
+  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  const liveMediaRef = useRef<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const liveUserTranscriptRef = useRef("");
+  const liveAssistantTranscriptRef = useRef("");
+  const liveUserMessageIdRef = useRef<string | null>(null);
+  const liveAssistantMessageIdRef = useRef<string | null>(null);
+  const liveTurnPersistedRef = useRef(false);
 
   const loadConversations = useCallback(async (workspaceSlug: string) => {
     const items = await fetchJson<ConversationSummary[]>(
@@ -499,16 +547,8 @@ export function AstraChat() {
   }, [sourceMenuOpen]);
 
   useEffect(() => {
-    if (!sending) {
-      setGenerationSeconds(0);
-      return;
-    }
-    const startedAt = Date.now();
-    const update = () => setGenerationSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    update();
-    const timer = window.setInterval(update, 1000);
-    return () => window.clearInterval(timer);
-  }, [sending]);
+    conversationIdRef.current = conversationId;
+  }, [conversationId]);
 
   useEffect(() => {
     if (sessionStatus !== "authenticated" || !account) return;
@@ -560,35 +600,67 @@ export function AstraChat() {
     setAuthOpen(true);
   }
 
+  function stopRunPolling() {
+    if (runPollRef.current != null) {
+      window.clearInterval(runPollRef.current);
+      runPollRef.current = null;
+    }
+  }
+
+  function startRunPolling(runId: string, workspaceSlug: string) {
+    stopRunPolling();
+    const poll = async () => {
+      try {
+        const run = await fetchJson<AstraRunRead>(
+          `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/intelligence/workspace/runs/${encodeURIComponent(runId)}`,
+        );
+        setRunEvents(run.events ?? []);
+        if (["completed", "cancelled", "failed"].includes(run.status)) stopRunPolling();
+      } catch {
+        // Progress is supplemental; the primary response request remains authoritative.
+      }
+    };
+    void poll();
+    runPollRef.current = window.setInterval(() => void poll(), 800);
+  }
+
+  const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
+    if (!account) throw new Error("Sign in to continue.");
+    const existing = conversationIdRef.current;
+    if (existing) return existing;
+    const intelligenceBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence`;
+    const created = await fetchJson<ConversationSummary>(`${intelligenceBase}/workspace/conversations`, {
+      method: "POST",
+      signal,
+      body: JSON.stringify({
+        title: input.length > 72 ? `${input.slice(0, 69)}...` : input,
+        mode: "chat",
+        metadata: { surface: "astra-ai", persistent_history: true, external_actions_requested: false }
+      })
+    });
+    conversationIdRef.current = created.id;
+    setConversationId(created.id);
+    return created.id;
+  }, [account]);
+
   const sendAuthenticated = useCallback(async (
     input: string,
     selectedAttachments: AstraAttachment[] = [],
     extraMetadata: Record<string, unknown> = {},
+    signal?: AbortSignal,
+    runId?: string,
   ): Promise<UiMessage> => {
     if (!account) {
       requireAuth(input);
       throw new Error("Sign in to continue.");
     }
     const intelligenceBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence`;
-    setGenerationStage("connecting");
-    let activeConversationId = conversationId;
-    if (!activeConversationId) {
-      const created = await fetchJson<ConversationSummary>(`${intelligenceBase}/workspace/conversations`, {
-        method: "POST",
-        body: JSON.stringify({
-          title: input.length > 72 ? `${input.slice(0, 69)}...` : input,
-          mode: "chat",
-          metadata: { surface: "astra-ai", persistent_history: true, external_actions_requested: false }
-        })
-      });
-      activeConversationId = created.id;
-      setConversationId(created.id);
-    }
-    setGenerationStage("generating");
+    const activeConversationId = await ensureConversation(input, signal);
     const turn = await fetchJson<TurnRead>(
       `${intelligenceBase}/workspace/conversations/${encodeURIComponent(activeConversationId)}/messages`,
       {
         method: "POST",
+        signal,
         body: JSON.stringify({
           content: input,
           use_company_brain: companyBrainSelected,
@@ -600,12 +672,12 @@ export function AstraChat() {
             external_actions_requested: false,
             conversational_mode: true,
             agent_mode: agentMode,
+            ...(runId ? { astra_run_id: runId } : {}),
             ...extraMetadata,
           }
         })
       }
     );
-    setGenerationStage("finalizing");
     const assistant: UiMessage = {
       id: turn.assistant_message.id,
       role: "assistant",
@@ -622,11 +694,11 @@ export function AstraChat() {
     }
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, buildAccount, companyBrainSelected, conversationId, loadConversations, session]);
+  }, [account, agentMode, buildAccount, companyBrainSelected, ensureConversation, loadConversations, session]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
-    options: { hiddenUser?: boolean; speakResponse?: boolean } = {},
+    options: { hiddenUser?: boolean } = {},
   ): Promise<UiMessage | null> => {
     const input = rawInput.trim();
     if (!input || sending) return null;
@@ -649,25 +721,29 @@ export function AstraChat() {
     }
     setComposer("");
     setSending(true);
-    setGenerationStage("connecting");
-    setGenerationSeconds(0);
+    setStoppingGeneration(false);
+    setRunEvents([]);
     setError(null);
     setSourceMenuOpen(false);
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+    const runId = sessionStatus === "authenticated" ? crypto.randomUUID() : null;
+    activeRunIdRef.current = runId;
+    if (runId && account) startRunPolling(runId, account.workspace.slug);
     try {
       let assistant: UiMessage;
       if (sessionStatus === "guest") {
-        setGenerationStage("generating");
-        const result = await fetchJson<{
+            const result = await fetchJson<{
           answer: string;
           guest_responses_remaining: number;
           credits_used: number;
           truncated: boolean;
         }>("/api/astra/guest", {
           method: "POST",
+          signal: controller.signal,
           body: JSON.stringify({ prompt: input, guest_key: getGuestKey() })
         });
-        setGenerationStage("finalizing");
-        assistant = {
+            assistant = {
           id: `assistant-${Date.now()}`,
           role: "assistant",
           text: result.answer,
@@ -677,31 +753,54 @@ export function AstraChat() {
         setGuestUsed(true);
         storeGuestTranscript({ prompt: input, answer: result.answer });
       } else {
-        assistant = await sendAuthenticated(input, selectedAttachments, {
-          ui_hidden: options.hiddenUser === true,
-          live_voice: options.speakResponse === true,
-        });
+        assistant = await sendAuthenticated(
+          input,
+          selectedAttachments,
+          { ui_hidden: options.hiddenUser === true },
+          controller.signal,
+          runId ?? undefined,
+        );
       }
       setAttachments([]);
-      if (options.speakResponse) speakAssistant(assistant.text);
       return assistant;
     } catch (caught) {
+      if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return null;
       const message = friendlyRequestError(caught);
       setError(message);
       if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
-      if (options.speakResponse) {
-        setVoiceStatus("listening");
-        window.setTimeout(() => startLiveListening(), 250);
-      }
       return null;
     } finally {
+      if (activeAbortRef.current === controller) activeAbortRef.current = null;
+      activeRunIdRef.current = null;
+      stopRunPolling();
       setSending(false);
-      setGenerationStage("idle");
+      setStoppingGeneration(false);
     }
-  }, [attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
+  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
+
+  async function stopGeneration() {
+    if (!sending) return;
+    setStoppingGeneration(true);
+    const runId = activeRunIdRef.current;
+    if (runId && account) {
+      const cancel = fetchJson<AstraRunRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/runs/${encodeURIComponent(runId)}/cancel`,
+        { method: "POST", body: "{}" },
+      ).catch(() => null);
+      await Promise.race([cancel, new Promise((resolve) => window.setTimeout(resolve, 700))]);
+    }
+    activeAbortRef.current?.abort();
+    stopRunPolling();
+    setSending(false);
+    setStoppingGeneration(false);
+  }
 
   async function sendMessage() {
+    if (sending) {
+      await stopGeneration();
+      return;
+    }
     const input = composer.trim() || (attachments.length ? "Analyze the attached file carefully and explain the important findings." : "");
     await sendPrompt(input);
   }
@@ -935,7 +1034,6 @@ export function AstraChat() {
       setError("Voice typing is not supported in this browser. Use current Chrome, Edge, or Safari.");
       return;
     }
-    window.speechSynthesis?.cancel();
     const recognition = new Constructor();
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -979,110 +1077,210 @@ export function AstraChat() {
     liveVoiceRef.current = false;
     setLiveVoice(false);
     setVoiceStatus("idle");
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    window.speechSynthesis?.cancel();
+    dataChannelRef.current?.close();
+    dataChannelRef.current = null;
+    peerConnectionRef.current?.close();
+    peerConnectionRef.current = null;
+    liveMediaRef.current?.getTracks().forEach((track) => track.stop());
+    liveMediaRef.current = null;
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+      remoteAudioRef.current.remove();
+      remoteAudioRef.current = null;
+    }
+    liveUserTranscriptRef.current = "";
+    liveAssistantTranscriptRef.current = "";
+    liveUserMessageIdRef.current = null;
+    liveAssistantMessageIdRef.current = null;
+    liveTurnPersistedRef.current = false;
   }
 
-  function speakAssistant(text: string) {
-    if (!liveVoiceRef.current || typeof window === "undefined" || !("speechSynthesis" in window)) {
-      setVoiceStatus("idle");
-      return;
-    }
-    const clean = text
-      .replace(/```[\s\S]*?```/g, " Code block available in the chat. ")
-      .replace(/[*#>`_\[\]()]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!clean) {
-      startLiveListening();
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(clean.slice(0, 5000));
-    utterance.lang = navigator.language || "en-US";
-    utterance.rate = 1;
-    utterance.onstart = () => setVoiceStatus("speaking");
-    utterance.onend = () => {
-      if (liveVoiceRef.current) window.setTimeout(() => startLiveListening(), 250);
-    };
-    utterance.onerror = () => {
-      if (liveVoiceRef.current) window.setTimeout(() => startLiveListening(), 250);
-    };
-    window.speechSynthesis.speak(utterance);
+  function upsertVoiceMessage(id: string, role: "user" | "assistant", text: string) {
+    if (!text.trim()) return;
+    setMessages((current) => {
+      const index = current.findIndex((item) => item.id === id);
+      const next: UiMessage = { id, role, text: text.trim(), metadata: { realtime: true, surface: "astra-live-voice" } };
+      if (index < 0) return [...current, next];
+      return current.map((item, itemIndex) => itemIndex === index ? next : item);
+    });
   }
 
-  function startLiveListening() {
-    if (!liveVoiceRef.current || sending) return;
-    const Constructor = recognitionConstructor();
-    if (!Constructor) {
-      setError("Live voice requires browser speech recognition support. Use current Chrome, Edge, or Safari.");
-      stopLiveVoice();
+  async function persistRealtimeTurn() {
+    if (liveTurnPersistedRef.current || !account) return;
+    const activeConversationId = conversationIdRef.current;
+    const userText = liveUserTranscriptRef.current.trim();
+    const assistantText = liveAssistantTranscriptRef.current.trim();
+    if (!activeConversationId || !userText || !assistantText) return;
+    liveTurnPersistedRef.current = true;
+    try {
+      await fetchJson<PersistedMessage[]>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/conversations/${encodeURIComponent(activeConversationId)}/voice-transcript`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            user_text: userText,
+            assistant_text: assistantText,
+            metadata: {
+              realtime_model: config?.realtime_model_label ?? "Astra Live",
+              realtime_voice: config?.realtime_voice ?? "",
+            },
+          }),
+        },
+      );
+      await loadConversations(account.workspace.slug);
+    } catch {
+      liveTurnPersistedRef.current = false;
+    }
+  }
+
+  function handleRealtimeEvent(event: RealtimeServerEvent) {
+    const type = event.type ?? "";
+    if (type === "session.created" || type === "session.updated") {
+      setVoiceStatus("listening");
       return;
     }
-    recognitionRef.current?.abort();
-    const recognition = new Constructor();
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.lang = navigator.language || "en-US";
-    let finalText = "";
-    recognition.onresult = (event) => {
-      let interim = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        const result = event.results[index];
-        if (result.isFinal) finalText += result[0].transcript;
-        else interim += result[0].transcript;
-      }
-      setComposer([finalText.trim(), interim.trim()].filter(Boolean).join(" "));
-    };
-    recognition.onerror = (event) => {
-      if (!liveVoiceRef.current) return;
-      if (event.error === "no-speech") window.setTimeout(() => startLiveListening(), 300);
-      else if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        setMicrophoneNotice({
-          action: "live",
-          title: "Microphone permission is blocked",
-          body: "Allow microphone access for astraai.pro in your browser, then press Retry.",
-        });
-        stopLiveVoice();
-      } else if (event.error !== "aborted") {
-        setError("Live voice stopped unexpectedly. Check your microphone and try again.");
-        stopLiveVoice();
-      }
-    };
-    recognition.onend = () => {
-      recognitionRef.current = null;
-      const transcript = finalText.trim();
-      if (!liveVoiceRef.current) return;
-      if (!transcript) {
-        window.setTimeout(() => startLiveListening(), 300);
-        return;
-      }
-      setComposer("");
+    if (type === "input_audio_buffer.speech_started") {
+      setVoiceStatus("listening");
+      liveUserTranscriptRef.current = "";
+      liveAssistantTranscriptRef.current = "";
+      liveUserMessageIdRef.current = null;
+      liveAssistantMessageIdRef.current = null;
+      liveTurnPersistedRef.current = false;
+      return;
+    }
+    if (type === "input_audio_buffer.speech_stopped") {
       setVoiceStatus("thinking");
-      void sendPrompt(transcript, { speakResponse: true });
-    };
-    recognitionRef.current = recognition;
-    setVoiceStatus("listening");
-    recognition.start();
+      return;
+    }
+    if (type === "conversation.item.input_audio_transcription.completed") {
+      const transcript = (event.transcript ?? "").trim();
+      if (!transcript) return;
+      liveUserTranscriptRef.current = transcript;
+      const id = liveUserMessageIdRef.current ?? `voice-user-${event.item_id ?? crypto.randomUUID()}`;
+      liveUserMessageIdRef.current = id;
+      upsertVoiceMessage(id, "user", transcript);
+      void persistRealtimeTurn();
+      return;
+    }
+    if (type === "response.output_audio_transcript.delta") {
+      const delta = event.delta ?? "";
+      if (!delta) return;
+      setVoiceStatus("speaking");
+      liveAssistantTranscriptRef.current += delta;
+      const id = liveAssistantMessageIdRef.current ?? `voice-assistant-${event.item_id ?? event.response_id ?? crypto.randomUUID()}`;
+      liveAssistantMessageIdRef.current = id;
+      upsertVoiceMessage(id, "assistant", liveAssistantTranscriptRef.current);
+      return;
+    }
+    if (type === "response.output_audio_transcript.done") {
+      const transcript = (event.transcript ?? liveAssistantTranscriptRef.current).trim();
+      if (transcript) {
+        liveAssistantTranscriptRef.current = transcript;
+        const id = liveAssistantMessageIdRef.current ?? `voice-assistant-${event.item_id ?? event.response_id ?? crypto.randomUUID()}`;
+        liveAssistantMessageIdRef.current = id;
+        upsertVoiceMessage(id, "assistant", transcript);
+      }
+      void persistRealtimeTurn();
+      return;
+    }
+    if (type === "response.done") {
+      setVoiceStatus("listening");
+      void persistRealtimeTurn();
+      return;
+    }
+    if (type === "error") {
+      setError(event.error?.message || "Astra Live Voice encountered a realtime error.");
+      stopLiveVoice();
+    }
   }
 
-  async function startLiveVoice(permissionGranted = false) {
-    if (sessionStatus !== "authenticated") {
+  async function startLiveVoice(_permissionGranted = false) {
+    if (sessionStatus !== "authenticated" || !account) {
       requireAuth(composer);
       return;
     }
-    if (!permissionGranted && !(await ensureMicrophonePermission("live"))) return;
-    const Constructor = recognitionConstructor();
-    if (!Constructor || typeof window === "undefined" || !("speechSynthesis" in window)) {
-      setError("Live voice is not supported in this browser. Use current Chrome, Edge, or Safari.");
+    if (!config?.realtime_enabled) {
+      setError("Astra Live Voice is not enabled on the server yet.");
+      return;
+    }
+    if (typeof RTCPeerConnection === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setError("Live Voice requires a current WebRTC-capable browser over HTTPS.");
       return;
     }
     stopRecognition();
-    liveVoiceRef.current = true;
-    setLiveVoice(true);
-    setVoiceStatus("listening");
-    startLiveListening();
+    setError(null);
+    setVoiceStatus("thinking");
+    try {
+      const activeConversationId = await ensureConversation("Astra Live Voice conversation");
+      conversationIdRef.current = activeConversationId;
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      liveMediaRef.current = stream;
+      const peer = new RTCPeerConnection();
+      peerConnectionRef.current = peer;
+      const audio = document.createElement("audio");
+      audio.autoplay = true;
+      audio.setAttribute("aria-hidden", "true");
+      document.body.appendChild(audio);
+      remoteAudioRef.current = audio;
+      peer.ontrack = (event) => {
+        audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+        void audio.play().catch(() => undefined);
+      };
+      stream.getAudioTracks().forEach((track) => peer.addTrack(track, stream));
+      const channel = peer.createDataChannel("oai-events");
+      dataChannelRef.current = channel;
+      channel.addEventListener("open", () => setVoiceStatus("listening"));
+      channel.addEventListener("message", (message) => {
+        try {
+          handleRealtimeEvent(JSON.parse(String(message.data)) as RealtimeServerEvent);
+        } catch {
+          // Ignore malformed supplemental events; WebRTC audio remains authoritative.
+        }
+      });
+      channel.addEventListener("close", () => {
+        if (liveVoiceRef.current) stopLiveVoice();
+      });
+      peer.addEventListener("connectionstatechange", () => {
+        if (["failed", "disconnected", "closed"].includes(peer.connectionState) && liveVoiceRef.current) {
+          setError("Astra Live Voice connection ended. Start Live Voice again to reconnect.");
+          stopLiveVoice();
+        }
+      });
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      const response = await fetch(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/call`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/sdp" },
+          body: offer.sdp ?? "",
+          cache: "no-store",
+        },
+      );
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
+        throw new Error(typeof payload?.detail === "string" ? payload.detail : "Astra Live Voice session could not start.");
+      }
+      const answerSdp = await response.text();
+      await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
+      liveVoiceRef.current = true;
+      setLiveVoice(true);
+      setVoiceStatus("listening");
+    } catch (caught) {
+      const microphoneDetail = microphoneErrorMessage(caught);
+      if (caught instanceof DOMException && ["NotAllowedError", "SecurityError", "NotFoundError", "NotReadableError"].includes(caught.name)) {
+        setMicrophoneNotice({ action: "live", ...microphoneDetail });
+      } else {
+        setError(caught instanceof Error ? caught.message : "Astra Live Voice could not start.");
+      }
+      stopLiveVoice();
+    }
   }
 
   async function toggleLiveVoice() {
@@ -1099,6 +1297,17 @@ export function AstraChat() {
     setMicrophoneNotice(null);
     if (action === "dictation") await startDictation();
     else await startLiveVoice();
+  }
+
+  function editUserMessage(index: number) {
+    const message = messages[index];
+    if (!message || message.role !== "user") return;
+    if (sending) void stopGeneration();
+    setComposer(message.text);
+    window.setTimeout(() => {
+      composerRef.current?.focus();
+      composerRef.current?.setSelectionRange(message.text.length, message.text.length);
+    }, 0);
   }
 
   function regenerateMessage(index: number) {
@@ -1123,7 +1332,9 @@ export function AstraChat() {
 
   useEffect(() => () => {
     recognitionRef.current?.abort();
-    window.speechSynthesis?.cancel();
+    activeAbortRef.current?.abort();
+    stopRunPolling();
+    stopLiveVoice();
   }, []);
 
   async function submitAuth(event: FormEvent) {
@@ -1247,6 +1458,7 @@ export function AstraChat() {
   const creditsRemaining = account?.creditsRemaining == null ? null : account.creditsRemaining * creditsPer;
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
+  const showDetailedProgress = sessionStatus === "authenticated" && account?.workspace.plan_code !== "astra_free";
 
   return (
     <main className={styles.shell}>
@@ -1309,7 +1521,7 @@ export function AstraChat() {
             <div className={styles.welcome}>
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
-                <textarea rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                <textarea ref={composerRef} rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
@@ -1338,11 +1550,11 @@ export function AstraChat() {
                         <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Available with upgraded Astra plans</small></span></button>
                       </div> : null}
                     </div>
-                    <button type="button" className={styles.sendButton} disabled={(!composer.trim() && !attachments.length) || sending || uploadingAttachment} onClick={() => void sendMessage()} aria-label="Send message"><ArrowUp size={19} weight="bold" /></button>
+                    <button type="button" className={`${styles.sendButton} ${sending ? styles.stopButton : ""}`} disabled={sending ? stoppingGeneration : ((!composer.trim() && !attachments.length) || uploadingAttachment)} onClick={() => void sendMessage()} aria-label={sending ? "Stop generating" : "Send message"} title={sending ? "Stop generating" : "Send message"}>{sending ? <StopCircle size={19} weight="fill" /> : <ArrowUp size={19} weight="bold" />}</button>
                   </div>
                 </div>
               </div>
-              {liveVoice ? <div className={styles.voiceStatus}><span className={styles.voicePulse} /><strong>{voiceStatus === "listening" ? "Listening…" : voiceStatus === "thinking" ? "Astra is thinking…" : voiceStatus === "speaking" ? "Astra is speaking…" : "Live voice ready"}</strong><small>Your transcript is saved; Astra does not store raw browser audio.</small></div> : null}
+              {liveVoice ? <div className={styles.voiceStatus}><span className={styles.voicePulse} /><strong>{voiceStatus === "listening" ? "Listening…" : voiceStatus === "thinking" ? "Astra is thinking…" : voiceStatus === "speaking" ? "Astra is speaking…" : "Live voice ready"}</strong><small>Realtime speech-to-speech · transcript saved · raw audio is not stored by Astra.</small></div> : null}
               <div className={styles.quickActions}>{[
                 ["Write", "Help me write something clear and professional."],
                 ["Learn", "Teach me a topic step by step."],
@@ -1358,14 +1570,14 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /> : <p>{message.text}</p>}
+                    {message.role === "assistant" ? <AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
-                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong><div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{generationStage === "connecting" ? "Connecting to Astra…" : generationStage === "finalizing" ? "Formatting the response…" : "Generating your response…"}</b><small>{generationSeconds}s elapsed · no fixed response timer</small></div></div></div></article> : null}
+                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong>{showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>}</div></article> : null}
                 <div ref={messagesEndRef} />
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
-                <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
+                <textarea ref={composerRef} rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.threadTools}>
@@ -1378,8 +1590,8 @@ export function AstraChat() {
                     </div> : null}
                   </div>
                   <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
-                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : "Start live voice"} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
-                  <button type="button" className={styles.sendButton} disabled={(!composer.trim() && !attachments.length) || sending || uploadingAttachment} onClick={() => void sendMessage()}><ArrowUp size={18} weight="bold" /></button>
+                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : config?.realtime_enabled ? "Start realtime live voice" : "Live voice setup required"} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
+                  <button type="button" className={`${styles.sendButton} ${sending ? styles.stopButton : ""}`} disabled={sending ? stoppingGeneration : ((!composer.trim() && !attachments.length) || uploadingAttachment)} onClick={() => void sendMessage()} aria-label={sending ? "Stop generating" : "Send message"} title={sending ? "Stop generating" : "Send message"}>{sending ? <StopCircle size={18} weight="fill" /> : <ArrowUp size={18} weight="bold" />}</button>
                 </div>
               </div></div>
             </div>

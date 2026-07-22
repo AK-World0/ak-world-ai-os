@@ -171,8 +171,16 @@ function renderText(value: string, segmentIndex: number): ReactNode[] {
   return output;
 }
 
+function normalizeLanguageLabel(language: string): { label: string; explicitlyIncomplete: boolean } {
+  const explicitlyIncomplete = /(?:-|_)incomplete$/i.test(language.trim());
+  const label = language.trim().replace(/(?:-|_)incomplete$/i, "") || "code";
+  return { label, explicitlyIncomplete };
+}
+
 function CodeBlock({ value, language, unclosed }: { value: string; language: string; unclosed: boolean }) {
   const [copied, setCopied] = useState(false);
+  const normalized = normalizeLanguageLabel(language);
+  const incomplete = unclosed || normalized.explicitlyIncomplete;
 
   async function copyCode() {
     await navigator.clipboard.writeText(value);
@@ -185,7 +193,8 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
       javascript: "js", js: "js", typescript: "ts", ts: "ts", tsx: "tsx", jsx: "jsx",
       python: "py", py: "py", html: "html", css: "css", json: "json", bash: "sh", shell: "sh",
     };
-    const extension = extensions[language.toLowerCase()] ?? "txt";
+    if (incomplete) return;
+    const extension = extensions[normalized.label.toLowerCase()] ?? "txt";
     const blob = new Blob([value], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -198,12 +207,13 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
   return (
     <section className={styles.codeBlock}>
       <header>
-        <span>{language || "code"}{unclosed ? " · incomplete" : ""}</span>
+        <span>{normalized.label}{incomplete ? " · incomplete legacy response" : ""}</span>
         <div>
-          <button type="button" onClick={downloadCode} aria-label="Download code"><DownloadSimple size={15} /> Download</button>
+          <button type="button" onClick={downloadCode} disabled={incomplete} aria-label={incomplete ? "Incomplete code cannot be downloaded" : "Download code"}><DownloadSimple size={15} /> Download</button>
           <button type="button" onClick={() => void copyCode()} aria-label="Copy code">{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "Copied" : "Copy"}</button>
         </div>
       </header>
+      {incomplete ? <div className={styles.incompleteCodeNotice}>This older response ended before the file was complete. Use Try again to generate a validated replacement.</div> : null}
       <pre><code>{value}</code></pre>
     </section>
   );
@@ -211,7 +221,8 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
 
 export function AstraMessage({ text, truncated = false, onRegenerate, onContinue }: Props) {
   const segments = useMemo(() => splitFences(text), [text]);
-  const visibleTruncated = truncated || text.includes("[CONTINUATION_REQUIRED]");
+  const hasIncompleteCode = segments.some((segment) => segment.type === "code" && (segment.unclosed || normalizeLanguageLabel(segment.language).explicitlyIncomplete));
+  const visibleTruncated = (truncated || text.includes("[CONTINUATION_REQUIRED]")) && !hasIncompleteCode;
   const [copied, setCopied] = useState(false);
 
   async function copyMessage() {
@@ -228,7 +239,7 @@ export function AstraMessage({ text, truncated = false, onRegenerate, onContinue
       <div className={styles.messageActions}>
         <button type="button" onClick={() => void copyMessage()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy"}</button>
         {onRegenerate ? <button type="button" onClick={onRegenerate}><ArrowClockwise size={14} /> Try again</button> : null}
-        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Resume interrupted response</button> : null}
+        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Resume response</button> : null}
       </div>
     </div>
   );

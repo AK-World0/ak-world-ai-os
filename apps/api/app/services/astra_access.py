@@ -88,10 +88,14 @@ def ensure_astra_runtime_policy(db: Session, tenant: Tenant) -> None:
     )
     if policy is None:
         return
-    policy.max_output_tokens = settings.astra_personal_max_output_tokens
+    runtime_output_ceiling = max(
+        settings.astra_personal_max_output_tokens,
+        settings.astra_code_repair_max_output_tokens,
+    )
+    policy.max_output_tokens = runtime_output_ceiling
     model = db.get(AIModelCatalog, policy.primary_model_id)
     if model is not None:
-        model.max_output_tokens = max(model.max_output_tokens, settings.astra_personal_max_output_tokens)
+        model.max_output_tokens = max(model.max_output_tokens, runtime_output_ceiling)
     metadata = dict(policy.policy_metadata or {})
     metadata.update({"surface": "astra-ai", "identity": "Astra AI", "multimodal_read_only": True})
     policy.policy_metadata = metadata
