@@ -22,6 +22,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   headers.set("Authorization", `Bearer ${token}`);
   const contentType = request.headers.get("content-type");
   if (contentType) headers.set("Content-Type", contentType);
+  const googleDriveToken = request.headers.get("x-astra-google-drive-token");
+  if (googleDriveToken) headers.set("X-Astra-Google-Drive-Token", googleDriveToken);
 
   const method = request.method.toUpperCase();
   if (method !== "GET" && method !== "HEAD") {
@@ -33,9 +35,11 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
 
   const isConversationGeneration = method === "POST"
     && /^api\/v1\/workspaces\/[^/]+\/intelligence\/workspace\/conversations\/[^/]+\/messages$/.test(path.join("/"));
+  const isGoogleDriveImport = method === "POST"
+    && /^api\/v1\/astra\/workspaces\/[^/]+\/attachments\/google-drive$/.test(path.join("/"));
   const timeoutSignal = isConversationGeneration
     ? undefined
-    : AbortSignal.timeout(contentType?.includes("multipart/form-data") ? 120_000 : 30_000);
+    : AbortSignal.timeout((contentType?.includes("multipart/form-data") || isGoogleDriveImport) ? 120_000 : 30_000);
 
   try {
     const response = await fetch(upstreamUrl, {

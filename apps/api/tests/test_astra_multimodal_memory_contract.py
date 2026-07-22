@@ -57,7 +57,8 @@ def test_chat_uses_safe_markdown_code_actions_and_continuation() -> None:
     renderer = read_repo("apps/web/components/astra/astra-message.tsx")
     assert "<AstraMessage" in chat
     assert "navigator.clipboard.writeText" in renderer
-    assert "Continue generating" in renderer
+    assert "Resume interrupted response" in renderer
+    assert "Continue generating" not in renderer
     assert "dangerouslySetInnerHTML" not in renderer
     assert 'message.role === "assistant" ? <AstraMessage' in chat
 

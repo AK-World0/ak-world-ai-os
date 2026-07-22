@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -22,6 +22,7 @@ from app.schemas.astra import (
     AstraAttachmentPolicyRead,
     AstraAttachmentRead,
     AstraGoogleStartRead,
+    AstraGoogleDriveAttachmentCreate,
     AstraGuestChatRequest,
     AstraGuestChatResponse,
     AstraImportGuestRead,
@@ -57,6 +58,7 @@ from app.services.astra_attachments import (
     delete_attachment,
 )
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
+from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
 from app.services.entitlements import ensure_plan_catalog
 
 router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
@@ -141,6 +143,10 @@ def public_config(db: DbSession) -> AstraPublicConfigRead:
         * settings.astra_credits_per_standard_response,
         credits_per_standard_response=settings.astra_credits_per_standard_response,
         google_sign_in_enabled=settings.astra_google_auth_enabled,
+        google_drive_enabled=settings.astra_google_drive_enabled,
+        google_drive_client_id=settings.astra_google_drive_client_id if settings.astra_google_drive_enabled else "",
+        google_drive_picker_api_key=settings.astra_google_drive_picker_api_key if settings.astra_google_drive_enabled else "",
+        google_drive_app_id=settings.astra_google_drive_app_id if settings.astra_google_drive_enabled else "",
         business_os_base_url=settings.astra_business_os_base_url.rstrip("/"),
         plans=_astra_plans(db),
     )
@@ -299,6 +305,60 @@ async def upload_attachment(
             "byte_size": item.byte_size,
             "temporary_binary": True,
             "expires_at": item.expires_at.isoformat(),
+        },
+    )
+    db.commit()
+    db.refresh(item)
+    return _attachment_read(item)
+
+
+@router.post("/workspaces/{workspace}/attachments/google-drive", response_model=AstraAttachmentRead, status_code=status.HTTP_201_CREATED)
+def import_google_drive_attachment(
+    payload: AstraGoogleDriveAttachmentCreate,
+    db: DbSession,
+    google_drive_token: str = Header(alias="X-Astra-Google-Drive-Token", min_length=20, max_length=4096),
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraAttachmentRead:
+    policy = attachment_policy(db, access.membership.tenant_id)
+    try:
+        downloaded = download_google_drive_file(
+            access_token=google_drive_token,
+            file_id=payload.file_id,
+            requested_name=payload.name,
+            requested_mime_type=payload.mime_type,
+            resource_key=payload.resource_key,
+            image_max_bytes=policy.image_max_bytes,
+            document_max_bytes=policy.document_max_bytes,
+        )
+        item = create_attachment(
+            db,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            filename=downloaded.filename,
+            media_type=downloaded.media_type,
+            data=downloaded.data,
+        )
+    except (GoogleDriveImportError, AstraAttachmentError) as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    item.attachment_metadata = {
+        **dict(item.attachment_metadata or {}),
+        **downloaded.metadata,
+        "source": "google_drive_picker",
+    }
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="astra.attachment.google_drive_imported",
+        resource_type="astra_attachment",
+        resource_id=item.id,
+        metadata={
+            "content_type": item.content_type,
+            "byte_size": item.byte_size,
+            "temporary_binary": True,
+            "expires_at": item.expires_at.isoformat(),
+            "oauth_token_persisted": False,
         },
     )
     db.commit()

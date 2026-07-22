@@ -24,7 +24,15 @@ ASTRA_PERMISSION_CODES = {
     "ai.usage.view",
     "projects.view",
     "projects.manage",
+    "brain.retrieve",
 }
+
+
+def _sync_astra_role_permissions(db: Session, membership: Membership) -> None:
+    permission_by_code = ensure_permission_catalog(db)
+    membership.role.permissions = [permission_by_code[code] for code in sorted(ASTRA_PERMISSION_CODES)]
+    db.add(membership.role)
+    db.flush()
 
 
 def _astra_membership(db: Session, user_id: str) -> Membership | None:
@@ -94,6 +102,7 @@ def ensure_astra_personal_workspace(db: Session, user: User) -> Membership:
     existing = _astra_membership(db, user.id)
     if existing is not None:
         ensure_astra_runtime_policy(db, existing.tenant)
+        _sync_astra_role_permissions(db, existing)
         return existing
 
     ensure_plan_catalog(db)

@@ -40,6 +40,13 @@ class AstraAttachmentRead(BaseModel):
     created_at: datetime
 
 
+class AstraGoogleDriveAttachmentCreate(BaseModel):
+    file_id: str = Field(min_length=8, max_length=240, pattern=r"^[A-Za-z0-9_-]+$")
+    name: str = Field(default="Google Drive file", min_length=1, max_length=220)
+    mime_type: str = Field(default="application/octet-stream", min_length=3, max_length=255)
+    resource_key: str | None = Field(default=None, min_length=4, max_length=512, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class AstraMemoryRead(BaseModel):
     id: str
     category: str
@@ -98,5 +105,9 @@ class AstraPublicConfigRead(BaseModel):
     registered_free_credits: int
     credits_per_standard_response: int
     google_sign_in_enabled: bool
+    google_drive_enabled: bool = False
+    google_drive_client_id: str = ""
+    google_drive_picker_api_key: str = ""
+    google_drive_app_id: str = ""
     business_os_base_url: str
     plans: list[AstraPlanRead]
