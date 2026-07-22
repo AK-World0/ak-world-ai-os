@@ -183,6 +183,7 @@ class AstraRunRead(BaseModel):
     plan_code: str | None = None
     mode: str = "smart"
     events: list[AstraRunEventRead] = Field(default_factory=list)
+    partial_text: str = ""
     created_at: str | None = None
     updated_at: str | None = None
 

@@ -36,6 +36,7 @@ from app.schemas.intelligence import (
     ResearchSourceCreate,
     ResearchSourceRead,
 )
+from app.services.ai_gateway import AIGatewayError
 from app.services.audit import record_audit_event
 from app.services.entitlements import tenant_has_module
 from app.services.job_runtime import append_job_event
@@ -462,6 +463,10 @@ def create_conversation_message(
     except ResearchIntelligenceError as exc:
         finish_run(run_id or None, status="failed", detail=str(exc))
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except AIGatewayError as exc:
+        safe_detail = "Astra could not complete this response. Your credits were not consumed; please retry."
+        finish_run(run_id or None, status="failed", detail=safe_detail)
+        raise HTTPException(status_code=503, detail=safe_detail) from exc
     except Exception as exc:
         finish_run(run_id or None, status="failed", detail="Astra could not complete this run")
         raise

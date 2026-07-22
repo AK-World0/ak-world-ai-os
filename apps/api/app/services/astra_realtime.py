@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -15,9 +15,11 @@ class AstraRealtimeError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class RealtimeCallAnswer:
-    sdp: str
+class RealtimeClientSecret:
+    value: str
+    expires_at: int | None
     request_id: str | None
+    session: dict[str, Any]
 
 
 def _session_config(settings: Settings) -> dict[str, object]:
@@ -48,36 +50,57 @@ def _session_config(settings: Settings) -> dict[str, object]:
     }
 
 
-async def create_realtime_call(*, offer_sdp: str, user_id: str, settings: Settings | None = None) -> RealtimeCallAnswer:
+async def create_realtime_client_secret(
+    *,
+    user_id: str,
+    settings: Settings | None = None,
+) -> RealtimeClientSecret:
     active = settings or get_settings()
     if not active.astra_realtime_enabled:
         raise AstraRealtimeError("Astra Live Voice is not enabled")
     if not active.openai_api_key:
         raise AstraRealtimeError("Astra Live Voice provider is not configured")
-    if not offer_sdp.strip() or len(offer_sdp) > 200_000:
-        raise AstraRealtimeError("Invalid WebRTC session offer")
 
-    files = {
-        "sdp": (None, offer_sdp, "application/sdp"),
-        "session": (None, json.dumps(_session_config(active)), "application/json"),
-    }
     safety_id = hashlib.sha256(f"astra:{user_id}".encode("utf-8")).hexdigest()
     try:
         async with httpx.AsyncClient(timeout=active.astra_realtime_request_timeout_seconds) as client:
             response = await client.post(
-                f"{active.openai_api_base_url.rstrip('/')}/realtime/calls",
+                f"{active.openai_api_base_url.rstrip('/')}/realtime/client_secrets",
                 headers={
                     "Authorization": f"Bearer {active.openai_api_key}",
+                    "Content-Type": "application/json",
                     "OpenAI-Safety-Identifier": safety_id,
                 },
-                files=files,
+                json={"session": _session_config(active)},
             )
     except httpx.HTTPError as exc:
         raise AstraRealtimeError("Astra Live Voice could not reach the realtime provider") from exc
 
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise AstraRealtimeError("Realtime provider returned an unreadable token response") from exc
     if response.is_error:
-        raise AstraRealtimeError(f"Astra Live Voice session failed ({response.status_code})")
-    answer = response.text.strip()
-    if not answer.startswith("v=0"):
-        raise AstraRealtimeError("Realtime provider returned an invalid SDP answer")
-    return RealtimeCallAnswer(sdp=answer, request_id=response.headers.get("x-request-id"))
+        detail = payload.get("error") if isinstance(payload, dict) else payload
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail
+        raise AstraRealtimeError(
+            f"Astra Live Voice token request failed ({response.status_code}): {str(detail)[:300]}"
+        )
+    if not isinstance(payload, dict):
+        raise AstraRealtimeError("Realtime provider returned an invalid token response")
+    value = str(payload.get("value") or "").strip()
+    if not value:
+        raise AstraRealtimeError("Realtime provider did not return a temporary client token")
+    expires_raw = payload.get("expires_at")
+    try:
+        expires_at = int(expires_raw) if expires_raw is not None else None
+    except (TypeError, ValueError):
+        expires_at = None
+    session = payload.get("session") if isinstance(payload.get("session"), dict) else {}
+    return RealtimeClientSecret(
+        value=value,
+        expires_at=expires_at,
+        request_id=response.headers.get("x-request-id"),
+        session=session,
+    )

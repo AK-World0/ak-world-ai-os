@@ -5,7 +5,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -63,6 +63,7 @@ class AIAdapter(Protocol):
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
         image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
     ) -> AdapterResult: ...
 
 
@@ -139,6 +140,7 @@ class MockSafeTextAdapter:
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
         image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
     ) -> AdapterResult:
         if tool_config:
             raise AIGatewayError("Internal validation adapter does not execute external tools")
@@ -361,7 +363,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             capability_class="production_text",
             status="active" if active else "disabled",
             context_window=context_window,
-            max_output_tokens=max(1200, settings.astra_personal_max_output_tokens),
+            max_output_tokens=max(
+                1200,
+                settings.astra_personal_max_output_tokens,
+                settings.astra_code_repair_max_output_tokens,
+            ),
             external_provider=True,
             input_cost_microusd_per_1k=input_rate,
             output_cost_microusd_per_1k=output_rate,
@@ -441,8 +447,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
                 capability_class=selected_model.capability_class,
                 primary_model_id=selected_model.id,
                 fallback_model_ids=[internal_model.id] if selected_model.id != internal_model.id else [],
-                max_input_chars=min(settings.ai_max_input_chars, 12000),
-                max_output_tokens=700,
+                max_input_chars=settings.ai_max_input_chars,
+                max_output_tokens=max(
+                    settings.astra_personal_max_output_tokens,
+                    settings.astra_code_repair_max_output_tokens,
+                ),
                 max_cost_microusd=5_000_000,
                 enabled=True,
                 policy_metadata=metadata,
@@ -451,8 +460,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             policy.primary_model_id = selected_model.id
             policy.capability_class = selected_model.capability_class
             policy.fallback_model_ids = [internal_model.id] if selected_model.id != internal_model.id else []
-            policy.max_input_chars = min(settings.ai_max_input_chars, 12000)
-            policy.max_output_tokens = 700
+            policy.max_input_chars = settings.ai_max_input_chars
+            policy.max_output_tokens = max(
+                settings.astra_personal_max_output_tokens,
+                settings.astra_code_repair_max_output_tokens,
+            )
             policy.max_cost_microusd = 5_000_000
             policy.enabled = True
             policy.policy_metadata = {**(policy.policy_metadata or {}), **metadata}
@@ -512,6 +524,7 @@ def execute_safe_text_analysis(
     tool_config: dict[str, Any] | None = None,
     request_cost_ceiling_microusd: int | None = None,
     image_inputs: list[dict[str, str]] | None = None,
+    stream_callback: Callable[[str], None] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     if idempotency_key:
         existing = db.scalar(
@@ -612,6 +625,7 @@ def execute_safe_text_analysis(
             max_output_tokens=output_limit,
             tool_config=tool_config,
             image_inputs=image_inputs,
+            stream_callback=stream_callback,
         )
         cost = calculate_cost_microusd(
             input_tokens=result.input_tokens,

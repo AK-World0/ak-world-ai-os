@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import (
     AIExecution,
     AIWorkspaceConversation,
@@ -18,12 +19,12 @@ from app.models import (
     ResearchSession,
     ResearchSource,
 )
-from app.core.config import get_settings
 from app.services.astra_attachments import AstraAttachmentError, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_memory import relevant_memory_text, remember_user_message
-from app.services.astra_runs import emit_run_event, is_cancel_requested
 from app.services.ai_gateway import execute_safe_text_analysis
+from app.services.astra_runs import RunTextPublisher, emit_run_event, is_cancel_requested, set_run_partial_text
+from app.services.astra_web import build_astra_web_context, web_research_requested
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
 from app.services.web_search_provider import (
@@ -253,18 +254,45 @@ def _continuation_idempotency_key(root_key: str | None, root_execution_id: str, 
     return f"{source[:140]}-continue-{segment_index}-{digest}"[:180]
 
 
-def _continuation_prompt(original_request: str, combined_answer: str, segment_index: int) -> str:
-    tail = combined_answer[-12000:]
+def _clip_context(value: str, max_chars: int) -> str:
+    cleaned = value.strip()
+    if len(cleaned) <= max_chars:
+        return cleaned
+    marker = "\n...[middle context clipped safely]...\n"
+    available = max(0, max_chars - len(marker))
+    head = available // 3
+    tail = available - head
+    return cleaned[:head] + marker + cleaned[-tail:]
+
+
+def _bounded_prompt(*, header: str, original_request: str, payload_label: str, payload: str, max_chars: int) -> str:
+    safe_max = max(2000, max_chars)
+    fixed_overhead = len(header) + len(payload_label) + 64
+    usable = max(1000, safe_max - fixed_overhead)
+    original_budget = min(max(1000, usable // 5), 20_000)
+    original = _clip_context(original_request, original_budget)
+    payload_budget = max(1000, usable - len(original))
+    clipped_payload = _clip_context(payload, payload_budget)
+    value = f"{header}\n\nORIGINAL USER REQUEST:\n{original}\n\n{payload_label}:\n{clipped_payload}"
+    return value[:safe_max]
+
+
+def _continuation_prompt(original_request: str, combined_answer: str, segment_index: int, max_chars: int) -> str:
     issues = _answer_completion_issues(original_request, combined_answer)
     issue_text = "; ".join(str(item.get("reason") or f"missing {item.get('language')}") for item in issues[:5]) or "provider output limit"
-    return (
+    header = (
         "Continue the same answer from the exact stopping point. Return continuation content only. "
         "Do not repeat completed headings, paragraphs, or code. Complete the current logical section and every requested file. "
         "Never end on an unfinished declaration, tag, function, object, array, or code line. "
-        "Keep the same language and formatting. Do not write 'incomplete'.\n\n"
-        f"COMPLETION ISSUES: {issue_text}\n\n"
-        f"ORIGINAL USER REQUEST:\n{original_request.strip()}\n\n"
-        f"PREVIOUS ANSWER TAIL (segment {segment_index - 1}):\n{tail}"
+        "Keep the same language and formatting. Do not write 'incomplete'. "
+        f"COMPLETION ISSUES: {issue_text}"
+    )
+    return _bounded_prompt(
+        header=header,
+        original_request=original_request,
+        payload_label=f"PREVIOUS ANSWER TAIL (segment {segment_index - 1})",
+        payload=combined_answer,
+        max_chars=max_chars,
     )
 
 
@@ -302,19 +330,28 @@ def _repair_code_answer(
             category="coding",
         )
         if issue.get("kind") == "missing":
-            repair_prompt = (
+            repair_header = (
                 f"The original request requires a complete {language} file, but it is missing. "
                 f"Generate that complete file now. Return exactly one fenced {language} code block and no commentary. "
-                "The file must be runnable, must not contain placeholders such as TODO, and must not end mid-line.\n\n"
-                f"ORIGINAL REQUEST:\n{original_request}\n\nEXISTING ANSWER SUMMARY:\n{repaired[-8000:]}"
+                "The file must be runnable, must not contain placeholders such as TODO, and must not end mid-line."
             )
+            repair_label = "EXISTING ANSWER CONTEXT"
+            repair_payload = repaired
         else:
-            repair_prompt = (
+            repair_header = (
                 f"Regenerate the following incomplete {language} code block as one complete corrected file. "
                 f"Problem detected: {issue.get('reason')}. Return exactly one fenced {language} code block and no commentary. "
-                "Preserve the intended features, but ensure all declarations, delimiters, tags, functions, and statements are complete.\n\n"
-                f"ORIGINAL REQUEST:\n{original_request}\n\nINCOMPLETE CODE:\n{issue.get('code', '')}"
+                "Preserve the intended features, but ensure all declarations, delimiters, tags, functions, and statements are complete."
             )
+            repair_label = "INCOMPLETE CODE"
+            repair_payload = str(issue.get("code") or "")
+        repair_prompt = _bounded_prompt(
+            header=repair_header,
+            original_request=original_request,
+            payload_label=repair_label,
+            payload=repair_payload,
+            max_chars=settings.ai_max_input_chars,
+        )
         execution, _model, _provider = execute_safe_text_analysis(
             db,
             tenant_id=tenant_id,
@@ -344,7 +381,18 @@ def _repair_code_answer(
             repaired = repaired[: int(issue["start"])] + replacement + repaired[int(issue["end"]):]
         else:
             repaired = f"{repaired.rstrip()}\n\n{replacement}"
+        set_run_partial_text(run_id, repaired)
     return repaired, repair_executions
+
+
+def _mark_failed(db: Session, executions: list[Any], message: str) -> None:
+    for execution in executions:
+        if isinstance(execution, AIExecution):
+            execution.status = "failed"
+            execution.error_message = message[:500]
+            execution.completed_at = utc_now()
+            db.add(execution)
+    db.commit()
 
 
 def _mark_cancelled(db: Session, executions: list[Any]) -> None:
@@ -354,6 +402,7 @@ def _mark_cancelled(db: Session, executions: list[Any]) -> None:
             execution.error_message = "Cancelled by user"
             db.add(execution)
     db.commit()
+
 
 def _complete_astra_answer(
     db: Session,
@@ -393,54 +442,73 @@ def _complete_astra_answer(
             category="generation",
             detail="Keeping the work in one complete response",
         )
-        continuation, _model, _provider = execute_safe_text_analysis(
-            db,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            task_type=task_type,
-            input_text=_continuation_prompt(original_request, _strip_continuation_marker(combined), segment_index),
-            instruction=instruction + " This is an internal continuation of the same customer response; output continuation content only.",
-            idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
-            max_output_tokens=(
-                settings.astra_code_repair_max_output_tokens
-                if _requested_code_languages(original_request)
-                else settings.astra_personal_max_output_tokens
-            ),
-            request_metadata={
-                **turn_metadata,
-                "surface": "astra-ai",
-                "internal_continuation": True,
-                "billable_credit": False,
-                "root_execution_id": root_execution.id,
-                "continuation_segment": segment_index,
-                "external_actions": False,
-            },
-        )
-        segment_text = _strip_continuation_marker(continuation.output_text or "")
-        if segment_text:
-            combined = f"{_strip_continuation_marker(combined)}\n\n{segment_text}".strip()
+        continuation_publisher = RunTextPublisher(run_id, prefix="\n\n")
+        try:
+            continuation, _model, _provider = execute_safe_text_analysis(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                input_text=_continuation_prompt(
+                    original_request,
+                    _strip_continuation_marker(combined),
+                    segment_index,
+                    settings.ai_max_input_chars,
+                ),
+                instruction=instruction + " This is an internal continuation of the same customer response; output continuation content only.",
+                idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
+                max_output_tokens=(
+                    settings.astra_code_repair_max_output_tokens
+                    if _requested_code_languages(original_request)
+                    else settings.astra_personal_max_output_tokens
+                ),
+                request_metadata={
+                    **turn_metadata,
+                    "surface": "astra-ai",
+                    "internal_continuation": True,
+                    "billable_credit": False,
+                    "root_execution_id": root_execution.id,
+                    "continuation_segment": segment_index,
+                    "external_actions": False,
+                },
+                stream_callback=continuation_publisher,
+            )
+        except Exception as exc:
+            _mark_failed(db, executions, str(exc))
+            raise
+        finally:
+            continuation_publisher.flush()
+        segment_text = _strip_continuation_marker(continuation.output_text or "").strip()
+        previous = _strip_continuation_marker(combined).strip()
         executions.append(continuation)
         total_tokens += int(continuation.total_tokens or 0)
         total_cost += int(continuation.cost_microusd or 0)
+        if not segment_text or segment_text == previous or segment_text in previous[-max(len(segment_text) * 2, 2000):]:
+            break
+        combined = f"{previous}\n\n{segment_text}".strip()
         needs_more = _execution_needs_continuation(continuation, continuation.output_text or "", original_request) or bool(_answer_completion_issues(original_request, combined))
 
     combined = _strip_continuation_marker(combined)
     if is_cancel_requested(run_id):
         _mark_cancelled(db, executions)
         raise AstraGenerationCancelled("Generation stopped by the user")
-    combined, repair_executions = _repair_code_answer(
-        db,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        task_type=task_type,
-        original_request=original_request,
-        instruction=instruction,
-        answer=combined,
-        root_execution=root_execution,
-        idempotency_key=idempotency_key,
-        turn_metadata=turn_metadata,
-        run_id=run_id,
-    )
+    try:
+        combined, repair_executions = _repair_code_answer(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            original_request=original_request,
+            instruction=instruction,
+            answer=combined,
+            root_execution=root_execution,
+            idempotency_key=idempotency_key,
+            turn_metadata=turn_metadata,
+            run_id=run_id,
+        )
+    except Exception as exc:
+        _mark_failed(db, executions, str(exc))
+        raise
     executions.extend(repair_executions)
     total_tokens += sum(int(item.total_tokens or 0) for item in repair_executions)
     total_cost += sum(int(item.cost_microusd or 0) for item in repair_executions)
@@ -531,6 +599,7 @@ def execute_workspace_turn(
     context_output_data: dict[str, Any] = {}
     image_inputs: list[dict[str, str]] = []
     attachment_metadata: list[dict[str, Any]] = []
+    specialist_agents: list[str] = []
     task_type = "text.safe_analysis"
 
     if is_astra and settings.astra_memory_enabled:
@@ -547,7 +616,8 @@ def execute_workspace_turn(
             context_metadata["astra_memory_used"] = True
 
     if is_astra and attachment_ids:
-        emit_run_event(run_id, code="attachment_context", label="Reading attached files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
+        specialist_agents.append("Document Analysis Agent")
+        emit_run_event(run_id, code="attachment_context", label="Document Agent is reading attached files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
         try:
             attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
                 db,
@@ -555,7 +625,7 @@ def execute_workspace_turn(
                 user_id=user_id,
                 conversation_id=conversation.id,
                 attachment_ids=attachment_ids,
-                document_context_max_chars=3500,
+                document_context_max_chars=settings.astra_attachment_context_max_chars,
             )
         except AstraAttachmentError as exc:
             raise ResearchIntelligenceError(str(exc)) from exc
@@ -569,6 +639,33 @@ def execute_workspace_turn(
         user_message.message_metadata = {
             **dict(user_message.message_metadata or {}),
             "attachments": attachment_metadata,
+        }
+
+    mode = str(turn_metadata.get("agent_mode") or "smart")
+    if is_astra and web_research_requested(content, mode=mode):
+        specialist_agents.extend(["Web Research Agent", "Browser Agent"])
+        emit_run_event(run_id, code="web_research", label="Research Agent is visiting public web sources", category="research")
+        web_context = build_astra_web_context(content, mode=mode, settings=settings)
+        if web_context.text:
+            context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
+        web_sources = [
+            {
+                "title": item.title,
+                "url": item.url,
+                "source_type": item.source_type,
+            }
+            for item in web_context.sources
+        ]
+        context_metadata.update({
+            "astra_web_research_used": bool(web_context.sources),
+            "astra_web_search_provider": web_context.provider,
+            "astra_web_searched": web_context.searched,
+            "astra_web_crawled_pages": web_context.crawled_pages,
+        })
+        context_output_data["astra_web_sources"] = web_sources
+        user_message.message_metadata = {
+            **dict(user_message.message_metadata or {}),
+            "web_sources": web_sources,
         }
 
     if use_company_brain:
@@ -609,53 +706,69 @@ def execute_workspace_turn(
             })
             task_type = "text.company_brain_analysis"
 
-    available_context_chars = max(0, 11_500 - len(input_text))
+    available_context_chars = max(0, settings.ai_max_input_chars - len(input_text) - 1000)
     if context_sections and available_context_chars:
-        context_text = "\n\n".join(context_sections)[:available_context_chars]
+        per_section = max(1000, available_context_chars // len(context_sections))
+        context_text = "\n\n".join(
+            _clip_context(section, per_section)
+            for section in context_sections
+        )[:available_context_chars]
 
     instruction = (
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
         + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
-        + "When approved evidence or attachment text is supplied, use it accurately. "
+        + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
         + "For coding requests, every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
-        + "Do not send messages, browse, publish, purchase, delete, deploy, or perform any external action."
+        + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
     )
 
-    mode = str(turn_metadata.get("agent_mode") or "smart")
+    if is_astra:
+        specialist_agents.append({
+            "coding": "Coding Agent",
+            "business": "Business Analysis Agent",
+            "research": "Research Synthesis Agent",
+        }.get(mode, "Astra Reasoning Agent"))
+        context_metadata["astra_specialist_agents"] = list(dict.fromkeys(specialist_agents))
+
     mode_labels = {
-        "smart": "Generating the answer",
-        "research": "Preparing a research-focused answer",
-        "coding": "Planning and generating complete code",
-        "business": "Applying business analysis",
+        "smart": "Astra Agent is generating the answer",
+        "research": "Research Agent is synthesizing verified evidence",
+        "coding": "Coding Agent is generating complete code",
+        "business": "Business Agent is applying operational analysis",
     }
     emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Generating the answer"), category=mode)
 
-    execution, model, provider = execute_safe_text_analysis(
-        db,
-        tenant_id=tenant_id,
-        user_id=user_id,
-        task_type=task_type,
-        input_text=input_text,
-        instruction=instruction,
-        idempotency_key=idempotency_key,
-        max_output_tokens=(
-            settings.astra_code_repair_max_output_tokens
-            if is_astra and (mode == "coding" or _requested_code_languages(content))
-            else settings.astra_personal_max_output_tokens
-            if is_astra
-            else 1000
-        ),
-        request_metadata={
-            **turn_metadata,
-            "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
-            "conversation_id": conversation.id,
-            "external_actions": False,
-        },
-        context_text=context_text,
-        context_metadata=context_metadata,
-        context_output_data=context_output_data,
-        image_inputs=image_inputs,
-    )
+    root_publisher = RunTextPublisher(run_id)
+    try:
+        execution, model, provider = execute_safe_text_analysis(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            input_text=input_text,
+            instruction=instruction,
+            idempotency_key=idempotency_key,
+            max_output_tokens=(
+                settings.astra_code_repair_max_output_tokens
+                if is_astra and (mode == "coding" or _requested_code_languages(content))
+                else settings.astra_personal_max_output_tokens
+                if is_astra
+                else 1000
+            ),
+            request_metadata={
+                **turn_metadata,
+                "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
+                "conversation_id": conversation.id,
+                "external_actions": False,
+            },
+            context_text=context_text,
+            context_metadata=context_metadata,
+            context_output_data=context_output_data,
+            image_inputs=image_inputs,
+            stream_callback=root_publisher if is_astra else None,
+        )
+    finally:
+        root_publisher.flush()
 
     if is_cancel_requested(run_id):
         _mark_cancelled(db, [execution])
@@ -666,6 +779,7 @@ def execute_workspace_turn(
     aggregate_total_tokens = int(execution.total_tokens or 0)
     aggregate_cost_microusd = int(execution.cost_microusd or 0)
     if is_astra:
+        emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness", category="quality")
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
             db,
             tenant_id=tenant_id,
@@ -679,6 +793,7 @@ def execute_workspace_turn(
             run_id=run_id,
         )
         answer = normalize_astra_identity_response(content, answer)
+        set_run_partial_text(run_id, answer)
     else:
         truncated = _execution_needs_continuation(execution, answer, content)
 
@@ -705,6 +820,8 @@ def execute_workspace_turn(
             "attachment_ids": attachment_ids or [],
             "attachments": attachment_metadata,
             "temporary_attachment_count": len(attachment_metadata),
+            "web_sources": list(context_output_data.get("astra_web_sources") or []),
+            "specialist_agents": list(context_metadata.get("astra_specialist_agents") or []),
         },
     )
     db.add(assistant_message)

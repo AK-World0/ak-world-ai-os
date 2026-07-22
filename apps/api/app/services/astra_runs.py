@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any
@@ -40,6 +41,7 @@ def _default_state(*, run_id: str, tenant_id: str, user_id: str, plan_code: str,
         "status": "running",
         "cancel_requested": False,
         "events": [],
+        "partial_text": "",
         "created_at": utc_iso(),
         "updated_at": utc_iso(),
     }
@@ -94,6 +96,56 @@ def emit_run_event(run_id: str | None, *, code: str, label: str, category: str =
         # Progress reporting must never break the core AI response path.
         return
 
+
+
+def set_run_partial_text(run_id: str | None, text: str) -> None:
+    if not run_id:
+        return
+    try:
+        state = _load(run_id)
+        if state is None:
+            return
+        state["partial_text"] = text[:200_000]
+        _save(state)
+    except AstraRunStateError:
+        return
+
+
+def append_run_partial_text(run_id: str | None, delta: str) -> None:
+    if not run_id or not delta:
+        return
+    try:
+        state = _load(run_id)
+        if state is None:
+            return
+        current = str(state.get("partial_text") or "")
+        if len(current) >= 200_000:
+            return
+        state["partial_text"] = (current + delta)[:200_000]
+        _save(state)
+    except AstraRunStateError:
+        return
+
+
+class RunTextPublisher:
+    def __init__(self, run_id: str | None, *, prefix: str = "") -> None:
+        self.run_id = run_id
+        self.pending = prefix
+        self.last_flush = time.monotonic()
+
+    def __call__(self, delta: str) -> None:
+        if not delta:
+            return
+        self.pending += delta
+        now = time.monotonic()
+        if len(self.pending) >= 256 or now - self.last_flush >= 0.2:
+            self.flush()
+
+    def flush(self) -> None:
+        if self.pending:
+            append_run_partial_text(self.run_id, self.pending)
+            self.pending = ""
+        self.last_flush = time.monotonic()
 
 def read_run(*, run_id: str, tenant_id: str, user_id: str) -> dict[str, Any] | None:
     state = _load(run_id)

@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     worker_stale_seconds: int = 45
     scheduler_poll_seconds: int = 5
     ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
-    ai_max_input_chars: int = 12000
+    ai_max_input_chars: int = Field(default=120000, ge=12000, le=500000)
     ai_external_providers_enabled: bool = False
     ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google"] = "internal"
     ai_agent_provider_execution_enabled: bool = False
@@ -99,9 +99,17 @@ class Settings(BaseSettings):
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
     astra_personal_max_output_tokens: int = Field(default=3000, ge=700, le=8000)
     astra_auto_continue_enabled: bool = True
-    astra_auto_continue_max_segments: int = Field(default=4, ge=1, le=8)
-    astra_auto_continue_max_characters: int = Field(default=60000, ge=10000, le=200000)
+    astra_auto_continue_max_segments: int = Field(default=64, ge=1, le=64)
+    astra_auto_continue_max_characters: int = Field(default=2000000, ge=10000, le=2000000)
     astra_attachment_ttl_minutes: int = Field(default=20, ge=10, le=120)
+    astra_attachment_extracted_text_max_chars: int = Field(default=500000, ge=50000, le=2000000)
+    astra_attachment_context_max_chars: int = Field(default=90000, ge=3500, le=250000)
+    astra_web_request_timeout_seconds: float = Field(default=20.0, ge=5.0, le=60.0)
+    astra_web_max_download_bytes: int = Field(default=2097152, ge=131072, le=10485760)
+    astra_web_page_max_chars: int = Field(default=20000, ge=2000, le=100000)
+    astra_web_context_max_chars: int = Field(default=80000, ge=5000, le=250000)
+    astra_web_max_pages: int = Field(default=5, ge=1, le=12)
+    astra_web_max_direct_urls: int = Field(default=3, ge=1, le=10)
     astra_memory_enabled: bool = True
     astra_memory_max_items: int = Field(default=200, ge=20, le=1000)
     astra_google_drive_enabled: bool = False

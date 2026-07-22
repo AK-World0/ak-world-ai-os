@@ -47,6 +47,19 @@ class AstraGoogleDriveAttachmentCreate(BaseModel):
     resource_key: str | None = Field(default=None, min_length=4, max_length=512, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+class AstraRealtimeTokenRead(BaseModel):
+    value: str
+    expires_at: int | None = None
+    execution_id: str
+    model: str
+    voice: str
+
+
+class AstraRealtimeSessionFinalize(BaseModel):
+    status: str = Field(pattern=r"^(connected|failed)$")
+    detail: str | None = Field(default=None, max_length=500)
+
+
 class AstraMemoryRead(BaseModel):
     id: str
     category: str

@@ -92,6 +92,13 @@ type UiMessage = {
   truncated?: boolean;
   attachments?: AstraAttachment[];
 };
+
+type AstraWebSource = {
+  title: string;
+  url: string;
+  source_type: string;
+};
+
 type GuestTranscript = { prompt: string; answer: string };
 
 type AstraAttachmentPolicy = {
@@ -155,6 +162,15 @@ type AstraRunRead = {
   plan_code?: string | null;
   mode: string;
   events: AstraRunEvent[];
+  partial_text: string;
+};
+
+type RealtimeTokenRead = {
+  value: string;
+  expires_at?: number | null;
+  execution_id: string;
+  model: string;
+  voice: string;
 };
 
 type RealtimeServerEvent = {
@@ -222,6 +238,33 @@ function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
   return `${(value / (1024 * 1024)).toFixed(value >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+const uploadExtensionTypes: Record<string, string> = {
+  pdf: "application/pdf", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", zip: "application/zip",
+  md: "text/markdown", markdown: "text/markdown", csv: "text/csv", json: "application/json",
+  xml: "application/xml", html: "text/html", htm: "text/html", css: "text/css",
+  js: "application/javascript", jsx: "text/javascript", txt: "text/plain", log: "text/plain",
+  py: "text/plain", ts: "text/plain", tsx: "text/plain", yml: "text/plain", yaml: "text/plain",
+  sql: "text/plain", sh: "text/plain",
+};
+
+function effectiveUploadType(file: File): string {
+  const declared = file.type.split(";", 1)[0].toLowerCase();
+  const aliases: Record<string, string> = {
+    "text/x-python": "text/plain",
+    "application/x-python-code": "text/plain",
+    "application/x-sh": "text/plain",
+    "text/x-shellscript": "text/plain",
+    "application/x-javascript": "application/javascript",
+  };
+  if (aliases[declared]) return aliases[declared];
+  if (declared && declared !== "application/octet-stream") return declared;
+  const name = file.name.toLowerCase();
+  if (["dockerfile", "makefile", "readme", ".env"].includes(name)) return "text/plain";
+  const suffix = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "";
+  return uploadExtensionTypes[suffix] ?? "application/octet-stream";
 }
 
 function recognitionConstructor(): SpeechRecognitionConstructor | null {
@@ -294,6 +337,52 @@ function messageAttachments(metadata?: Record<string, unknown>): AstraAttachment
       created_at: "",
     }];
   });
+}
+
+
+function messageWebSources(metadata?: Record<string, unknown>): AstraWebSource[] {
+  const raw = metadata?.web_sources;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const value = item as Record<string, unknown>;
+    const url = typeof value.url === "string" ? value.url.trim() : "";
+    if (!url || seen.has(url)) return [];
+    try {
+      const parsed = new URL(url);
+      if (!["http:", "https:"].includes(parsed.protocol)) return [];
+      seen.add(url);
+      return [{
+        title: typeof value.title === "string" && value.title.trim() ? value.title.trim() : parsed.hostname,
+        url,
+        source_type: typeof value.source_type === "string" ? value.source_type : "web",
+      }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function AstraWebSources({ metadata }: { metadata?: Record<string, unknown> }) {
+  const sources = messageWebSources(metadata);
+  if (!sources.length) return null;
+  return (
+    <section className={styles.webSources} aria-label="Web sources">
+      <header><MagnifyingGlass size={14} /><strong>Web sources</strong></header>
+      <div>
+        {sources.slice(0, 12).map((source, index) => {
+          const hostname = new URL(source.url).hostname.replace(/^www\./, "");
+          return (
+            <a key={`${source.url}-${index}`} href={source.url} target="_blank" rel="noreferrer">
+              <span>{index + 1}</span>
+              <div><strong>{source.title}</strong><small>{hostname}</small></div>
+            </a>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function responseDetail(payload: unknown, fallback: string): string {
@@ -405,6 +494,7 @@ export function AstraChat() {
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [companyBrainSelected, setCompanyBrainSelected] = useState(false);
   const [runEvents, setRunEvents] = useState<AstraRunEvent[]>([]);
+  const [streamingText, setStreamingText] = useState("");
   const [stoppingGeneration, setStoppingGeneration] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -415,6 +505,7 @@ export function AstraChat() {
   const activeAbortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
   const runPollRef = useRef<number | null>(null);
+  const streamingTextRef = useRef("");
   const conversationIdRef = useRef<string | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
@@ -425,6 +516,7 @@ export function AstraChat() {
   const liveUserMessageIdRef = useRef<string | null>(null);
   const liveAssistantMessageIdRef = useRef<string | null>(null);
   const liveTurnPersistedRef = useRef(false);
+  const liveExecutionIdRef = useRef<string | null>(null);
 
   const loadConversations = useCallback(async (workspaceSlug: string) => {
     const items = await fetchJson<ConversationSummary[]>(
@@ -587,6 +679,7 @@ export function AstraChat() {
     setMessages([]);
     setComposer("");
     setAttachments([]);
+    updateStreamingText("");
     setError(null);
     setMobileMenu(false);
   }
@@ -598,6 +691,11 @@ export function AstraChat() {
     setAuthMode("login");
     setAuthError(null);
     setAuthOpen(true);
+  }
+
+  function updateStreamingText(value: string) {
+    streamingTextRef.current = value;
+    setStreamingText(value);
   }
 
   function stopRunPolling() {
@@ -615,13 +713,16 @@ export function AstraChat() {
           `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/intelligence/workspace/runs/${encodeURIComponent(runId)}`,
         );
         setRunEvents(run.events ?? []);
+        if (typeof run.partial_text === "string" && run.partial_text !== streamingTextRef.current) {
+          updateStreamingText(run.partial_text);
+        }
         if (["completed", "cancelled", "failed"].includes(run.status)) stopRunPolling();
       } catch {
         // Progress is supplemental; the primary response request remains authoritative.
       }
     };
     void poll();
-    runPollRef.current = window.setInterval(() => void poll(), 800);
+    runPollRef.current = window.setInterval(() => void poll(), 450);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -686,6 +787,7 @@ export function AstraChat() {
       truncated: messageTruncated(turn.assistant_message.metadata),
       attachments: messageAttachments(turn.assistant_message.metadata),
     };
+    updateStreamingText("");
     setMessages((current) => [...current, assistant]);
     const currentSession = session;
     if (currentSession) {
@@ -723,6 +825,7 @@ export function AstraChat() {
     setSending(true);
     setStoppingGeneration(false);
     setRunEvents([]);
+    updateStreamingText("");
     setError(null);
     setSourceMenuOpen(false);
     const controller = new AbortController();
@@ -765,6 +868,17 @@ export function AstraChat() {
       return assistant;
     } catch (caught) {
       if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return null;
+      const partial = streamingTextRef.current.trim();
+      if (partial) {
+        setMessages((current) => [...current, {
+          id: `assistant-partial-${Date.now()}`,
+          role: "assistant",
+          text: partial,
+          metadata: { partial_recovery: true, surface: "astra-ai" },
+          truncated: true,
+        }]);
+        updateStreamingText("");
+      }
       const message = friendlyRequestError(caught);
       setError(message);
       if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
@@ -789,6 +903,17 @@ export function AstraChat() {
         { method: "POST", body: "{}" },
       ).catch(() => null);
       await Promise.race([cancel, new Promise((resolve) => window.setTimeout(resolve, 700))]);
+    }
+    const partial = streamingTextRef.current.trim();
+    if (partial) {
+      setMessages((current) => [...current, {
+        id: `assistant-stopped-${Date.now()}`,
+        role: "assistant",
+        text: partial,
+        metadata: { stopped_by_user: true, surface: "astra-ai" },
+        truncated: true,
+      }]);
+      updateStreamingText("");
     }
     activeAbortRef.current?.abort();
     stopRunPolling();
@@ -825,10 +950,11 @@ export function AstraChat() {
     try {
       const uploaded: AstraAttachment[] = [];
       for (const file of incoming) {
-        if (!attachmentPolicy.allowed_content_types.includes(file.type)) {
+        const effectiveType = effectiveUploadType(file);
+        if (!attachmentPolicy.allowed_content_types.includes(effectiveType)) {
           throw new Error(`${file.name}: unsupported file type.`);
         }
-        const image = file.type.startsWith("image/");
+        const image = effectiveType.startsWith("image/");
         const maxBytes = image ? attachmentPolicy.image_max_bytes : attachmentPolicy.document_max_bytes;
         if (file.size > maxBytes) {
           throw new Error(`${file.name} is ${formatBytes(file.size)}. Your plan limit is ${formatBytes(maxBytes)}.`);
@@ -1093,6 +1219,7 @@ export function AstraChat() {
     liveUserMessageIdRef.current = null;
     liveAssistantMessageIdRef.current = null;
     liveTurnPersistedRef.current = false;
+    liveExecutionIdRef.current = null;
   }
 
   function upsertVoiceMessage(id: string, role: "user" | "assistant", text: string) {
@@ -1194,6 +1321,21 @@ export function AstraChat() {
     }
   }
 
+  async function finalizeRealtimeSession(
+    executionId: string,
+    status: "connected" | "failed",
+    detail?: string,
+  ) {
+    if (!account) return;
+    await fetchJson<{ status: string }>(
+      `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/sessions/${encodeURIComponent(executionId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ status, detail: detail?.slice(0, 500) || null }),
+      },
+    );
+  }
+
   async function startLiveVoice(_permissionGranted = false) {
     if (sessionStatus !== "authenticated" || !account) {
       requireAuth(composer);
@@ -1221,6 +1363,13 @@ export function AstraChat() {
         },
       });
       liveMediaRef.current = stream;
+
+      const token = await fetchJson<RealtimeTokenRead>(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/token`,
+        { method: "POST", body: "{}" },
+      );
+      liveExecutionIdRef.current = token.execution_id;
+
       const peer = new RTCPeerConnection();
       peerConnectionRef.current = peer;
       const audio = document.createElement("audio");
@@ -1252,32 +1401,70 @@ export function AstraChat() {
           stopLiveVoice();
         }
       });
+
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
-      const response = await fetch(
-        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/call`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/sdp" },
-          body: offer.sdp ?? "",
-          cache: "no-store",
+      const realtimeResponse = await fetch("https://api.openai.com/v1/realtime/calls", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token.value}`,
+          "Content-Type": "application/sdp",
         },
-      );
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null) as { detail?: unknown } | null;
-        throw new Error(typeof payload?.detail === "string" ? payload.detail : "Astra Live Voice session could not start.");
+        body: offer.sdp ?? "",
+        cache: "no-store",
+      });
+      const answerSdp = (await realtimeResponse.text()).trim();
+      if (!realtimeResponse.ok) {
+        throw new Error(`Astra Live Voice provider rejected the session (${realtimeResponse.status}).`);
       }
-      const answerSdp = await response.text();
+      if (!answerSdp.startsWith("v=0") || !answerSdp.includes("m=audio")) {
+        throw new Error("Astra Live Voice received an invalid WebRTC answer.");
+      }
       await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
+
+      await new Promise<void>((resolve, reject) => {
+        if (channel.readyState === "open") {
+          resolve();
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          cleanup();
+          reject(new Error("Astra Live Voice connection timed out before audio became ready."));
+        }, 15_000);
+        const onOpen = () => {
+          cleanup();
+          resolve();
+        };
+        const onClose = () => {
+          cleanup();
+          reject(new Error("Astra Live Voice connection closed before it became ready."));
+        };
+        const cleanup = () => {
+          window.clearTimeout(timer);
+          channel.removeEventListener("open", onOpen);
+          channel.removeEventListener("close", onClose);
+        };
+        channel.addEventListener("open", onOpen);
+        channel.addEventListener("close", onClose);
+      });
+
+      await finalizeRealtimeSession(token.execution_id, "connected");
+      liveExecutionIdRef.current = null;
       liveVoiceRef.current = true;
       setLiveVoice(true);
       setVoiceStatus("listening");
     } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : "Astra Live Voice could not start.";
+      const executionId = liveExecutionIdRef.current;
+      if (executionId) {
+        await finalizeRealtimeSession(executionId, "failed", detail).catch(() => undefined);
+        liveExecutionIdRef.current = null;
+      }
       const microphoneDetail = microphoneErrorMessage(caught);
       if (caught instanceof DOMException && ["NotAllowedError", "SecurityError", "NotFoundError", "NotReadableError"].includes(caught.name)) {
         setMicrophoneNotice({ action: "live", ...microphoneDetail });
       } else {
-        setError(caught instanceof Error ? caught.message : "Astra Live Voice could not start.");
+        setError(detail);
       }
       stopLiveVoice();
     }
@@ -1529,7 +1716,7 @@ export function AstraChat() {
                     <div className={styles.sourceMenuWrap}>
                       <button type="button" className={styles.circleTool} title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Plus size={20} /></button>
                       {sourceMenuOpen ? <div className={styles.sourceMenu} role="menu">
-                        <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
+                        <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>PDF, Word, Excel, ZIP, image, data or code</small></span><em>Available</em></button>
                         <button type="button" onClick={() => void openGoogleDrivePicker()} disabled={!config?.google_drive_enabled || uploadingAttachment}><FileText size={17} /><span><strong>Google Drive</strong><small>Select files securely with Google Picker</small></span><em>{config?.google_drive_enabled ? "Available" : "Setup required"}</em></button>
                         <button type="button" onClick={toggleCompanyBrainSource}><Buildings size={17} /><span><strong>Company Brain</strong><small>Use approved private business knowledge</small></span><em>{companyBrainSelected ? "Active" : canUseCompanyBrain ? "Available" : "Premium"}</em></button>
                       </div> : null}
@@ -1570,10 +1757,17 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} /></> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
-                {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong>{showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>}</div></article> : null}
+                {sending ? <article className={styles.assistantMessage}>
+                  <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
+                  <div>
+                    <strong>Astra AI</strong>
+                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{streamingText ? "Writing response…" : "Thinking…"}</b></div></div>}
+                    {streamingText ? <AstraMessage text={streamingText} /> : null}
+                  </div>
+                </article> : null}
                 <div ref={messagesEndRef} />
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
@@ -1584,7 +1778,7 @@ export function AstraChat() {
                   <div className={styles.sourceMenuWrap}>
                     <button type="button" title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Paperclip size={18} /></button>
                     {sourceMenuOpen ? <div className={`${styles.sourceMenu} ${styles.threadSourceMenu}`} role="menu">
-                      <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
+                      <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>PDF, Word, Excel, ZIP, image, data or code</small></span><em>Available</em></button>
                       <button type="button" onClick={() => void openGoogleDrivePicker()} disabled={!config?.google_drive_enabled || uploadingAttachment}><FileText size={17} /><span><strong>Google Drive</strong><small>Select files securely with Google Picker</small></span><em>{config?.google_drive_enabled ? "Available" : "Setup required"}</em></button>
                       <button type="button" onClick={toggleCompanyBrainSource}><Buildings size={17} /><span><strong>Company Brain</strong><small>Use approved private business knowledge</small></span><em>{companyBrainSelected ? "Active" : canUseCompanyBrain ? "Available" : "Premium"}</em></button>
                     </div> : null}

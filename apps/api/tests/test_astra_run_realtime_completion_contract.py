@@ -66,8 +66,9 @@ def test_run_cancel_voice_transcript_and_realtime_routes_exist() -> None:
     assert '@router.get("/workspace/runs/{run_id}"' in intelligence
     assert '@router.post("/workspace/runs/{run_id}/cancel"' in intelligence
     assert '/voice-transcript"' in intelligence
-    assert '@router.post("/workspaces/{workspace}/realtime/call")' in astra
-    assert "await create_realtime_call" in astra
+    assert '@router.post("/workspaces/{workspace}/realtime/token"' in astra
+    assert 'realtime/sessions/{execution_id}' in astra
+    assert "await create_realtime_client_secret" in astra
     assert 'task_type="astra.realtime.voice"' in astra
     assert 'ensure_quota_available' in astra
     assert 'reservation.status = "failed"' in astra
@@ -80,7 +81,9 @@ def test_frontend_has_stop_edit_real_activity_and_webrtc() -> None:
     assert 'aria-label={sending ? "Stop generating" : "Send message"}' in chat
     assert "Edit & resend" in chat
     assert "RTCPeerConnection" in chat
-    assert "/realtime/call" in chat
+    assert "/realtime/token" in chat
+    assert "https://api.openai.com/v1/realtime/calls" in chat
+    assert "token.value" in chat
     assert "response.output_audio_transcript.delta" in chat
     assert "astra_run_id" in chat
     assert "runEvents.slice(-6)" in chat

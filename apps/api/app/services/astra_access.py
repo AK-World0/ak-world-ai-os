@@ -6,13 +6,13 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import get_settings
 from app.core.security import hash_password
 from app.models import AIModelCatalog, AIRoutePolicy, Membership, Role, Tenant, User
 from app.models.billing import SubscriptionPlan, TenantSubscription
 from app.services.ai_gateway import ensure_ai_catalog
 from app.services.bootstrap import ensure_permission_catalog
 from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscription
-from app.core.config import get_settings
 
 ASTRA_PLAN_CODES = {"astra_free", "astra_pro", "astra_max"}
 ASTRA_GUEST_TENANT_SLUG = "astra-public-guest"
@@ -56,7 +56,6 @@ def _astra_membership(db: Session, user_id: str) -> Membership | None:
     )
 
 
-
 def ensure_astra_guest_tenant(db: Session) -> Tenant:
     tenant = db.scalar(select(Tenant).where(Tenant.slug == ASTRA_GUEST_TENANT_SLUG))
     if tenant is not None:
@@ -77,28 +76,35 @@ def ensure_astra_guest_tenant(db: Session) -> Tenant:
     db.flush()
     return tenant
 
+
 def ensure_astra_runtime_policy(db: Session, tenant: Tenant) -> None:
     settings = get_settings()
     ensure_ai_catalog(db, tenant)
-    policy = db.scalar(
+    policies = list(db.scalars(
         select(AIRoutePolicy).where(
             AIRoutePolicy.tenant_id == tenant.id,
-            AIRoutePolicy.task_type == "text.safe_analysis",
+            AIRoutePolicy.task_type.in_((
+                "text.safe_analysis",
+                "text.company_brain_analysis",
+                "text.deep_research",
+            )),
         )
-    )
-    if policy is None:
+    ).all())
+    if not policies:
         return
     runtime_output_ceiling = max(
         settings.astra_personal_max_output_tokens,
         settings.astra_code_repair_max_output_tokens,
     )
-    policy.max_output_tokens = runtime_output_ceiling
-    model = db.get(AIModelCatalog, policy.primary_model_id)
-    if model is not None:
-        model.max_output_tokens = max(model.max_output_tokens, runtime_output_ceiling)
-    metadata = dict(policy.policy_metadata or {})
-    metadata.update({"surface": "astra-ai", "identity": "Astra AI", "multimodal_read_only": True})
-    policy.policy_metadata = metadata
+    for policy in policies:
+        policy.max_input_chars = settings.ai_max_input_chars
+        policy.max_output_tokens = runtime_output_ceiling
+        model = db.get(AIModelCatalog, policy.primary_model_id)
+        if model is not None:
+            model.max_output_tokens = max(model.max_output_tokens, runtime_output_ceiling)
+        metadata = dict(policy.policy_metadata or {})
+        metadata.update({"surface": "astra-ai", "identity": "Astra AI", "multimodal_read_only": True})
+        policy.policy_metadata = metadata
     db.flush()
 
 
