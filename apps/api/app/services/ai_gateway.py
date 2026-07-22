@@ -62,6 +62,7 @@ class AIAdapter(Protocol):
         instruction: str | None,
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
     ) -> AdapterResult: ...
 
 
@@ -137,9 +138,12 @@ class MockSafeTextAdapter:
         instruction: str | None,
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
     ) -> AdapterResult:
         if tool_config:
             raise AIGatewayError("Internal validation adapter does not execute external tools")
+        if image_inputs:
+            raise AIGatewayError("Internal validation adapter does not process images")
         start = time.perf_counter()
         sentences = _sentences(input_text)
         points = sentences[:4] or [input_text.strip()]
@@ -357,7 +361,7 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             capability_class="production_text",
             status="active" if active else "disabled",
             context_window=context_window,
-            max_output_tokens=1200,
+            max_output_tokens=max(1200, settings.astra_personal_max_output_tokens),
             external_provider=True,
             input_cost_microusd_per_1k=input_rate,
             output_cost_microusd_per_1k=output_rate,
@@ -507,6 +511,7 @@ def execute_safe_text_analysis(
     context_output_data: dict[str, Any] | None = None,
     tool_config: dict[str, Any] | None = None,
     request_cost_ceiling_microusd: int | None = None,
+    image_inputs: list[dict[str, str]] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     if idempotency_key:
         existing = db.scalar(
@@ -542,8 +547,9 @@ def execute_safe_text_analysis(
             f"Input plus approved context exceeds routing policy limit of {policy.max_input_chars} characters"
         )
     output_limit = min(max_output_tokens or policy.max_output_tokens, policy.max_output_tokens, model.max_output_tokens)
+    image_estimated_tokens = sum(max(85, len(item.get("data_base64", "")) * 3 // 4 // 750) for item in (image_inputs or []))
     estimated_cost = calculate_cost_microusd(
-        input_tokens=estimate_tokens(adapter_input + (instruction or "")),
+        input_tokens=estimate_tokens(adapter_input + (instruction or "")) + image_estimated_tokens,
         output_tokens=output_limit,
         input_rate_per_1k=model.input_cost_microusd_per_1k,
         output_rate_per_1k=model.output_cost_microusd_per_1k,
@@ -587,6 +593,7 @@ def execute_safe_text_analysis(
             "external_provider_execution": provider.external_execution,
             "company_brain_retrieval": bool(safe_context),
             "company_brain_context_characters": len(safe_context),
+            "image_input_count": len(image_inputs or []),
             **(context_metadata or {}),
         },
         started_at=utc_now(),
@@ -604,6 +611,7 @@ def execute_safe_text_analysis(
             instruction=instruction,
             max_output_tokens=output_limit,
             tool_config=tool_config,
+            image_inputs=image_inputs,
         )
         cost = calculate_cost_microusd(
             input_tokens=result.input_tokens,

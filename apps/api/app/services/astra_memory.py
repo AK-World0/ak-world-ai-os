@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import UTC, datetime
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.models.astra import AstraUserMemory
+
+_SENSITIVE_PATTERNS = [
+    re.compile(r"\b(?:password|passcode|pin|otp|api[ _-]?key|client[ _-]?secret|private[ _-]?key)\b", re.I),
+    re.compile(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16})\b"),
+    re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
+]
+
+_MEMORY_HINTS = re.compile(
+    r"\b(?:remember|from now on|going forward|my project|working on|continue|preference|prefer|"
+    r"mera project|meri preference|yaad rakh|ainda|aglay din|kal wala|"
+    r"मेरा प्रोजेक्ट|याद रखना|आगे से|कल वाला|"
+    r"میرا پروجیکٹ|یاد رکھ|آئندہ|کل والا)\b",
+    re.I,
+)
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _tokens(value: str) -> set[str]:
+    return {token for token in re.findall(r"\w{3,}", value.lower(), flags=re.UNICODE) if not token.isdigit()}
+
+
+def _category(value: str) -> str:
+    lowered = value.lower()
+    if any(token in lowered for token in ("prefer", "preference", "from now on", "ainda", "आगे से", "آئندہ")):
+        return "preference"
+    if any(token in lowered for token in ("project", "website", "portfolio", "campaign", "प्रोजेक्ट", "پروجیکٹ")):
+        return "project"
+    if any(token in lowered for token in ("decision", "decided", "final", "approved", "फाइनल", "فیصلہ")):
+        return "decision"
+    return "conversation_context"
+
+
+def is_safe_memory_candidate(value: str) -> bool:
+    text = value.strip()
+    if len(text) < 24:
+        return False
+    if any(pattern.search(text) for pattern in _SENSITIVE_PATTERNS):
+        return False
+    return bool(_MEMORY_HINTS.search(text) or len(text) >= 80)
+
+
+def remember_user_message(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    conversation_id: str,
+    message_id: str,
+    content: str,
+    max_items: int = 200,
+) -> AstraUserMemory | None:
+    normalized = " ".join(content.strip().split())
+    if not is_safe_memory_candidate(normalized):
+        return None
+    memory_key = hashlib.sha256(normalized.lower().encode("utf-8")).hexdigest()
+    existing = db.scalar(
+        select(AstraUserMemory).where(
+            AstraUserMemory.tenant_id == tenant_id,
+            AstraUserMemory.user_id == user_id,
+            AstraUserMemory.memory_key == memory_key,
+        )
+    )
+    if existing is not None:
+        existing.updated_at = utc_now()
+        existing.source_conversation_id = conversation_id
+        existing.source_message_id = message_id
+        existing.is_active = True
+        return existing
+
+    item = AstraUserMemory(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        memory_key=memory_key,
+        category=_category(normalized),
+        memory_text=normalized[:1800],
+        source_conversation_id=conversation_id,
+        source_message_id=message_id,
+        confidence=80 if _MEMORY_HINTS.search(normalized) else 60,
+        is_active=True,
+    )
+    db.add(item)
+    db.flush()
+
+    ids = list(
+        db.scalars(
+            select(AstraUserMemory.id)
+            .where(
+                AstraUserMemory.tenant_id == tenant_id,
+                AstraUserMemory.user_id == user_id,
+                AstraUserMemory.is_active.is_(True),
+            )
+            .order_by(AstraUserMemory.updated_at.desc())
+            .offset(max_items)
+        ).all()
+    )
+    if ids:
+        db.execute(delete(AstraUserMemory).where(AstraUserMemory.id.in_(ids)))
+    return item
+
+
+def relevant_memory_text(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    query: str,
+    limit: int = 6,
+    max_chars: int = 1800,
+) -> str:
+    items = list(
+        db.scalars(
+            select(AstraUserMemory)
+            .where(
+                AstraUserMemory.tenant_id == tenant_id,
+                AstraUserMemory.user_id == user_id,
+                AstraUserMemory.is_active.is_(True),
+            )
+            .order_by(AstraUserMemory.updated_at.desc())
+            .limit(120)
+        ).all()
+    )
+    query_tokens = _tokens(query)
+    ranked: list[tuple[float, AstraUserMemory]] = []
+    now = utc_now()
+    for item in items:
+        overlap = len(query_tokens & _tokens(item.memory_text))
+        age_days = max(0.0, (now - item.updated_at).total_seconds() / 86400)
+        recency = max(0.0, 1.0 - min(age_days, 30.0) / 30.0)
+        hint_bonus = 1.25 if item.category in {"project", "preference", "decision"} else 0.0
+        score = overlap * 3.0 + recency + hint_bonus
+        if score > 0.4:
+            ranked.append((score, item))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    lines: list[str] = []
+    for _score, item in ranked[:limit]:
+        candidate = f"- [{item.category}] {item.memory_text}"
+        if sum(len(line) + 1 for line in lines) + len(candidate) > max_chars:
+            break
+        lines.append(candidate)
+    return "\n".join(lines)

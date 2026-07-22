@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ArrowUp } from "@phosphor-icons/react/ArrowUp";
 import { Buildings } from "@phosphor-icons/react/Buildings";
@@ -12,13 +12,17 @@ import { FileText } from "@phosphor-icons/react/FileText";
 import { Briefcase } from "@phosphor-icons/react/Briefcase";
 import { List } from "@phosphor-icons/react/List";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
+import { Microphone } from "@phosphor-icons/react/Microphone";
 import { PaintBrush } from "@phosphor-icons/react/PaintBrush";
 import { Paperclip } from "@phosphor-icons/react/Paperclip";
 import { Plus } from "@phosphor-icons/react/Plus";
 import { Sparkle } from "@phosphor-icons/react/Sparkle";
+import { StopCircle } from "@phosphor-icons/react/StopCircle";
 import { User } from "@phosphor-icons/react/User";
+import { Waveform } from "@phosphor-icons/react/Waveform";
 import { X } from "@phosphor-icons/react/X";
 import type { BillingSummaryRead, SessionResponse, WorkspaceSummary } from "../../lib/api-types";
+import { AstraMessage } from "./astra-message";
 import styles from "./astra-chat.module.css";
 
 type AstraPlan = {
@@ -57,6 +61,7 @@ type PersistedMessage = {
   role: "user" | "assistant";
   content: string;
   execution_id: string | null;
+  metadata: Record<string, unknown>;
   created_at: string;
 };
 
@@ -71,8 +76,54 @@ type TurnRead = {
   total_tokens: number;
 };
 
-type UiMessage = { id: string; role: "user" | "assistant"; text: string };
+type UiMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  metadata?: Record<string, unknown>;
+  truncated?: boolean;
+  attachments?: AstraAttachment[];
+};
 type GuestTranscript = { prompt: string; answer: string };
+
+type AstraAttachmentPolicy = {
+  plan_code: string;
+  max_files_per_message: number;
+  image_max_bytes: number;
+  document_max_bytes: number;
+  ttl_minutes: number;
+  allowed_content_types: string[];
+};
+
+type AstraAttachment = {
+  id: string;
+  original_filename: string;
+  content_type: string;
+  attachment_kind: "image" | "document";
+  byte_size: number;
+  status: string;
+  expires_at: string;
+  created_at: string;
+};
+
+type SpeechRecognitionEventLike = {
+  resultIndex: number;
+  results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
+};
+
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 type AstraAccount = {
   workspace: WorkspaceSummary;
@@ -99,6 +150,48 @@ type AstraProject = {
 const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
 const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
+
+
+function formatBytes(value: number): string {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(value >= 10 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+function recognitionConstructor(): SpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const speechWindow = window as typeof window & {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return speechWindow.SpeechRecognition ?? speechWindow.webkitSpeechRecognition ?? null;
+}
+
+function messageTruncated(metadata?: Record<string, unknown>): boolean {
+  return metadata?.truncated === true || metadata?.finish_reason === "length";
+}
+
+function messageAttachments(metadata?: Record<string, unknown>): AstraAttachment[] {
+  const raw = metadata?.attachments;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const value = item as Record<string, unknown>;
+    const id = typeof value.id === "string" ? value.id : "";
+    const filename = typeof value.filename === "string" ? value.filename : "Attachment";
+    if (!id) return [];
+    return [{
+      id,
+      original_filename: filename,
+      content_type: typeof value.content_type === "string" ? value.content_type : "application/octet-stream",
+      attachment_kind: value.kind === "image" ? "image" : "document",
+      byte_size: typeof value.byte_size === "number" ? value.byte_size : 0,
+      status: "consumed",
+      expires_at: typeof value.expires_at === "string" ? value.expires_at : "",
+      created_at: "",
+    }];
+  });
+}
 
 async function readJson<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null);
@@ -191,7 +284,19 @@ export function AstraChat() {
   const [projectError, setProjectError] = useState<string | null>(null);
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string } | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
+  const [agentMode, setAgentMode] = useState<"smart" | "research" | "coding" | "business">("smart");
   const [mobileMenu, setMobileMenu] = useState(false);
+  const [attachmentPolicy, setAttachmentPolicy] = useState<AstraAttachmentPolicy | null>(null);
+  const [attachments, setAttachments] = useState<AstraAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [dictating, setDictating] = useState(false);
+  const [liveVoice, setLiveVoice] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "thinking" | "speaking">("idle");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const liveVoiceRef = useRef(false);
+  const dictationBaseRef = useRef("");
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadConversations = useCallback(async (workspaceSlug: string) => {
     const items = await fetchJson<ConversationSummary[]>(
@@ -254,6 +359,14 @@ export function AstraChat() {
     setAccount(nextAccount);
     await importGuestIfNeeded(nextAccount);
     await loadConversations(nextAccount.workspace.slug);
+    try {
+      const policy = await fetchJson<AstraAttachmentPolicy>(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(nextAccount.workspace.slug)}/attachment-policy`
+      );
+      setAttachmentPolicy(policy);
+    } catch {
+      setAttachmentPolicy(null);
+    }
     return nextAccount;
   }, [buildAccount, importGuestIfNeeded, loadConversations]);
 
@@ -311,7 +424,16 @@ export function AstraChat() {
         `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/conversations/${encodeURIComponent(conversation.id)}/messages?limit=200`
       );
       setConversationId(conversation.id);
-      setMessages(items.map((item) => ({ id: item.id, role: item.role, text: item.content })));
+      setMessages(items
+        .filter((item) => !(item.role === "user" && item.metadata?.ui_hidden === true))
+        .map((item) => ({
+          id: item.id,
+          role: item.role,
+          text: item.content,
+          metadata: item.metadata,
+          truncated: messageTruncated(item.metadata),
+          attachments: messageAttachments(item.metadata),
+        })));
       setMobileMenu(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to open this chat.");
@@ -322,6 +444,7 @@ export function AstraChat() {
     setConversationId(null);
     setMessages([]);
     setComposer("");
+    setAttachments([]);
     setError(null);
     setMobileMenu(false);
   }
@@ -335,10 +458,14 @@ export function AstraChat() {
     setAuthOpen(true);
   }
 
-  const sendAuthenticated = useCallback(async (input: string) => {
+  const sendAuthenticated = useCallback(async (
+    input: string,
+    selectedAttachments: AstraAttachment[] = [],
+    extraMetadata: Record<string, unknown> = {},
+  ): Promise<UiMessage> => {
     if (!account) {
       requireAuth(input);
-      return;
+      throw new Error("Sign in to continue.");
     }
     const intelligenceBase = `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence`;
     let activeConversationId = conversationId;
@@ -363,60 +490,359 @@ export function AstraChat() {
           use_company_brain: false,
           brain_limit: 5,
           idempotency_key: `astra-chat-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-          metadata: { surface: "astra-ai", external_actions_requested: false, conversational_mode: true }
+          attachment_ids: selectedAttachments.map((item) => item.id),
+          metadata: {
+            surface: "astra-ai",
+            external_actions_requested: false,
+            conversational_mode: true,
+            agent_mode: agentMode,
+            ...extraMetadata,
+          }
         })
       }
     );
-    setMessages((current) => [...current, {
+    const assistant: UiMessage = {
       id: turn.assistant_message.id,
       role: "assistant",
-      text: turn.assistant_message.content
-    }]);
+      text: turn.assistant_message.content,
+      metadata: turn.assistant_message.metadata,
+      truncated: messageTruncated(turn.assistant_message.metadata),
+      attachments: messageAttachments(turn.assistant_message.metadata),
+    };
+    setMessages((current) => [...current, assistant]);
     const currentSession = session;
     if (currentSession) {
       const nextAccount = await buildAccount(currentSession);
       if (nextAccount) setAccount(nextAccount);
     }
     await loadConversations(account.workspace.slug);
-  }, [account, buildAccount, conversationId, loadConversations, session]);
+    return assistant;
+  }, [account, agentMode, buildAccount, conversationId, loadConversations, session]);
 
-  async function sendMessage() {
-    const input = composer.trim();
-    if (!input || sending) return;
+  const sendPrompt = useCallback(async (
+    rawInput: string,
+    options: { hiddenUser?: boolean; speakResponse?: boolean } = {},
+  ): Promise<UiMessage | null> => {
+    const input = rawInput.trim();
+    if (!input || sending) return null;
+    if (sessionStatus === "guest" && attachments.length) {
+      requireAuth(input);
+      return null;
+    }
     if (sessionStatus === "guest" && (guestUsed || getStoredGuestTranscript())) {
       requireAuth(input);
-      return;
+      return null;
     }
-    const optimisticId = `user-${Date.now()}`;
-    setMessages((current) => [...current, { id: optimisticId, role: "user", text: input }]);
+    const selectedAttachments = [...attachments];
+    if (!options.hiddenUser) {
+      setMessages((current) => [...current, {
+        id: `user-${Date.now()}`,
+        role: "user",
+        text: input,
+        attachments: selectedAttachments,
+      }]);
+    }
     setComposer("");
     setSending(true);
     setError(null);
     try {
+      let assistant: UiMessage;
       if (sessionStatus === "guest") {
         const result = await fetchJson<{
           answer: string;
           guest_responses_remaining: number;
           credits_used: number;
+          truncated: boolean;
         }>("/api/astra/guest", {
           method: "POST",
           body: JSON.stringify({ prompt: input, guest_key: getGuestKey() })
         });
-        setMessages((current) => [...current, { id: `assistant-${Date.now()}`, role: "assistant", text: result.answer }]);
+        assistant = {
+          id: `assistant-${Date.now()}`,
+          role: "assistant",
+          text: result.answer,
+          truncated: result.truncated,
+        };
+        setMessages((current) => [...current, assistant]);
         setGuestUsed(true);
         storeGuestTranscript({ prompt: input, answer: result.answer });
       } else {
-        await sendAuthenticated(input);
+        assistant = await sendAuthenticated(input, selectedAttachments, {
+          ui_hidden: options.hiddenUser === true,
+          live_voice: options.speakResponse === true,
+        });
       }
+      setAttachments([]);
+      if (options.speakResponse) speakAssistant(assistant.text);
+      return assistant;
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Astra AI could not complete that message.";
       setError(message);
       if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
+      if (options.speakResponse) {
+        setVoiceStatus("listening");
+        window.setTimeout(() => startLiveListening(), 250);
+      }
+      return null;
     } finally {
       setSending(false);
     }
+  }, [attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
+
+  async function sendMessage() {
+    const input = composer.trim() || (attachments.length ? "Analyze the attached file carefully and explain the important findings." : "");
+    await sendPrompt(input);
   }
+
+  async function uploadFiles(fileList: FileList | null) {
+    if (!fileList?.length) return;
+    if (sessionStatus !== "authenticated" || !account) {
+      requireAuth(composer);
+      return;
+    }
+    if (!attachmentPolicy) {
+      setError("Attachment limits are temporarily unavailable. Refresh the page and try again.");
+      return;
+    }
+    const incoming = Array.from(fileList);
+    if (attachments.length + incoming.length > attachmentPolicy.max_files_per_message) {
+      setError(`${account.workspace.plan_name} allows ${attachmentPolicy.max_files_per_message} attachment(s) per message.`);
+      return;
+    }
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      const uploaded: AstraAttachment[] = [];
+      for (const file of incoming) {
+        if (!attachmentPolicy.allowed_content_types.includes(file.type)) {
+          throw new Error(`${file.name}: unsupported file type.`);
+        }
+        const image = file.type.startsWith("image/");
+        const maxBytes = image ? attachmentPolicy.image_max_bytes : attachmentPolicy.document_max_bytes;
+        if (file.size > maxBytes) {
+          throw new Error(`${file.name} is ${formatBytes(file.size)}. Your plan limit is ${formatBytes(maxBytes)}.`);
+        }
+        const form = new FormData();
+        form.append("file", file);
+        const response = await fetch(
+          `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/attachments`,
+          { method: "POST", body: form, cache: "no-store" },
+        );
+        uploaded.push(await readJson<AstraAttachment>(response));
+      }
+      setAttachments((current) => [...current, ...uploaded]);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to upload this attachment.");
+    } finally {
+      setUploadingAttachment(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function removePendingAttachment(item: AstraAttachment) {
+    setAttachments((current) => current.filter((candidate) => candidate.id !== item.id));
+    if (!account) return;
+    try {
+      await fetch(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/attachments/${encodeURIComponent(item.id)}`,
+        { method: "DELETE", cache: "no-store" },
+      );
+    } catch {
+      // The server-side TTL worker still removes the temporary binary.
+    }
+  }
+
+  function openAttachmentPicker() {
+    if (sessionStatus !== "authenticated" || !account) {
+      requireAuth(composer);
+      return;
+    }
+    if (!attachmentPolicy) {
+      setError("Attachment limits are temporarily unavailable. Refresh the page and try again.");
+      return;
+    }
+    fileInputRef.current?.click();
+  }
+
+  function stopRecognition() {
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    setDictating(false);
+  }
+
+  function startDictation() {
+    if (dictating) {
+      stopRecognition();
+      return;
+    }
+    const Constructor = recognitionConstructor();
+    if (!Constructor) {
+      setError("Voice typing is not supported in this browser. Use current Chrome, Edge, or Safari.");
+      return;
+    }
+    window.speechSynthesis?.cancel();
+    const recognition = new Constructor();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || "en-US";
+    dictationBaseRef.current = composer.trim();
+    recognition.onresult = (event) => {
+      let finalText = "";
+      let interimText = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result.isFinal) finalText += result[0].transcript;
+        else interimText += result[0].transcript;
+      }
+      const base = dictationBaseRef.current;
+      const combined = [base, finalText.trim(), interimText.trim()].filter(Boolean).join(" ");
+      setComposer(combined);
+      if (finalText.trim()) dictationBaseRef.current = [base, finalText.trim()].filter(Boolean).join(" ");
+    };
+    recognition.onerror = (event) => {
+      if (event.error !== "aborted" && event.error !== "no-speech") setError(`Voice typing stopped: ${event.error}.`);
+      setDictating(false);
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      setDictating(false);
+    };
+    recognitionRef.current = recognition;
+    setDictating(true);
+    recognition.start();
+  }
+
+  function stopLiveVoice() {
+    liveVoiceRef.current = false;
+    setLiveVoice(false);
+    setVoiceStatus("idle");
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+    window.speechSynthesis?.cancel();
+  }
+
+  function speakAssistant(text: string) {
+    if (!liveVoiceRef.current || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setVoiceStatus("idle");
+      return;
+    }
+    const clean = text
+      .replace(/```[\s\S]*?```/g, " Code block available in the chat. ")
+      .replace(/[*#>`_\[\]()]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!clean) {
+      startLiveListening();
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(clean.slice(0, 5000));
+    utterance.lang = navigator.language || "en-US";
+    utterance.rate = 1;
+    utterance.onstart = () => setVoiceStatus("speaking");
+    utterance.onend = () => {
+      if (liveVoiceRef.current) window.setTimeout(() => startLiveListening(), 250);
+    };
+    utterance.onerror = () => {
+      if (liveVoiceRef.current) window.setTimeout(() => startLiveListening(), 250);
+    };
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function startLiveListening() {
+    if (!liveVoiceRef.current || sending) return;
+    const Constructor = recognitionConstructor();
+    if (!Constructor) {
+      setError("Live voice requires browser speech recognition support. Use current Chrome, Edge, or Safari.");
+      stopLiveVoice();
+      return;
+    }
+    recognitionRef.current?.abort();
+    const recognition = new Constructor();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || "en-US";
+    let finalText = "";
+    recognition.onresult = (event) => {
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (result.isFinal) finalText += result[0].transcript;
+        else interim += result[0].transcript;
+      }
+      setComposer([finalText.trim(), interim.trim()].filter(Boolean).join(" "));
+    };
+    recognition.onerror = (event) => {
+      if (!liveVoiceRef.current) return;
+      if (event.error === "no-speech") window.setTimeout(() => startLiveListening(), 300);
+      else if (event.error !== "aborted") {
+        setError(`Live voice stopped: ${event.error}.`);
+        stopLiveVoice();
+      }
+    };
+    recognition.onend = () => {
+      recognitionRef.current = null;
+      const transcript = finalText.trim();
+      if (!liveVoiceRef.current) return;
+      if (!transcript) {
+        window.setTimeout(() => startLiveListening(), 300);
+        return;
+      }
+      setComposer("");
+      setVoiceStatus("thinking");
+      void sendPrompt(transcript, { speakResponse: true });
+    };
+    recognitionRef.current = recognition;
+    setVoiceStatus("listening");
+    recognition.start();
+  }
+
+  function toggleLiveVoice() {
+    if (liveVoice) {
+      stopLiveVoice();
+      return;
+    }
+    if (sessionStatus !== "authenticated") {
+      requireAuth(composer);
+      return;
+    }
+    const Constructor = recognitionConstructor();
+    if (!Constructor || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      setError("Live voice is not supported in this browser. Use current Chrome, Edge, or Safari.");
+      return;
+    }
+    stopRecognition();
+    liveVoiceRef.current = true;
+    setLiveVoice(true);
+    setVoiceStatus("listening");
+    startLiveListening();
+  }
+
+  function regenerateMessage(index: number) {
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      if (messages[cursor].role === "user") {
+        void sendPrompt(messages[cursor].text);
+        return;
+      }
+    }
+  }
+
+  function continueMessage() {
+    void sendPrompt(
+      "Continue exactly from where your previous response stopped. Do not repeat completed content. Close any incomplete code fence and finish the requested work.",
+      { hiddenUser: true },
+    );
+  }
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, sending]);
+
+  useEffect(() => () => {
+    recognitionRef.current?.abort();
+    window.speechSynthesis?.cancel();
+  }, []);
 
   async function submitAuth(event: FormEvent) {
     event.preventDefault();
@@ -538,9 +964,18 @@ export function AstraChat() {
   const creditsPer = config?.credits_per_standard_response ?? 5;
   const creditsRemaining = account?.creditsRemaining == null ? null : account.creditsRemaining * creditsPer;
   const planLabel = account?.workspace.plan_name ?? "Free";
+  const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
 
   return (
     <main className={styles.shell}>
+      <input
+        ref={fileInputRef}
+        className={styles.hiddenFileInput}
+        type="file"
+        multiple
+        accept={attachmentPolicy?.allowed_content_types.join(",")}
+        onChange={(event) => void uploadFiles(event.target.files)}
+      />
       <button type="button" className={styles.mobileMenuButton} onClick={() => setMobileMenu(true)} aria-label="Open menu">
         <List size={21} />
       </button>
@@ -566,7 +1001,7 @@ export function AstraChat() {
           <div className={styles.sectionLabel}>Recents</div>
           {sessionStatus === "authenticated" && conversations.length ? conversations.slice(0, 12).map((item) => (
             <button type="button" key={item.id} className={conversationId === item.id ? styles.recentActive : ""} onClick={() => void openConversation(item)}>{item.title}</button>
-          )) : <p>{sessionStatus === "guest" ? "Your chats will appear here after sign in." : "No saved chats yet."}</p>}
+          )) : <div className={styles.recentEmpty}><ChatsCircle size={16} /><span>{sessionStatus === "guest" ? "Sign in to keep your chats." : "Start a new chat — it will appear here."}</span></div>}
         </div>
 
         <div className={styles.sidebarFooter}>
@@ -593,20 +1028,31 @@ export function AstraChat() {
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
                 <textarea rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
-                  <button type="button" className={styles.circleTool} title="File upload will connect to the existing governed storage foundation in a later batch"><Plus size={20} /></button>
+                  <div className={styles.composerLeftTools}>
+                    <button type="button" className={styles.circleTool} title="Upload image, PDF or document" onClick={openAttachmentPicker} disabled={uploadingAttachment}><Plus size={20} /></button>
+                    <button type="button" className={`${styles.circleTool} ${dictating ? styles.toolActive : ""}`} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={startDictation}>{dictating ? <StopCircle size={20} weight="fill" /> : <Microphone size={20} />}</button>
+                    <button type="button" className={`${styles.liveVoiceButton} ${liveVoice ? styles.liveVoiceActive : ""}`} onClick={toggleLiveVoice}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}<span>{liveVoice ? "End live" : "Live"}</span></button>
+                  </div>
                   <div className={styles.toolbarRight}>
                     <div className={styles.modelWrap}>
-                      <button type="button" className={styles.modelButton} onClick={() => setModelMenu((value) => !value)}>Astra Smart <span>Active</span> <CaretDown size={13} /></button>
+                      <button type="button" className={styles.modelButton} onClick={() => setModelMenu((value) => !value)}>{agentLabel} <span>Active</span> <CaretDown size={13} /></button>
                       {modelMenu ? <div className={styles.modelMenu}>
-                        <button type="button" onClick={() => setModelMenu(false)}><span><strong>Astra Smart</strong><small>Governed everyday intelligence</small></span><CheckCircle size={16} /></button>
+                        {([
+                          ["smart", "Astra Smart", "Balanced everyday intelligence"],
+                          ["research", "Research Agent", "Evidence-aware analysis and comparison"],
+                          ["coding", "Coding Agent", "Complete code, debugging and technical plans"],
+                          ["business", "Business Agent", "Operations, growth and decisions"],
+                        ] as const).map(([key, label, description]) => <button type="button" key={key} onClick={() => { setAgentMode(key); setModelMenu(false); }}><span><strong>{label}</strong><small>{description}</small></span>{agentMode === key ? <CheckCircle size={16} /> : null}</button>)}
                         <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Available with upgraded Astra plans</small></span></button>
                       </div> : null}
                     </div>
-                    <button type="button" className={styles.sendButton} disabled={!composer.trim() || sending} onClick={() => void sendMessage()} aria-label="Send message"><ArrowUp size={19} weight="bold" /></button>
+                    <button type="button" className={styles.sendButton} disabled={(!composer.trim() && !attachments.length) || sending || uploadingAttachment} onClick={() => void sendMessage()} aria-label="Send message"><ArrowUp size={19} weight="bold" /></button>
                   </div>
                 </div>
               </div>
+              {liveVoice ? <div className={styles.voiceStatus}><span className={styles.voicePulse} /><strong>{voiceStatus === "listening" ? "Listening…" : voiceStatus === "thinking" ? "Astra is thinking…" : voiceStatus === "speaking" ? "Astra is speaking…" : "Live voice ready"}</strong><small>Your transcript is saved; Astra does not store raw browser audio.</small></div> : null}
               <div className={styles.quickActions}>{[
                 ["Write", "Help me write something clear and professional."],
                 ["Learn", "Teach me a topic step by step."],
@@ -618,15 +1064,25 @@ export function AstraChat() {
           ) : (
             <div className={styles.thread}>
               <div className={styles.threadMessages}>
-                {messages.map((message) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
+                {messages.map((message, index) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
-                  <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}<p>{message.text}</p></div>
+                  <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
+                    {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
+                    {message.role === "assistant" ? <AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /> : <p>{message.text}</p>}
+                  </div>
                 </article>)}
                 {sending ? <article className={styles.assistantMessage}><span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span><div><strong>Astra AI</strong><p className={styles.typing}>Thinking<span>.</span><span>.</span><span>.</span></p></div></article> : null}
+                <div ref={messagesEndRef} />
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
-                <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="Reply to Astra AI..." />
-                <div className={styles.threadTools}><button type="button" title="Attachment support uses the existing governed storage foundation in a later batch"><Paperclip size={18} /></button><button type="button" className={styles.sendButton} disabled={!composer.trim() || sending} onClick={() => void sendMessage()}><ArrowUp size={18} weight="bold" /></button></div>
+                <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
+                {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
+                <div className={styles.threadTools}>
+                  <button type="button" title="Upload image, PDF or document" onClick={openAttachmentPicker} disabled={uploadingAttachment}><Paperclip size={18} /></button>
+                  <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={startDictation}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
+                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : "Start live voice"} onClick={toggleLiveVoice}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
+                  <button type="button" className={styles.sendButton} disabled={(!composer.trim() && !attachments.length) || sending || uploadingAttachment} onClick={() => void sendMessage()}><ArrowUp size={18} weight="bold" /></button>
+                </div>
               </div></div>
             </div>
           )}

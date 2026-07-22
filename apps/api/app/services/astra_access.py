@@ -7,11 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.security import hash_password
-from app.models import Membership, Role, Tenant, User
+from app.models import AIModelCatalog, AIRoutePolicy, Membership, Role, Tenant, User
 from app.models.billing import SubscriptionPlan, TenantSubscription
 from app.services.ai_gateway import ensure_ai_catalog
 from app.services.bootstrap import ensure_permission_catalog
 from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscription
+from app.core.config import get_settings
 
 ASTRA_PLAN_CODES = {"astra_free", "astra_pro", "astra_max"}
 ASTRA_GUEST_TENANT_SLUG = "astra-public-guest"
@@ -68,9 +69,31 @@ def ensure_astra_guest_tenant(db: Session) -> Tenant:
     db.flush()
     return tenant
 
+def ensure_astra_runtime_policy(db: Session, tenant: Tenant) -> None:
+    settings = get_settings()
+    ensure_ai_catalog(db, tenant)
+    policy = db.scalar(
+        select(AIRoutePolicy).where(
+            AIRoutePolicy.tenant_id == tenant.id,
+            AIRoutePolicy.task_type == "text.safe_analysis",
+        )
+    )
+    if policy is None:
+        return
+    policy.max_output_tokens = settings.astra_personal_max_output_tokens
+    model = db.get(AIModelCatalog, policy.primary_model_id)
+    if model is not None:
+        model.max_output_tokens = max(model.max_output_tokens, settings.astra_personal_max_output_tokens)
+    metadata = dict(policy.policy_metadata or {})
+    metadata.update({"surface": "astra-ai", "identity": "Astra AI", "multimodal_read_only": True})
+    policy.policy_metadata = metadata
+    db.flush()
+
+
 def ensure_astra_personal_workspace(db: Session, user: User) -> Membership:
     existing = _astra_membership(db, user.id)
     if existing is not None:
+        ensure_astra_runtime_policy(db, existing.tenant)
         return existing
 
     ensure_plan_catalog(db)
@@ -113,7 +136,7 @@ def ensure_astra_personal_workspace(db: Session, user: User) -> Membership:
         billing_cycle="manual",
         force_plan=True,
     )
-    ensure_ai_catalog(db, tenant)
+    ensure_astra_runtime_policy(db, tenant)
     db.flush()
 
     membership.tenant = tenant

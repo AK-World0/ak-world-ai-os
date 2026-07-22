@@ -17,6 +17,9 @@ from app.models import (
     ResearchSource,
 )
 from app.core.config import get_settings
+from app.services.astra_attachments import AstraAttachmentError, load_turn_attachments
+from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
+from app.services.astra_memory import relevant_memory_text, remember_user_message
 from app.services.ai_gateway import execute_safe_text_analysis
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -88,7 +91,15 @@ def create_conversation(
     return item
 
 
-def _conversation_history(db: Session, *, tenant_id: str, conversation_id: str, limit: int = 8) -> str:
+
+def _conversation_history(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    limit: int = 8,
+    max_chars: int = 4000,
+) -> str:
     rows = list(
         db.scalars(
             select(AIWorkspaceMessage)
@@ -106,7 +117,7 @@ def _conversation_history(db: Session, *, tenant_id: str, conversation_id: str, 
         role = "USER" if item.role == "user" else "ASSISTANT"
         rendered.append(f"{role}: {item.content}")
     combined = "\n\n".join(rendered)
-    return combined[-4000:]
+    return combined[-max_chars:]
 
 
 def execute_workspace_turn(
@@ -121,33 +132,85 @@ def execute_workspace_turn(
     brain_limit: int,
     idempotency_key: str | None,
     metadata: dict[str, Any] | None = None,
+    attachment_ids: list[str] | None = None,
 ) -> tuple[AIWorkspaceMessage, AIWorkspaceMessage, Any, Any, Any]:
     if conversation.tenant_id != tenant_id:
         raise ResearchIntelligenceError("Conversation does not belong to this tenant")
     if conversation.status != "active":
         raise ResearchIntelligenceError("Conversation is not active")
 
-    history = _conversation_history(db, tenant_id=tenant_id, conversation_id=conversation.id)
+    settings = get_settings()
+    turn_metadata = dict(metadata or {})
+    is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
+    history = _conversation_history(
+        db,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        max_chars=2500 if is_astra else 4000,
+    )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
         role="user",
         content=content.strip(),
-        message_metadata={**(metadata or {}), "company_brain_requested": use_company_brain},
+        message_metadata={
+            **turn_metadata,
+            "company_brain_requested": use_company_brain,
+            "attachment_ids": attachment_ids or [],
+        },
     )
     db.add(user_message)
     db.flush()
 
     input_text = (
-        "Continue this governed AK World Intelligence conversation. Use the conversation history only as context, "
-        "and do not claim any external action occurred.\n\n"
+        "Continue this governed conversation. Use prior messages only as context and never invent completed external actions.\n\n"
         f"CONVERSATION HISTORY:\n{history}\n\nCURRENT USER REQUEST:\n{content.strip()}"
     )
 
     context_text: str | None = None
+    context_sections: list[str] = []
     context_metadata: dict[str, Any] = {}
     context_output_data: dict[str, Any] = {}
+    image_inputs: list[dict[str, str]] = []
+    attachment_metadata: list[dict[str, Any]] = []
     task_type = "text.safe_analysis"
+
+    if is_astra and settings.astra_memory_enabled:
+        memory = relevant_memory_text(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            query=content.strip(),
+            max_chars=1600,
+        )
+        if memory:
+            context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
+            context_metadata["astra_memory_used"] = True
+
+    if is_astra and attachment_ids:
+        try:
+            attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation.id,
+                attachment_ids=attachment_ids,
+                document_context_max_chars=3500,
+            )
+        except AstraAttachmentError as exc:
+            raise ResearchIntelligenceError(str(exc)) from exc
+        if attachment_text:
+            context_sections.append(f"TEMPORARY USER ATTACHMENT CONTENT:\n{attachment_text}")
+        context_metadata.update({
+            "astra_attachment_count": len(attachment_metadata),
+            "astra_image_count": len(image_inputs),
+        })
+        context_output_data["astra_attachments"] = attachment_metadata
+        user_message.message_metadata = {
+            **dict(user_message.message_metadata or {}),
+            "attachments": attachment_metadata,
+        }
+
     if use_company_brain:
         retrieval, ranked = retrieve_chunks(
             db,
@@ -170,20 +233,31 @@ def execute_workspace_turn(
                 for rank, item in enumerate(ranked, start=1)
                 if rank in citation_by_rank
             ]
-            context_text = "\n\n".join(
+            context_sections.append("APPROVED COMPANY BRAIN EVIDENCE:\n" + "\n\n".join(
                 f"[{item['rank']}] {item['source_name']} — {item['filename']}\n{item['excerpt']}"
                 for item in citations
-            )
-            context_metadata = {
+            ))
+            context_metadata.update({
                 "brain_retrieval_id": retrieval.id,
                 "brain_citation_count": len(citations),
                 "brain_retrieval_method": retrieval.retrieval_method,
-            }
-            context_output_data = {
+            })
+            context_output_data.update({
                 "brain_retrieval_id": retrieval.id,
                 "brain_citations": citations,
-            }
+            })
             task_type = "text.company_brain_analysis"
+
+    available_context_chars = max(0, 11_500 - len(input_text))
+    if context_sections and available_context_chars:
+        context_text = "\n\n".join(context_sections)[:available_context_chars]
+
+    instruction = (
+        ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
+        + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
+        + "When approved evidence or attachment text is supplied, use it accurately. "
+        + "Do not send messages, browse, publish, purchase, delete, deploy, or perform any external action."
+    )
 
     execution, model, provider = execute_safe_text_analysis(
         db,
@@ -191,29 +265,31 @@ def execute_workspace_turn(
         user_id=user_id,
         task_type=task_type,
         input_text=input_text,
-        instruction=(
-            "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
-            "When Company Brain evidence is supplied, ground factual business claims in that evidence. "
-            "Do not send messages, browse, publish, purchase, delete, deploy, or perform any external action."
-        ),
+        instruction=instruction,
         idempotency_key=idempotency_key,
-        max_output_tokens=1000,
+        max_output_tokens=(settings.astra_personal_max_output_tokens if is_astra else 1000),
         request_metadata={
-            **(metadata or {}),
-            "surface": "persistent-ai-workspace",
+            **turn_metadata,
+            "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
             "conversation_id": conversation.id,
             "external_actions": False,
         },
         context_text=context_text,
         context_metadata=context_metadata,
         context_output_data=context_output_data,
+        image_inputs=image_inputs,
     )
+
+    answer = execution.output_text or "Analysis completed without a text response."
+    if is_astra:
+        answer = normalize_astra_identity_response(content, answer)
+    truncated = bool((execution.output_data or {}).get("truncated")) or answer.rstrip().endswith("[CONTINUATION_REQUIRED]")
 
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
         role="assistant",
-        content=execution.output_text or "Analysis completed without a text response.",
+        content=answer,
         execution_id=execution.id,
         message_metadata={
             "provider_key": provider.provider_key,
@@ -221,9 +297,24 @@ def execute_workspace_turn(
             "cost_microusd": execution.cost_microusd,
             "total_tokens": execution.total_tokens,
             "external_actions": False,
+            "truncated": truncated,
+            "attachment_ids": attachment_ids or [],
+            "attachments": attachment_metadata,
+            "temporary_attachment_count": len(attachment_metadata),
         },
     )
     db.add(assistant_message)
+    db.flush()
+    if is_astra and settings.astra_memory_enabled:
+        remember_user_message(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation_id=conversation.id,
+            message_id=user_message.id,
+            content=content,
+            max_items=settings.astra_memory_max_items,
+        )
     conversation.last_execution_id = execution.id
     conversation.updated_at = utc_now()
     db.add(conversation)
@@ -239,6 +330,8 @@ def execute_workspace_turn(
             "provider_key": provider.provider_key,
             "model_key": model.model_key,
             "company_brain_used": bool(context_text),
+            "astra_memory_used": bool(context_metadata.get("astra_memory_used")),
+            "astra_attachment_count": len(attachment_metadata),
             "external_actions": False,
         },
     )
@@ -247,7 +340,6 @@ def execute_workspace_turn(
     db.refresh(assistant_message)
     db.refresh(conversation)
     return user_message, assistant_message, execution, model, provider
-
 
 def add_research_source(
     db: Session,

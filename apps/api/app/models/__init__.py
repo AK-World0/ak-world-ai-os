@@ -1,4 +1,5 @@
 from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
+from app.models.astra import AstraAttachment, AstraGuestUsage, AstraSsoTicket, AstraUserMemory
 from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
 from app.models.marketing_runtime import CreativeAsset, MarketingCampaign, MarketingContentItem, SocialPublishRequest
 from app.models.media_runtime import MediaArtifact, MediaProductionPackage, MediaProject, MediaRenderRequest
@@ -80,6 +81,10 @@ from app.models.core_runtime import (
 )
 
 __all__ = [
+    "AstraAttachment",
+    "AstraGuestUsage",
+    "AstraSsoTicket",
+    "AstraUserMemory",
     "CompanyActionRequest",
     "CompanyOperatingCycle",
     "CoreCommunicationRequest",

@@ -395,6 +395,7 @@ def create_conversation_message(
             brain_limit=payload.brain_limit,
             idempotency_key=payload.idempotency_key,
             metadata=payload.metadata,
+            attachment_ids=payload.attachment_ids,
         )
     except ResearchIntelligenceError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

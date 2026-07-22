@@ -150,11 +150,21 @@ class OpenAIResponsesAdapter:
         instruction: str | None,
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
     ) -> ProviderTextResult:
         started = time.perf_counter()
+        provider_input: Any = input_text
+        if image_inputs:
+            content: list[dict[str, Any]] = [{"type": "input_text", "text": input_text}]
+            for image in image_inputs:
+                content.append({
+                    "type": "input_image",
+                    "image_url": f"data:{image['media_type']};base64,{image['data_base64']}",
+                })
+            provider_input = [{"role": "user", "content": content}]
         body: dict[str, Any] = {
             "model": self.settings.openai_model,
-            "input": input_text,
+            "input": provider_input,
             "max_output_tokens": max_output_tokens,
         }
         web_search_requested = bool(tool_config and tool_config.get("type") == "web_search")
@@ -212,6 +222,9 @@ class OpenAIResponsesAdapter:
                 "provider_response_id": payload.get("id"),
                 "provider_request_id": response.headers.get("x-request-id"),
                 "adapter_mode": "openai_responses_api",
+                "provider_status": payload.get("status"),
+                "incomplete_reason": (payload.get("incomplete_details") or {}).get("reason") if isinstance(payload.get("incomplete_details"), dict) else None,
+                "truncated": payload.get("status") == "incomplete" or ((payload.get("incomplete_details") or {}).get("reason") == "max_output_tokens" if isinstance(payload.get("incomplete_details"), dict) else False),
                 "web_search_configured_max_tool_calls": configured_web_search_call_cap,
                 "web_search_tool_call_cap_exceeded": web_search_call_overrun > 0,
                 "web_search_tool_call_overrun": web_search_call_overrun,
@@ -232,15 +245,22 @@ class AnthropicMessagesAdapter:
         self.settings = settings
 
     def execute(
-        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None
+        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError("Anthropic tool execution is not enabled in this adapter")
         started = time.perf_counter()
+        message_content: Any = input_text
+        if image_inputs:
+            blocks: list[dict[str, Any]] = []
+            for image in image_inputs:
+                blocks.append({"type": "image", "source": {"type": "base64", "media_type": image["media_type"], "data": image["data_base64"]}})
+            blocks.append({"type": "text", "text": input_text})
+            message_content = blocks
         body: dict[str, Any] = {
             "model": self.settings.anthropic_model,
             "max_tokens": max_output_tokens,
-            "messages": [{"role": "user", "content": input_text}],
+            "messages": [{"role": "user", "content": message_content}],
         }
         if instruction:
             body["system"] = instruction
@@ -266,7 +286,7 @@ class AnthropicMessagesAdapter:
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         return ProviderTextResult(
             text=text,
-            data={"provider_response_id": payload.get("id"), "adapter_mode": "anthropic_messages_api"},
+            data={"provider_response_id": payload.get("id"), "adapter_mode": "anthropic_messages_api", "stop_reason": payload.get("stop_reason"), "truncated": payload.get("stop_reason") == "max_tokens"},
             input_tokens=int(usage.get("input_tokens") or 0),
             output_tokens=int(usage.get("output_tokens") or 0),
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
@@ -278,13 +298,16 @@ class GoogleGenerateContentAdapter:
         self.settings = settings
 
     def execute(
-        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None
+        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError("Google AI tool execution is not enabled in this adapter")
         started = time.perf_counter()
+        parts: list[dict[str, Any]] = [{"text": input_text}]
+        for image in image_inputs or []:
+            parts.append({"inlineData": {"mimeType": image["media_type"], "data": image["data_base64"]}})
         body: dict[str, Any] = {
-            "contents": [{"role": "user", "parts": [{"text": input_text}]}],
+            "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"maxOutputTokens": max_output_tokens},
         }
         if instruction:
@@ -300,9 +323,11 @@ class GoogleGenerateContentAdapter:
             )
         payload = _json_or_error(response, "Google AI")
         chunks: list[str] = []
+        finish_reasons: list[str] = []
         for candidate in payload.get("candidates") or []:
             if not isinstance(candidate, dict):
                 continue
+            finish_reasons.append(str(candidate.get("finishReason") or ""))
             content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
             for part in content.get("parts") or []:
                 if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
@@ -313,7 +338,7 @@ class GoogleGenerateContentAdapter:
         usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
         return ProviderTextResult(
             text=text,
-            data={"adapter_mode": "google_generate_content_api"},
+            data={"adapter_mode": "google_generate_content_api", "finish_reasons": finish_reasons, "truncated": "MAX_TOKENS" in finish_reasons},
             input_tokens=int(usage.get("promptTokenCount") or 0),
             output_tokens=int(usage.get("candidatesTokenCount") or 0),
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),

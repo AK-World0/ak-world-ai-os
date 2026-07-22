@@ -22,6 +22,7 @@ from app.services.job_runtime import (  # noqa: E402
     upsert_worker_heartbeat,
 )
 from app.services.queue_broker import RedisQueueBroker  # noqa: E402
+from app.services.astra_attachments import cleanup_expired_astra_attachments  # noqa: E402
 
 
 def main() -> None:
@@ -31,11 +32,17 @@ def main() -> None:
     broker = RedisQueueBroker(settings.redis_url, settings.queue_prefix)
     print(f"Starting controlled worker {worker_key} on queue {queue_name}")
     last_heartbeat = 0.0
+    last_attachment_cleanup = 0.0
     while True:
         try:
             with SessionLocal() as db:
                 materialize_due_schedules(db)
                 promote_due_jobs(db)
+                if time.monotonic() - last_attachment_cleanup >= 60:
+                    deleted = cleanup_expired_astra_attachments(db)
+                    if deleted:
+                        print(f"Deleted {deleted} expired Astra attachment binaries")
+                    last_attachment_cleanup = time.monotonic()
                 now = datetime.now(UTC)
                 queued = db.scalars(
                     select(JobRun).where(

@@ -8,22 +8,25 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUser, DbSession, WorkspaceAccess, require_permission
 from app.core.security import create_access_token, create_short_lived_token, decode_typed_token, hash_password
-from app.models import AIWorkspaceConversation, AIWorkspaceMessage, User
+from app.models import AIWorkspaceConversation, AIWorkspaceMessage, AstraAttachment, AstraUserMemory, User
 from app.models.billing import SubscriptionPlan, TenantSubscription
 from app.models.astra import AstraGuestUsage, AstraSsoTicket
 from app.schemas.astra import (
+    AstraAttachmentPolicyRead,
+    AstraAttachmentRead,
     AstraGoogleStartRead,
     AstraGuestChatRequest,
     AstraGuestChatResponse,
     AstraImportGuestRead,
     AstraImportGuestRequest,
+    AstraMemoryRead,
     AstraPlanRead,
     AstraPublicConfigRead,
     AstraRegisterRequest,
@@ -46,6 +49,14 @@ from app.services.astra_access import (
     random_unusable_password_hash,
 )
 from app.services.audit import record_audit_event
+from app.services.astra_attachments import (
+    ALLOWED_TYPES,
+    AstraAttachmentError,
+    attachment_policy,
+    create_attachment,
+    delete_attachment,
+)
+from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.entitlements import ensure_plan_catalog
 
 router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
@@ -171,9 +182,8 @@ def guest_chat(payload: AstraGuestChatRequest, request: Request, db: DbSession) 
             task_type="text.safe_analysis",
             input_text=prompt,
             instruction=(
-                "You are Astra AI, the public conversational experience powered by the same governed AK World Intelligence core. "
-                "Answer the user's request directly and professionally in the same language unless they ask for another language. "
-                "Do not claim that external actions, purchases, messages, deployments or file changes occurred."
+                ASTRA_IDENTITY_INSTRUCTION
+                + " This is the one-response guest preview. Be useful, concise, and do not claim any external action occurred."
             ),
             idempotency_key=f"astra-guest-{reservation.id}",
             max_output_tokens=settings.astra_guest_max_output_tokens,
@@ -202,13 +212,155 @@ def guest_chat(payload: AstraGuestChatRequest, request: Request, db: DbSession) 
     reservation.status = "completed"
     reservation.execution_id = execution.id
     db.commit()
+    answer = normalize_astra_identity_response(prompt, execution.output_text)
+    truncated = bool((execution.output_data or {}).get("truncated")) or answer.rstrip().endswith("[CONTINUATION_REQUIRED]")
     return AstraGuestChatResponse(
-        answer=execution.output_text,
+        answer=answer,
         execution_id=execution.id,
         model_label="Astra Smart",
         guest_responses_remaining=0,
         credits_used=settings.astra_credits_per_standard_response,
+        truncated=truncated,
     )
+
+
+def _attachment_read(item: AstraAttachment) -> AstraAttachmentRead:
+    return AstraAttachmentRead(
+        id=item.id,
+        original_filename=item.original_filename,
+        content_type=item.content_type,
+        attachment_kind=item.attachment_kind,
+        byte_size=item.byte_size,
+        status=item.status,
+        expires_at=item.expires_at,
+        created_at=item.created_at,
+    )
+
+
+def _memory_read(item: AstraUserMemory) -> AstraMemoryRead:
+    return AstraMemoryRead(
+        id=item.id,
+        category=item.category,
+        memory_text=item.memory_text,
+        confidence=item.confidence,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+@router.get("/workspaces/{workspace}/attachment-policy", response_model=AstraAttachmentPolicyRead)
+def get_attachment_policy(
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraAttachmentPolicyRead:
+    policy = attachment_policy(db, access.membership.tenant_id)
+    return AstraAttachmentPolicyRead(
+        plan_code=policy.plan_code,
+        max_files_per_message=policy.max_files_per_message,
+        image_max_bytes=policy.image_max_bytes,
+        document_max_bytes=policy.document_max_bytes,
+        ttl_minutes=policy.ttl_minutes,
+        allowed_content_types=sorted(ALLOWED_TYPES),
+    )
+
+
+@router.post("/workspaces/{workspace}/attachments", response_model=AstraAttachmentRead, status_code=status.HTTP_201_CREATED)
+async def upload_attachment(
+    db: DbSession,
+    file: UploadFile = File(...),
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraAttachmentRead:
+    content_type = (file.content_type or "application/octet-stream").split(";", 1)[0].lower()
+    policy = attachment_policy(db, access.membership.tenant_id)
+    kind = ALLOWED_TYPES.get(content_type, ("document", ""))[0]
+    max_bytes = policy.image_max_bytes if kind == "image" else policy.document_max_bytes
+    content = await file.read(max_bytes + 1)
+    await file.close()
+    try:
+        item = create_attachment(
+            db,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            filename=file.filename or "attachment",
+            media_type=content_type,
+            data=content,
+        )
+    except AstraAttachmentError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="astra.attachment.uploaded",
+        resource_type="astra_attachment",
+        resource_id=item.id,
+        metadata={
+            "content_type": item.content_type,
+            "byte_size": item.byte_size,
+            "temporary_binary": True,
+            "expires_at": item.expires_at.isoformat(),
+        },
+    )
+    db.commit()
+    db.refresh(item)
+    return _attachment_read(item)
+
+
+@router.delete("/workspaces/{workspace}/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)
+def remove_attachment(
+    attachment_id: str,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> None:
+    item = db.scalar(
+        select(AstraAttachment).where(
+            AstraAttachment.id == attachment_id,
+            AstraAttachment.tenant_id == access.membership.tenant_id,
+            AstraAttachment.user_id == access.user.id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    delete_attachment(db, item)
+    db.commit()
+
+
+@router.get("/workspaces/{workspace}/memories", response_model=list[AstraMemoryRead])
+def list_memories(
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.usage.view")),
+) -> list[AstraMemoryRead]:
+    items = db.scalars(
+        select(AstraUserMemory)
+        .where(
+            AstraUserMemory.tenant_id == access.membership.tenant_id,
+            AstraUserMemory.user_id == access.user.id,
+            AstraUserMemory.is_active.is_(True),
+        )
+        .order_by(AstraUserMemory.updated_at.desc())
+        .limit(200)
+    ).all()
+    return [_memory_read(item) for item in items]
+
+
+@router.delete("/workspaces/{workspace}/memories/{memory_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_memory(
+    memory_id: str,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.usage.view")),
+) -> None:
+    item = db.scalar(
+        select(AstraUserMemory).where(
+            AstraUserMemory.id == memory_id,
+            AstraUserMemory.tenant_id == access.membership.tenant_id,
+            AstraUserMemory.user_id == access.user.id,
+        )
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    item.is_active = False
+    db.commit()
 
 
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
