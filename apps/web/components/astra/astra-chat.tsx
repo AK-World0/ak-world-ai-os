@@ -165,9 +165,8 @@ type AstraRunRead = {
   partial_text: string;
 };
 
-type RealtimeTokenRead = {
-  value: string;
-  expires_at?: number | null;
+type RealtimeCallRead = {
+  sdp: string;
   execution_id: string;
   model: string;
   voice: string;
@@ -315,6 +314,29 @@ function friendlyRequestError(error: unknown): string {
 
 function messageTruncated(metadata?: Record<string, unknown>): boolean {
   return metadata?.manual_continuation_required === true;
+}
+
+function responseLooksComplete(value: string): boolean {
+  const text = value.trim();
+  if (!text || text.endsWith("[CONTINUATION_REQUIRED]")) return false;
+  const fences = text.match(/```/g)?.length ?? 0;
+  if (fences % 2 !== 0) return false;
+  return /(?:[.!?)]|```)$/.test(text);
+}
+
+function normalizeRealtimeSdp(value: string): string {
+  const cleaned = value.replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
+  const lines = cleaned.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines[0] !== "v=0" || !lines.some((line) => line.startsWith("m=audio"))) {
+    throw new Error("Astra Live Voice received an invalid WebRTC answer.");
+  }
+  if (lines.some((line) => !/^[a-z]=/.test(line))) {
+    throw new Error("Astra Live Voice received a malformed WebRTC answer.");
+  }
+  return `${lines.join("\r\n")}\r\n`;
 }
 
 function messageAttachments(metadata?: Record<string, unknown>): AstraAttachment[] {
@@ -870,14 +892,17 @@ export function AstraChat() {
       if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return null;
       const partial = streamingTextRef.current.trim();
       if (partial) {
-        setMessages((current) => [...current, {
+        const complete = responseLooksComplete(partial);
+        const recovered: UiMessage = {
           id: `assistant-partial-${Date.now()}`,
           role: "assistant",
           text: partial,
-          metadata: { partial_recovery: true, surface: "astra-ai" },
-          truncated: true,
-        }]);
+          metadata: { partial_recovery: true, surface: "astra-ai", manual_continuation_required: !complete },
+          truncated: !complete,
+        };
+        setMessages((current) => [...current, recovered]);
         updateStreamingText("");
+        if (complete) return recovered;
       }
       const message = friendlyRequestError(caught);
       setError(message);
@@ -1364,12 +1389,6 @@ export function AstraChat() {
       });
       liveMediaRef.current = stream;
 
-      const token = await fetchJson<RealtimeTokenRead>(
-        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/token`,
-        { method: "POST", body: "{}" },
-      );
-      liveExecutionIdRef.current = token.execution_id;
-
       const peer = new RTCPeerConnection();
       peerConnectionRef.current = peer;
       const audio = document.createElement("audio");
@@ -1404,22 +1423,16 @@ export function AstraChat() {
 
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
-      const realtimeResponse = await fetch("https://api.openai.com/v1/realtime/calls", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token.value}`,
-          "Content-Type": "application/sdp",
+      const call = await fetchJson<RealtimeCallRead>(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/realtime/call`,
+        {
+          method: "POST",
+          body: offer.sdp ?? "",
+          headers: { "Content-Type": "application/sdp" },
         },
-        body: offer.sdp ?? "",
-        cache: "no-store",
-      });
-      const answerSdp = (await realtimeResponse.text()).trim();
-      if (!realtimeResponse.ok) {
-        throw new Error(`Astra Live Voice provider rejected the session (${realtimeResponse.status}).`);
-      }
-      if (!answerSdp.startsWith("v=0") || !answerSdp.includes("m=audio")) {
-        throw new Error("Astra Live Voice received an invalid WebRTC answer.");
-      }
+      );
+      liveExecutionIdRef.current = call.execution_id;
+      const answerSdp = normalizeRealtimeSdp(call.sdp);
       await peer.setRemoteDescription({ type: "answer", sdp: answerSdp });
 
       await new Promise<void>((resolve, reject) => {
@@ -1448,7 +1461,7 @@ export function AstraChat() {
         channel.addEventListener("close", onClose);
       });
 
-      await finalizeRealtimeSession(token.execution_id, "connected");
+      await finalizeRealtimeSession(call.execution_id, "connected");
       liveExecutionIdRef.current = null;
       liveVoiceRef.current = true;
       setLiveVoice(true);

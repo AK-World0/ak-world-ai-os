@@ -11,7 +11,7 @@ from app.services.astra_attachments import (
     normalize_attachment_media_type,
 )
 from app.services.astra_web import _ReadableHTML, _buffer_decoded_response, web_research_requested
-from app.services.research_intelligence import _continuation_prompt
+from app.services.research_intelligence import _continuation_policy, _continuation_prompt, _provider_continuation_reason
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO_ROOT = ROOT.parents[1]
@@ -106,10 +106,14 @@ def test_streaming_and_ephemeral_voice_are_wired_end_to_end() -> None:
     assert 'event_type == "response.output_text.delta"' in provider
     assert "RunTextPublisher" in runs
     assert '"partial_text": ""' in runs
-    assert '/realtime/client_secrets"' in read_api("app/services/astra_realtime.py")
-    assert '@router.post("/workspaces/{workspace}/realtime/token"' in routes
+    realtime = read_api("app/services/astra_realtime.py")
+    assert '/realtime/client_secrets"' in realtime
+    assert '/realtime/calls"' in realtime
+    assert 'files=multipart' in realtime
+    assert '@router.post("/workspaces/{workspace}/realtime/call"' in routes
     assert 'realtime/sessions/{execution_id}' in routes
-    assert "https://api.openai.com/v1/realtime/calls" in chat
+    assert "/realtime/call" in chat
+    assert "https://api.openai.com/v1/realtime/calls" not in chat
     assert "run.partial_text" in chat
     assert 'streamingText ? "Writing response…" : "Thinking…"' in chat
     assert "AstraWebSources" in chat
@@ -128,3 +132,23 @@ def test_web_and_file_capabilities_are_actual_runtime_tools() -> None:
     assert "_xlsx_text" in attachments
     assert "_archive_text" in attachments
     assert "_pdf_image_inputs" in attachments
+
+
+def test_provider_stop_reason_controls_continuation_without_plan_word_caps() -> None:
+    from types import SimpleNamespace
+
+    complete = SimpleNamespace(output_data={"provider_status": "completed", "truncated": False})
+    limited = SimpleNamespace(output_data={"incomplete_reason": "max_output_tokens", "truncated": True})
+    assert _provider_continuation_reason(complete, "A complete answer.") is None
+    assert _provider_continuation_reason(limited, "Still generating") == "max_output_tokens"
+
+    settings = SimpleNamespace(
+        astra_auto_continue_max_segments=64,
+        astra_auto_continue_max_characters=2_000_000,
+    )
+    pro = _continuation_policy(plan_code="astra_pro", mode="smart", is_code=False, settings=settings)
+    maximum = _continuation_policy(plan_code="astra_max", mode="coding", is_code=True, settings=settings)
+    free = _continuation_policy(plan_code="astra_free", mode="smart", is_code=False, settings=settings)
+    assert pro.max_segments == 64
+    assert maximum.max_segments == 64
+    assert free.max_segments == 3
