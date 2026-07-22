@@ -1426,6 +1426,84 @@
   white-space: nowrap;
 }
 
+
+.webSources {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 4px;
+  border-top: 1px solid #e5dfd7;
+  padding-top: 11px;
+}
+
+.webSources > header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #6d655d;
+  font-size: 10px;
+}
+
+.webSources > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 6px;
+}
+
+.webSources a {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #e1dbd3;
+  border-radius: 9px;
+  background: #f8f6f2;
+  padding: 7px 8px;
+  color: #4f4942;
+  text-decoration: none;
+}
+
+.webSources a:hover {
+  border-color: #cfc4b9;
+  background: #f3efe9;
+}
+
+.webSources a > span {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #e9e3dc;
+  color: #746b62;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.webSources a > div {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.webSources a strong,
+.webSources a small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webSources a strong {
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.webSources a small {
+  color: #8a8279;
+  font-size: 8px;
+}
+
 /* Safe Markdown response renderer: no raw HTML execution. */
 .markdownMessage {
   min-width: 0;

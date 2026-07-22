@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -31,6 +31,8 @@ from app.schemas.astra import (
     AstraPlanRead,
     AstraPublicConfigRead,
     AstraRegisterRequest,
+    AstraRealtimeSessionFinalize,
+    AstraRealtimeTokenRead,
     AstraSsoExchangeRequest,
     AstraSsoTicketCreate,
     AstraSsoTicketRead,
@@ -57,10 +59,11 @@ from app.services.astra_attachments import (
     create_attachment,
     current_plan_code,
     delete_attachment,
+    normalize_attachment_media_type,
 )
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
-from app.services.astra_realtime import AstraRealtimeError, create_realtime_call
+from app.services.astra_realtime import AstraRealtimeError, create_realtime_client_secret
 from app.services.entitlements import ensure_plan_catalog
 from app.services.quotas import QuotaExceededError, ensure_quota_available
 
@@ -261,19 +264,32 @@ def _memory_read(item: AstraUserMemory) -> AstraMemoryRead:
 
 
 
-@router.post("/workspaces/{workspace}/realtime/call")
-async def create_live_voice_call(
-    request: Request,
+@router.post("/workspaces/{workspace}/realtime/token", response_model=AstraRealtimeTokenRead)
+async def create_live_voice_token(
     db: DbSession,
     access: WorkspaceAccess = Depends(require_permission("ai.execute")),
-) -> Response:
+) -> AstraRealtimeTokenRead:
     plan_code = current_plan_code(db, access.membership.tenant_id)
     if plan_code not in set(settings.astra_realtime_allowed_plan_codes):
         raise HTTPException(status_code=403, detail="Astra Live Voice is not included in the current plan")
-    try:
-        offer_sdp = (await request.body()).decode("utf-8", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise HTTPException(status_code=422, detail="Invalid realtime session offer") from exc
+    stale_before = datetime.now(UTC) - timedelta(minutes=5)
+    stale_reservations = list(db.scalars(
+        select(AIExecution).where(
+            AIExecution.tenant_id == access.membership.tenant_id,
+            AIExecution.requested_by_user_id == access.user.id,
+            AIExecution.task_type == "astra.realtime.voice",
+            AIExecution.status == "running",
+            AIExecution.started_at < stale_before,
+        )
+    ).all())
+    for stale in stale_reservations:
+        stale.status = "failed"
+        stale.error_message = "Realtime browser connection was not confirmed before the session expired"
+        stale.completed_at = datetime.now(UTC)
+        stale.output_data = {**dict(stale.output_data or {}), "credit_committed": False, "connection_confirmed": False}
+        db.add(stale)
+    if stale_reservations:
+        db.commit()
     try:
         ensure_quota_available(db, tenant_id=access.membership.tenant_id, resource="ai_credits_monthly")
     except QuotaExceededError as exc:
@@ -285,9 +301,9 @@ async def create_live_voice_call(
         idempotency_key=f"astra-realtime-{uuid4()}",
         task_type="astra.realtime.voice",
         status="running",
-        input_hash=hashlib.sha256(offer_sdp.encode("utf-8")).hexdigest(),
-        input_preview="Astra Live Voice WebRTC session",
-        input_characters=len(offer_sdp),
+        input_hash=hashlib.sha256(f"astra-realtime:{access.user.id}:{uuid4()}".encode("utf-8")).hexdigest(),
+        input_preview="Astra Live Voice ephemeral WebRTC session",
+        input_characters=0,
         safety_classification="realtime_audio",
         external_actions_allowed=False,
         started_at=datetime.now(UTC),
@@ -297,13 +313,14 @@ async def create_live_voice_call(
             "model": settings.astra_realtime_model,
             "voice": settings.astra_realtime_voice,
             "raw_audio_persisted": False,
+            "connection_confirmed": False,
         },
     )
     db.add(reservation)
     db.commit()
     db.refresh(reservation)
     try:
-        answer = await create_realtime_call(offer_sdp=offer_sdp, user_id=access.user.id, settings=settings)
+        secret = await create_realtime_client_secret(user_id=access.user.id, settings=settings)
     except AstraRealtimeError as exc:
         reservation.status = "failed"
         reservation.error_message = str(exc)[:500]
@@ -312,27 +329,81 @@ async def create_live_voice_call(
         db.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    reservation.status = "completed"
-    reservation.output_data = {"session_created": True, "provider_request_id": answer.request_id}
+    reservation.output_data = {
+        "client_secret_created": True,
+        "provider_request_id": secret.request_id,
+        "connection_confirmed": False,
+    }
+    db.add(reservation)
+    db.commit()
+    return AstraRealtimeTokenRead(
+        value=secret.value,
+        expires_at=secret.expires_at,
+        execution_id=reservation.id,
+        model=settings.astra_realtime_model,
+        voice=settings.astra_realtime_voice,
+    )
+
+
+@router.post("/workspaces/{workspace}/realtime/sessions/{execution_id}")
+def finalize_live_voice_session(
+    execution_id: str,
+    payload: AstraRealtimeSessionFinalize,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> dict[str, str]:
+    reservation = db.scalar(
+        select(AIExecution).where(
+            AIExecution.id == execution_id,
+            AIExecution.tenant_id == access.membership.tenant_id,
+            AIExecution.requested_by_user_id == access.user.id,
+            AIExecution.task_type == "astra.realtime.voice",
+        )
+    )
+    if reservation is None:
+        raise HTTPException(status_code=404, detail="Astra Live Voice session reservation was not found")
+    if reservation.status != "running":
+        return {"status": reservation.status}
+    if payload.status == "connected":
+        reservation.status = "completed"
+        reservation.error_message = None
+        reservation.output_data = {
+            **dict(reservation.output_data or {}),
+            "session_created": True,
+            "connection_confirmed": True,
+        }
+        action = "astra.realtime.session.connected"
+        outcome = "success"
+    else:
+        reservation.status = "failed"
+        reservation.error_message = (payload.detail or "Browser WebRTC connection failed")[:500]
+        reservation.output_data = {
+            **dict(reservation.output_data or {}),
+            "session_created": False,
+            "connection_confirmed": False,
+            "credit_committed": False,
+        }
+        action = "astra.realtime.session.failed"
+        outcome = "failure"
     reservation.completed_at = datetime.now(UTC)
     db.add(reservation)
     record_audit_event(
         db,
         tenant_id=access.membership.tenant_id,
         actor_user_id=access.user.id,
-        action="astra.realtime.session.created",
+        action=action,
         resource_type="astra_realtime_session",
+        resource_id=reservation.id,
+        outcome=outcome,
         metadata={
-            "plan_code": plan_code,
             "model": settings.astra_realtime_model,
             "voice": settings.astra_realtime_voice,
-            "provider_request_id": answer.request_id,
             "raw_audio_persisted": False,
-            "execution_id": reservation.id,
+            "connection_confirmed": payload.status == "connected",
         },
     )
     db.commit()
-    return Response(content=answer.sdp, media_type="application/sdp", headers={"Cache-Control": "no-store"})
+    return {"status": reservation.status}
 
 
 @router.get("/workspaces/{workspace}/attachment-policy", response_model=AstraAttachmentPolicyRead)
@@ -357,7 +428,10 @@ async def upload_attachment(
     file: UploadFile = File(...),
     access: WorkspaceAccess = Depends(require_permission("ai.execute")),
 ) -> AstraAttachmentRead:
-    content_type = (file.content_type or "application/octet-stream").split(";", 1)[0].lower()
+    content_type = normalize_attachment_media_type(
+        file.filename or "attachment",
+        file.content_type or "application/octet-stream",
+    )
     policy = attachment_policy(db, access.membership.tenant_id)
     kind = ALLOWED_TYPES.get(content_type, ("document", ""))[0]
     max_bytes = policy.image_max_bytes if kind == "image" else policy.document_max_bytes

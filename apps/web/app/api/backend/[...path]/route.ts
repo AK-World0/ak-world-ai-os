@@ -37,12 +37,12 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     && /^api\/v1\/workspaces\/[^/]+\/intelligence\/workspace\/conversations\/[^/]+\/messages$/.test(path.join("/"));
   const isGoogleDriveImport = method === "POST"
     && /^api\/v1\/astra\/workspaces\/[^/]+\/attachments\/google-drive$/.test(path.join("/"));
-  const isRealtimeCall = method === "POST"
-    && /^api\/v1\/astra\/workspaces\/[^/]+\/realtime\/call$/.test(path.join("/"));
+  const isRealtimeToken = method === "POST"
+    && /^api\/v1\/astra\/workspaces\/[^/]+\/realtime\/token$/.test(path.join("/"));
   const upstreamSignal = isConversationGeneration
     ? request.signal
     : AbortSignal.timeout(
-        isRealtimeCall ? 60_000
+        isRealtimeToken ? 60_000
           : (contentType?.includes("multipart/form-data") || isGoogleDriveImport) ? 120_000
           : 30_000,
       );

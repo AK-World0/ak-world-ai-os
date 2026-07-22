@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -151,6 +152,7 @@ class OpenAIResponsesAdapter:
         max_output_tokens: int,
         tool_config: dict[str, Any] | None = None,
         image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
     ) -> ProviderTextResult:
         started = time.perf_counter()
         provider_input: Any = input_text
@@ -181,17 +183,57 @@ class OpenAIResponsesAdapter:
             body["include"] = ["web_search_call.action.sources"]
         if instruction:
             body["instructions"] = instruction
-        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
-            response = client.post(
-                f"{self.settings.openai_api_base_url.rstrip('/')}/responses",
-                headers={
-                    "Authorization": f"Bearer {self.settings.openai_api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=body,
-            )
-        payload = _json_or_error(response, "OpenAI")
-        text = _openai_text(payload)
+        endpoint = f"{self.settings.openai_api_base_url.rstrip('/')}/responses"
+        headers = {
+            "Authorization": f"Bearer {self.settings.openai_api_key}",
+            "Content-Type": "application/json",
+        }
+        response_request_id: str | None = None
+        if stream_callback is None:
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                response = client.post(endpoint, headers=headers, json=body)
+            payload = _json_or_error(response, "OpenAI")
+            response_request_id = response.headers.get("x-request-id")
+            text = _openai_text(payload)
+        else:
+            body["stream"] = True
+            chunks: list[str] = []
+            payload: dict[str, Any] = {}
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                    response_request_id = response.headers.get("x-request-id")
+                    if response.is_error:
+                        response.read()
+                        _json_or_error(response, "OpenAI")
+                    for line in response.iter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        raw = line[5:].strip()
+                        if not raw or raw == "[DONE]":
+                            continue
+                        try:
+                            event = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        event_type = str(event.get("type") or "")
+                        if event_type == "response.output_text.delta":
+                            delta = str(event.get("delta") or "")
+                            if delta:
+                                chunks.append(delta)
+                                stream_callback(delta)
+                        elif event_type == "response.completed" and isinstance(event.get("response"), dict):
+                            payload = dict(event["response"])
+                        elif event_type == "error":
+                            detail = event.get("error")
+                            message = detail.get("message") if isinstance(detail, dict) else detail
+                            raise ProviderAdapterError(f"OpenAI streaming request failed: {str(message or 'unknown error')[:500]}")
+            text = "".join(chunks).strip()
+            if not payload:
+                payload = {"status": "completed", "output_text": text, "usage": {}}
+            elif not _openai_text(payload) and text:
+                payload["output_text"] = text
         if not text:
             raise ProviderAdapterError("OpenAI returned no text output")
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
@@ -220,7 +262,7 @@ class OpenAIResponsesAdapter:
             text=text,
             data={
                 "provider_response_id": payload.get("id"),
-                "provider_request_id": response.headers.get("x-request-id"),
+                "provider_request_id": response_request_id,
                 "adapter_mode": "openai_responses_api",
                 "provider_status": payload.get("status"),
                 "incomplete_reason": (payload.get("incomplete_details") or {}).get("reason") if isinstance(payload.get("incomplete_details"), dict) else None,
@@ -245,7 +287,7 @@ class AnthropicMessagesAdapter:
         self.settings = settings
 
     def execute(
-        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None
+        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None, stream_callback: Callable[[str], None] | None = None
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError("Anthropic tool execution is not enabled in this adapter")
@@ -298,7 +340,7 @@ class GoogleGenerateContentAdapter:
         self.settings = settings
 
     def execute(
-        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None
+        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None, stream_callback: Callable[[str], None] | None = None
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError("Google AI tool execution is not enabled in this adapter")
