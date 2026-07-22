@@ -195,17 +195,16 @@ def guest_chat(payload: AstraGuestChatRequest, request: Request, db: DbSession) 
             request_cost_ceiling_microusd=settings.astra_guest_max_request_cost_microusd,
         )
     except AIGatewayError as exc:
-        reservation.status = "failed"
+        db.delete(reservation)
         db.commit()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        reservation.status = "failed"
+        db.delete(reservation)
         db.commit()
         raise HTTPException(status_code=503, detail="Astra AI is temporarily unavailable") from exc
 
     if execution.status != "completed" or not execution.output_text:
-        reservation.status = "failed"
-        reservation.execution_id = execution.id
+        db.delete(reservation)
         db.commit()
         raise HTTPException(status_code=503, detail="Astra AI could not complete the guest response")
 

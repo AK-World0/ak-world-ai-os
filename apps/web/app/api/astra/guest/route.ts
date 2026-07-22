@@ -20,15 +20,14 @@ export async function POST(request: Request) {
       method: "POST",
       headers: astraBackendHeaders({ "Content-Type": "application/json", "X-Forwarded-For": clientIp }),
       body: JSON.stringify(body),
-      cache: "no-store",
-      signal: AbortSignal.timeout(190_000)
+      cache: "no-store"
     });
     const payload = await readBackendPayload(response);
     return NextResponse.json(payload, { status: response.status });
-  } catch (error) {
-    const detail = error instanceof Error && error.name === "TimeoutError"
-      ? "Astra AI response timed out safely"
-      : "Astra AI service is unavailable";
-    return NextResponse.json({ detail }, { status: 503 });
+  } catch {
+    return NextResponse.json(
+      { detail: "Astra AI could not reach the backend service.", code: "BACKEND_UNAVAILABLE", retryable: true },
+      { status: 503 },
+    );
   }
 }

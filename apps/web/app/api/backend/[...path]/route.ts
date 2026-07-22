@@ -31,13 +31,19 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   }
   const body = method === "GET" || method === "HEAD" ? undefined : await request.arrayBuffer();
 
+  const isConversationGeneration = method === "POST"
+    && /^api\/v1\/workspaces\/[^/]+\/intelligence\/workspace\/conversations\/[^/]+\/messages$/.test(path.join("/"));
+  const timeoutSignal = isConversationGeneration
+    ? undefined
+    : AbortSignal.timeout(contentType?.includes("multipart/form-data") ? 120_000 : 30_000);
+
   try {
     const response = await fetch(upstreamUrl, {
       method,
       headers,
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(contentType?.includes("multipart/form-data") ? 60_000 : 20_000)
+      signal: timeoutSignal
     });
     const payload = await response.arrayBuffer();
     const responseHeaders = new Headers();
@@ -50,8 +56,18 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     }
 
     return new NextResponse(payload, { status: response.status, headers: responseHeaders });
-  } catch {
-    return NextResponse.json({ detail: "Backend API is unavailable" }, { status: 503 });
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    if (name === "TimeoutError" || name === "AbortError") {
+      return NextResponse.json(
+        { detail: "The backend request timed out before it completed.", code: "BACKEND_TIMEOUT", retryable: true },
+        { status: 504 },
+      );
+    }
+    return NextResponse.json(
+      { detail: "Astra AI could not reach the backend service.", code: "BACKEND_UNAVAILABLE", retryable: true },
+      { status: 503 },
+    );
   }
 }
 
