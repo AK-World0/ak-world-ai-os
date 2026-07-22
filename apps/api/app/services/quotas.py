@@ -44,6 +44,7 @@ def get_quota_snapshot(db: Session, tenant_id: str) -> QuotaSnapshot:
         AIExecution.tenant_id == tenant_id,
         AIExecution.created_at >= _month_start(),
         AIExecution.status.in_(("running", "completed")),
+        func.coalesce(AIExecution.execution_metadata["internal_continuation"].as_boolean(), False).is_(False),
     )) or 0)
     storage_bytes = int(db.scalar(select(func.coalesce(func.sum(KnowledgeDocument.byte_size), 0)).where(KnowledgeDocument.tenant_id == tenant_id)) or 0)
     storage_mb = (storage_bytes + (1024 * 1024) - 1) // (1024 * 1024)

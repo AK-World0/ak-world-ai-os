@@ -97,10 +97,19 @@ class Settings(BaseSettings):
     astra_guest_max_output_tokens: int = Field(default=500, ge=100, le=1200)
     astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
-    astra_personal_max_output_tokens: int = Field(default=3000, ge=700, le=4000)
+    astra_personal_max_output_tokens: int = Field(default=3000, ge=700, le=8000)
+    astra_auto_continue_enabled: bool = True
+    astra_auto_continue_max_segments: int = Field(default=4, ge=1, le=8)
+    astra_auto_continue_max_characters: int = Field(default=60000, ge=10000, le=200000)
     astra_attachment_ttl_minutes: int = Field(default=20, ge=10, le=120)
     astra_memory_enabled: bool = True
     astra_memory_max_items: int = Field(default=200, ge=20, le=1000)
+    astra_google_drive_enabled: bool = False
+    astra_google_drive_client_id: str = ""
+    astra_google_drive_picker_api_key: str = ""
+    astra_google_drive_app_id: str = ""
+    astra_google_drive_api_base_url: str = "https://www.googleapis.com/drive/v3"
+    astra_google_drive_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
     astra_google_auth_enabled: bool = False
     astra_google_client_id: str = ""
     astra_google_client_secret: str = ""
@@ -345,6 +354,13 @@ class Settings(BaseSettings):
                 raise ValueError("ASTRA_GOOGLE_AUTH_ENABLED requires ASTRA_GOOGLE_CLIENT_ID and ASTRA_GOOGLE_CLIENT_SECRET")
             if self.app_env in {"staging", "production"} and not self.astra_google_redirect_uri.startswith("https://"):
                 raise ValueError("ASTRA_GOOGLE_REDIRECT_URI must use HTTPS in staging and production")
+        if self.astra_google_drive_enabled:
+            if not self.astra_google_drive_client_id or not self.astra_google_drive_picker_api_key or not self.astra_google_drive_app_id:
+                raise ValueError("Astra Google Drive Picker requires a client ID, restricted API key, and project-number app ID")
+            if not self.astra_google_drive_client_id.endswith(".apps.googleusercontent.com"):
+                raise ValueError("Astra Google Drive client ID is invalid")
+            if not self.astra_google_drive_app_id.isdigit():
+                raise ValueError("Astra Google Drive app ID must be the numeric Google Cloud project number")
         if self.paypal_enabled:
             if not self.paypal_client_id or not self.paypal_client_secret or not self.paypal_webhook_id:
                 raise ValueError("PayPal billing requires PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET and PAYPAL_WEBHOOK_ID")

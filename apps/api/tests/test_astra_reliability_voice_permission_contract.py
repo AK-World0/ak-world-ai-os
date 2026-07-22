@@ -36,14 +36,16 @@ def test_source_menu_exposes_computer_and_cloud_destinations_honestly() -> None:
     chat = read_repo("apps/web/components/astra/astra-chat.tsx")
     assert "Upload from computer" in chat
     assert "Google Drive" in chat
-    assert "OneDrive / SharePoint" in chat
+    assert "Google Drive" in chat
     assert "Company Brain" in chat
-    assert "Connector batch" in chat
+    assert "OneDrive / SharePoint" not in chat
+    assert "openGoogleDrivePicker" in chat
 
 
 def test_failed_ai_executions_do_not_consume_customer_credits() -> None:
     quotas = read_api("app/services/quotas.py")
     assert 'AIExecution.status.in_(("running", "completed"))' in quotas
+    assert 'execution_metadata["internal_continuation"]' in quotas
     assert "Failed provider calls remain auditable" in quotas
 
 

@@ -35,6 +35,7 @@ from app.schemas.intelligence import (
     ResearchSourceRead,
 )
 from app.services.audit import record_audit_event
+from app.services.entitlements import tenant_has_module
 from app.services.job_runtime import append_job_event
 from app.services.knowledge_retrieval import RetrievalActor
 from app.services.research_intelligence import (
@@ -375,8 +376,11 @@ def create_conversation_message(
     )
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    if payload.use_company_brain and "brain.retrieve" not in access.permission_codes and not access.user.is_platform_admin:
-        raise HTTPException(status_code=403, detail="Missing required permission: brain.retrieve")
+    if payload.use_company_brain and not access.user.is_platform_admin:
+        if not tenant_has_module(db, tenant_id=access.membership.tenant_id, module_key="company_brain"):
+            raise HTTPException(status_code=403, detail="Company Brain requires an eligible paid Astra or Business OS plan")
+        if "brain.retrieve" not in access.permission_codes:
+            raise HTTPException(status_code=403, detail="Missing required permission: brain.retrieve")
     actor = RetrievalActor(
         user_id=access.user.id,
         role_code=access.membership.role.code,

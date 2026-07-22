@@ -211,7 +211,7 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
 
 export function AstraMessage({ text, truncated = false, onRegenerate, onContinue }: Props) {
   const segments = useMemo(() => splitFences(text), [text]);
-  const visibleTruncated = truncated || text.includes("[CONTINUATION_REQUIRED]") || segments.some((segment) => segment.type === "code" && segment.unclosed);
+  const visibleTruncated = truncated || text.includes("[CONTINUATION_REQUIRED]");
   const [copied, setCopied] = useState(false);
 
   async function copyMessage() {
@@ -228,7 +228,7 @@ export function AstraMessage({ text, truncated = false, onRegenerate, onContinue
       <div className={styles.messageActions}>
         <button type="button" onClick={() => void copyMessage()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy"}</button>
         {onRegenerate ? <button type="button" onClick={onRegenerate}><ArrowClockwise size={14} /> Try again</button> : null}
-        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Continue generating</button> : null}
+        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Resume interrupted response</button> : null}
       </div>
     </div>
   );

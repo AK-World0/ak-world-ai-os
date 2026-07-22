@@ -120,6 +120,108 @@ def _conversation_history(
     return combined[-max_chars:]
 
 
+def _strip_continuation_marker(value: str) -> str:
+    return value.replace("[CONTINUATION_REQUIRED]", "").rstrip()
+
+
+def _has_unclosed_code_fence(value: str) -> bool:
+    return value.count("```") % 2 == 1
+
+
+def _execution_needs_continuation(execution: Any, text: str) -> bool:
+    return bool((execution.output_data or {}).get("truncated")) or text.rstrip().endswith("[CONTINUATION_REQUIRED]") or _has_unclosed_code_fence(text)
+
+
+def _continuation_idempotency_key(root_key: str | None, root_execution_id: str, segment_index: int) -> str:
+    source = root_key or f"astra-{root_execution_id}"
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+    return f"{source[:140]}-continue-{segment_index}-{digest}"[:180]
+
+
+def _continuation_prompt(original_request: str, combined_answer: str, segment_index: int) -> str:
+    tail = combined_answer[-9000:]
+    return (
+        "Continue the same answer from the exact stopping point. Return continuation content only. "
+        "Do not repeat completed headings, paragraphs, or code. Complete the current logical section and any open code fence, tag, function, object, or file. "
+        "Keep the same language and formatting. If more space is still required, finish the current logical section before using [CONTINUATION_REQUIRED].\n\n"
+        f"ORIGINAL USER REQUEST:\n{original_request.strip()}\n\n"
+        f"PREVIOUS ANSWER TAIL (segment {segment_index - 1}):\n{tail}"
+    )
+
+
+def _complete_astra_answer(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    task_type: str,
+    original_request: str,
+    instruction: str,
+    root_execution: Any,
+    idempotency_key: str | None,
+    turn_metadata: dict[str, Any],
+) -> tuple[str, bool, list[Any], int, int]:
+    settings = get_settings()
+    combined = root_execution.output_text or ""
+    executions = [root_execution]
+    total_tokens = int(root_execution.total_tokens or 0)
+    total_cost = int(root_execution.cost_microusd or 0)
+    needs_more = _execution_needs_continuation(root_execution, combined)
+    segment_index = 1
+
+    while (
+        settings.astra_auto_continue_enabled
+        and needs_more
+        and segment_index < settings.astra_auto_continue_max_segments
+        and len(combined) < settings.astra_auto_continue_max_characters
+    ):
+        segment_index += 1
+        continuation, _model, _provider = execute_safe_text_analysis(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            input_text=_continuation_prompt(original_request, _strip_continuation_marker(combined), segment_index),
+            instruction=instruction + " This is an internal continuation of the same customer response; output continuation content only.",
+            idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
+            max_output_tokens=settings.astra_personal_max_output_tokens,
+            request_metadata={
+                **turn_metadata,
+                "surface": "astra-ai",
+                "internal_continuation": True,
+                "billable_credit": False,
+                "root_execution_id": root_execution.id,
+                "continuation_segment": segment_index,
+                "external_actions": False,
+            },
+        )
+        segment_text = _strip_continuation_marker(continuation.output_text or "")
+        if segment_text:
+            combined = f"{_strip_continuation_marker(combined)}\n\n{segment_text}".strip()
+        executions.append(continuation)
+        total_tokens += int(continuation.total_tokens or 0)
+        total_cost += int(continuation.cost_microusd or 0)
+        needs_more = _execution_needs_continuation(continuation, continuation.output_text or "") or _has_unclosed_code_fence(combined)
+
+    combined = _strip_continuation_marker(combined)
+    manual_resume_required = bool(needs_more or _has_unclosed_code_fence(combined))
+    root_execution.output_text = combined
+    root_execution.output_data = {
+        **dict(root_execution.output_data or {}),
+        "truncated": manual_resume_required,
+        "auto_continued": len(executions) > 1,
+        "segment_count": len(executions),
+        "continuation_execution_ids": [item.id for item in executions[1:]],
+        "aggregate_total_tokens": total_tokens,
+        "aggregate_cost_microusd": total_cost,
+        "manual_continuation_required": manual_resume_required,
+    }
+    db.add(root_execution)
+    db.commit()
+    db.refresh(root_execution)
+    return combined, manual_resume_required, executions, total_tokens, total_cost
+
+
 def execute_workspace_turn(
     db: Session,
     *,
@@ -281,9 +383,24 @@ def execute_workspace_turn(
     )
 
     answer = execution.output_text or "Analysis completed without a text response."
+    continuation_executions = [execution]
+    aggregate_total_tokens = int(execution.total_tokens or 0)
+    aggregate_cost_microusd = int(execution.cost_microusd or 0)
     if is_astra:
+        answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            original_request=content,
+            instruction=instruction,
+            root_execution=execution,
+            idempotency_key=idempotency_key,
+            turn_metadata=turn_metadata,
+        )
         answer = normalize_astra_identity_response(content, answer)
-    truncated = bool((execution.output_data or {}).get("truncated")) or answer.rstrip().endswith("[CONTINUATION_REQUIRED]")
+    else:
+        truncated = _execution_needs_continuation(execution, answer)
 
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -298,6 +415,12 @@ def execute_workspace_turn(
             "total_tokens": execution.total_tokens,
             "external_actions": False,
             "truncated": truncated,
+            "manual_continuation_required": truncated,
+            "auto_continued": len(continuation_executions) > 1,
+            "segment_count": len(continuation_executions),
+            "continuation_execution_ids": [item.id for item in continuation_executions[1:]],
+            "aggregate_total_tokens": aggregate_total_tokens,
+            "aggregate_cost_microusd": aggregate_cost_microusd,
             "attachment_ids": attachment_ids or [],
             "attachments": attachment_metadata,
             "temporary_attachment_count": len(attachment_metadata),
@@ -332,6 +455,11 @@ def execute_workspace_turn(
             "company_brain_used": bool(context_text),
             "astra_memory_used": bool(context_metadata.get("astra_memory_used")),
             "astra_attachment_count": len(attachment_metadata),
+            "auto_continued": len(continuation_executions) > 1,
+            "segment_count": len(continuation_executions),
+            "manual_continuation_required": truncated,
+            "aggregate_total_tokens": aggregate_total_tokens,
+            "aggregate_cost_microusd": aggregate_cost_microusd,
             "external_actions": False,
         },
     )

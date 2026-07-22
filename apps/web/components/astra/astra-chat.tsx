@@ -41,6 +41,10 @@ type AstraConfig = {
   registered_free_credits: number;
   credits_per_standard_response: number;
   google_sign_in_enabled: boolean;
+  google_drive_enabled: boolean;
+  google_drive_client_id: string;
+  google_drive_picker_api_key: string;
+  google_drive_app_id: string;
   business_os_base_url: string;
   plans: AstraPlan[];
 };
@@ -159,6 +163,31 @@ type AstraProject = {
 const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
 const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
+const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const GOOGLE_PICKER_MIME_TYPES = [
+  "image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json",
+  "application/vnd.google-apps.document", "application/vnd.google-apps.spreadsheet", "application/vnd.google-apps.presentation", "application/vnd.google-apps.drawing",
+].join(",");
+const externalScriptLoads = new Map<string, Promise<void>>();
+
+function loadExternalScript(id: string, source: string): Promise<void> {
+  const existing = externalScriptLoads.get(id);
+  if (existing) return existing;
+  const promise = new Promise<void>((resolve, reject) => {
+    const current = document.getElementById(id) as HTMLScriptElement | null;
+    if (current?.dataset.loaded === "true") { resolve(); return; }
+    const script = current ?? document.createElement("script");
+    script.id = id;
+    script.src = source;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => { script.dataset.loaded = "true"; resolve(); };
+    script.onerror = () => reject(new Error("Google Drive picker could not load."));
+    if (!current) document.head.appendChild(script);
+  });
+  externalScriptLoads.set(id, promise);
+  return promise;
+}
 
 
 function formatBytes(value: number): string {
@@ -214,7 +243,7 @@ function friendlyRequestError(error: unknown): string {
 }
 
 function messageTruncated(metadata?: Record<string, unknown>): boolean {
-  return metadata?.truncated === true || metadata?.finish_reason === "length";
+  return metadata?.manual_continuation_required === true;
 }
 
 function messageAttachments(metadata?: Record<string, unknown>): AstraAttachment[] {
@@ -340,6 +369,7 @@ export function AstraChat() {
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "thinking" | "speaking">("idle");
   const [microphoneNotice, setMicrophoneNotice] = useState<MicrophoneNotice | null>(null);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
+  const [companyBrainSelected, setCompanyBrainSelected] = useState(false);
   const [generationStage, setGenerationStage] = useState<GenerationStage>("idle");
   const [generationSeconds, setGenerationSeconds] = useState(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -561,7 +591,7 @@ export function AstraChat() {
         method: "POST",
         body: JSON.stringify({
           content: input,
-          use_company_brain: false,
+          use_company_brain: companyBrainSelected,
           brain_limit: 5,
           idempotency_key: `astra-chat-${Date.now()}-${Math.random().toString(16).slice(2)}`,
           attachment_ids: selectedAttachments.map((item) => item.id),
@@ -592,7 +622,7 @@ export function AstraChat() {
     }
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, buildAccount, conversationId, loadConversations, session]);
+  }, [account, agentMode, buildAccount, companyBrainSelected, conversationId, loadConversations, session]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
@@ -747,14 +777,124 @@ export function AstraChat() {
     fileInputRef.current?.click();
   }
 
-  function showCloudSourceNotice(source: "Google Drive" | "OneDrive / SharePoint" | "Company Brain") {
+  const canUseCompanyBrain = Boolean(
+    account?.workspace.allowed_modules.includes("company_brain")
+    && account.workspace.permissions.includes("brain.retrieve")
+  );
+
+  function toggleCompanyBrainSource() {
     setSourceMenuOpen(false);
-    const descriptions = {
-      "Google Drive": "Google Drive will be connected through a secure OAuth picker in the Cloud Sources implementation batch. Astra will never ask you to paste Drive credentials.",
-      "OneDrive / SharePoint": "Microsoft cloud files will be connected through the governed Microsoft connector batch with user and tenant isolation.",
-      "Company Brain": "Company Brain sources are available through Business OS workspaces and will appear here after plan and workspace entitlement routing is connected.",
-    } as const;
-    showControlledFeature(source, descriptions[source]);
+    if (!account || sessionStatus !== "authenticated") {
+      requireAuth(composer);
+      return;
+    }
+    if (!canUseCompanyBrain) {
+      setPricingOpen(true);
+      showControlledFeature("Company Brain", "Company Brain is available on eligible paid Astra and Business OS plans. Upgrade access is required before private company knowledge can be used in chat.");
+      return;
+    }
+    setCompanyBrainSelected((value) => !value);
+  }
+
+  async function loadGooglePickerRuntime() {
+    await Promise.all([
+      loadExternalScript("astra-google-gis", "https://accounts.google.com/gsi/client"),
+      loadExternalScript("astra-google-picker", "https://apis.google.com/js/api.js"),
+    ]);
+    if (!window.gapi || !window.google?.accounts?.oauth2) throw new Error("Google Drive authorization is unavailable in this browser.");
+    await new Promise<void>((resolve) => window.gapi?.load("picker", resolve));
+    if (!window.google?.picker) throw new Error("Google Drive picker did not initialize.");
+  }
+
+  async function requestGoogleDriveAccessToken(): Promise<string> {
+    if (!config?.google_drive_client_id) throw new Error("Google Drive is not configured.");
+    await loadGooglePickerRuntime();
+    return new Promise<string>((resolve, reject) => {
+      const client = window.google?.accounts.oauth2.initTokenClient({
+        client_id: config.google_drive_client_id,
+        scope: GOOGLE_DRIVE_SCOPE,
+        callback: (response) => {
+          if (response.error || !response.access_token) {
+            reject(new Error(response.error_description || "Google Drive permission was not granted."));
+            return;
+          }
+          resolve(response.access_token);
+        },
+        error_callback: () => reject(new Error("Google Drive authorization was cancelled or blocked.")),
+      });
+      if (!client) { reject(new Error("Google Drive authorization could not start.")); return; }
+      client.requestAccessToken({ prompt: "" });
+    });
+  }
+
+  async function importGoogleDriveDocuments(token: string, documents: GooglePickerDocument[]) {
+    if (!account || !attachmentPolicy) return;
+    const remaining = Math.max(0, attachmentPolicy.max_files_per_message - attachments.length);
+    if (!remaining) throw new Error(`Your ${account.workspace.plan_name} plan attachment limit is already reached.`);
+    const selected = documents.slice(0, remaining);
+    const uploaded: AstraAttachment[] = [];
+    for (const document of selected) {
+      const item = await fetchJson<AstraAttachment>(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/attachments/google-drive`,
+        {
+          method: "POST",
+          headers: { "X-Astra-Google-Drive-Token": token },
+          body: JSON.stringify({
+            file_id: document.id,
+            name: document.name,
+            mime_type: document.mimeType,
+            resource_key: document.resourceKey ?? null,
+          }),
+        },
+      );
+      uploaded.push(item);
+    }
+    setAttachments((current) => [...current, ...uploaded]);
+  }
+
+  async function openGoogleDrivePicker() {
+    setSourceMenuOpen(false);
+    if (sessionStatus !== "authenticated" || !account) { requireAuth(composer); return; }
+    if (!attachmentPolicy) { setError("Attachment limits are temporarily unavailable. Refresh and try again."); return; }
+    if (!config?.google_drive_enabled) { setError("Google Drive is not enabled yet."); return; }
+    const remaining = attachmentPolicy.max_files_per_message - attachments.length;
+    if (remaining < 1) { setError(`Your ${account.workspace.plan_name} plan attachment limit is already reached.`); return; }
+    setUploadingAttachment(true);
+    setError(null);
+    try {
+      const token = await requestGoogleDriveAccessToken();
+      const google = window.google;
+      if (!google?.picker) throw new Error("Google Drive picker did not initialize.");
+      await new Promise<void>((resolve, reject) => {
+        const view = new google.picker.DocsView(google.picker.ViewId.DOCS)
+          .setIncludeFolders(false)
+          .setSelectFolderEnabled(false);
+        let builder = new google.picker.PickerBuilder()
+          .addView(view)
+          .setOAuthToken(token)
+          .setDeveloperKey(config.google_drive_picker_api_key)
+          .setAppId(config.google_drive_app_id)
+          .setOrigin(window.location.origin)
+          .setMaxItems(remaining)
+          .setSelectableMimeTypes(GOOGLE_PICKER_MIME_TYPES)
+          .enableFeature(google.picker.Feature.SUPPORT_DRIVES)
+          .setCallback((data) => {
+            if (data.action === google.picker.Action.PICKED) {
+              void importGoogleDriveDocuments(token, data.docs ?? []).then(resolve).catch(reject);
+            } else if (data.action === google.picker.Action.CANCEL) {
+              resolve();
+            } else if (data.action === google.picker.Action.ERROR) {
+              reject(new Error("Google Drive picker returned an error."));
+            }
+          });
+        if (remaining > 1) builder = builder.enableFeature(google.picker.Feature.MULTISELECT_ENABLED);
+        builder.build().setVisible(true);
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Google Drive file import failed.");
+    } finally {
+      setUploadingAttachment(false);
+    }
   }
 
   async function ensureMicrophonePermission(action: MicrophoneAction): Promise<boolean> {
@@ -1170,6 +1310,7 @@ export function AstraChat() {
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
                 <textarea rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
                   <div className={styles.composerLeftTools}>
@@ -1177,9 +1318,8 @@ export function AstraChat() {
                       <button type="button" className={styles.circleTool} title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Plus size={20} /></button>
                       {sourceMenuOpen ? <div className={styles.sourceMenu} role="menu">
                         <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
-                        <button type="button" onClick={() => showCloudSourceNotice("Google Drive")}><FileText size={17} /><span><strong>Google Drive</strong><small>Secure cloud-file picker</small></span><em>Connector batch</em></button>
-                        <button type="button" onClick={() => showCloudSourceNotice("OneDrive / SharePoint")}><FileText size={17} /><span><strong>OneDrive / SharePoint</strong><small>Microsoft cloud files</small></span><em>Connector batch</em></button>
-                        <button type="button" onClick={() => showCloudSourceNotice("Company Brain")}><Buildings size={17} /><span><strong>Company Brain</strong><small>Approved business knowledge</small></span><em>Business</em></button>
+                        <button type="button" onClick={() => void openGoogleDrivePicker()} disabled={!config?.google_drive_enabled || uploadingAttachment}><FileText size={17} /><span><strong>Google Drive</strong><small>Select files securely with Google Picker</small></span><em>{config?.google_drive_enabled ? "Available" : "Setup required"}</em></button>
+                        <button type="button" onClick={toggleCompanyBrainSource}><Buildings size={17} /><span><strong>Company Brain</strong><small>Use approved private business knowledge</small></span><em>{companyBrainSelected ? "Active" : canUseCompanyBrain ? "Available" : "Premium"}</em></button>
                       </div> : null}
                     </div>
                     <button type="button" className={`${styles.circleTool} ${dictating ? styles.toolActive : ""}`} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={20} weight="fill" /> : <Microphone size={20} />}</button>
@@ -1226,15 +1366,15 @@ export function AstraChat() {
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
                 <textarea rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
+                {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.threadTools}>
                   <div className={styles.sourceMenuWrap}>
                     <button type="button" title="Add files and sources" onClick={() => setSourceMenuOpen((value) => !value)} disabled={uploadingAttachment}><Paperclip size={18} /></button>
                     {sourceMenuOpen ? <div className={`${styles.sourceMenu} ${styles.threadSourceMenu}`} role="menu">
                       <button type="button" onClick={openAttachmentPicker}><Paperclip size={17} /><span><strong>Upload from computer</strong><small>Image, PDF, text, CSV or JSON</small></span><em>Available</em></button>
-                      <button type="button" onClick={() => showCloudSourceNotice("Google Drive")}><FileText size={17} /><span><strong>Google Drive</strong><small>Secure cloud-file picker</small></span><em>Connector batch</em></button>
-                      <button type="button" onClick={() => showCloudSourceNotice("OneDrive / SharePoint")}><FileText size={17} /><span><strong>OneDrive / SharePoint</strong><small>Microsoft cloud files</small></span><em>Connector batch</em></button>
-                      <button type="button" onClick={() => showCloudSourceNotice("Company Brain")}><Buildings size={17} /><span><strong>Company Brain</strong><small>Approved business knowledge</small></span><em>Business</em></button>
+                      <button type="button" onClick={() => void openGoogleDrivePicker()} disabled={!config?.google_drive_enabled || uploadingAttachment}><FileText size={17} /><span><strong>Google Drive</strong><small>Select files securely with Google Picker</small></span><em>{config?.google_drive_enabled ? "Available" : "Setup required"}</em></button>
+                      <button type="button" onClick={toggleCompanyBrainSource}><Buildings size={17} /><span><strong>Company Brain</strong><small>Use approved private business knowledge</small></span><em>{companyBrainSelected ? "Active" : canUseCompanyBrain ? "Available" : "Premium"}</em></button>
                     </div> : null}
                   </div>
                   <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
