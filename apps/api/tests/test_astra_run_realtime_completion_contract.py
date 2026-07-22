@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.services.astra_realtime import _session_config
+from app.services.astra_realtime import _normalize_sdp, _session_config
 from app.services.research_intelligence import _answer_completion_issues
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,9 +66,9 @@ def test_run_cancel_voice_transcript_and_realtime_routes_exist() -> None:
     assert '@router.get("/workspace/runs/{run_id}"' in intelligence
     assert '@router.post("/workspace/runs/{run_id}/cancel"' in intelligence
     assert '/voice-transcript"' in intelligence
-    assert '@router.post("/workspaces/{workspace}/realtime/token"' in astra
+    assert '@router.post("/workspaces/{workspace}/realtime/call"' in astra
     assert 'realtime/sessions/{execution_id}' in astra
-    assert "await create_realtime_client_secret" in astra
+    assert "await create_realtime_call_answer" in astra
     assert 'task_type="astra.realtime.voice"' in astra
     assert 'ensure_quota_available' in astra
     assert 'reservation.status = "failed"' in astra
@@ -81,9 +81,10 @@ def test_frontend_has_stop_edit_real_activity_and_webrtc() -> None:
     assert 'aria-label={sending ? "Stop generating" : "Send message"}' in chat
     assert "Edit & resend" in chat
     assert "RTCPeerConnection" in chat
-    assert "/realtime/token" in chat
-    assert "https://api.openai.com/v1/realtime/calls" in chat
-    assert "token.value" in chat
+    assert "/realtime/call" in chat
+    assert "normalizeRealtimeSdp" in chat
+    assert "https://api.openai.com/v1/realtime/calls" not in chat
+    assert "token.value" not in chat
     assert "response.output_audio_transcript.delta" in chat
     assert "astra_run_id" in chat
     assert "runEvents.slice(-6)" in chat
@@ -100,3 +101,9 @@ def test_incomplete_legacy_code_is_not_downloadable() -> None:
     assert "Incomplete code cannot be downloaded" in message
     assert "incomplete legacy response" in message
     assert "Resume interrupted response" not in message
+
+
+def test_realtime_sdp_normalization_removes_hidden_transport_damage() -> None:
+    raw = "\ufeffv=0\nm=audio 9 UDP/TLS/RTP/SAVPF 111\na=ice-pwd:abc123\x00\n"
+    normalized = _normalize_sdp(raw)
+    assert normalized == "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=ice-pwd:abc123\r\n"

@@ -55,6 +55,13 @@ class AstraRealtimeTokenRead(BaseModel):
     voice: str
 
 
+class AstraRealtimeCallRead(BaseModel):
+    sdp: str
+    execution_id: str
+    model: str
+    voice: str
+
+
 class AstraRealtimeSessionFinalize(BaseModel):
     status: str = Field(pattern=r"^(connected|failed)$")
     detail: str | None = Field(default=None, max_length=500)

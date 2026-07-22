@@ -31,6 +31,7 @@ from app.schemas.astra import (
     AstraPlanRead,
     AstraPublicConfigRead,
     AstraRegisterRequest,
+    AstraRealtimeCallRead,
     AstraRealtimeSessionFinalize,
     AstraRealtimeTokenRead,
     AstraSsoExchangeRequest,
@@ -63,7 +64,7 @@ from app.services.astra_attachments import (
 )
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
-from app.services.astra_realtime import AstraRealtimeError, create_realtime_client_secret
+from app.services.astra_realtime import AstraRealtimeError, create_realtime_call_answer, create_realtime_client_secret
 from app.services.entitlements import ensure_plan_catalog
 from app.services.quotas import QuotaExceededError, ensure_quota_available
 
@@ -264,11 +265,7 @@ def _memory_read(item: AstraUserMemory) -> AstraMemoryRead:
 
 
 
-@router.post("/workspaces/{workspace}/realtime/token", response_model=AstraRealtimeTokenRead)
-async def create_live_voice_token(
-    db: DbSession,
-    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
-) -> AstraRealtimeTokenRead:
+def _reserve_live_voice_execution(db: DbSession, access: WorkspaceAccess) -> tuple[str, AIExecution]:
     plan_code = current_plan_code(db, access.membership.tenant_id)
     if plan_code not in set(settings.astra_realtime_allowed_plan_codes):
         raise HTTPException(status_code=403, detail="Astra Live Voice is not included in the current plan")
@@ -302,7 +299,7 @@ async def create_live_voice_token(
         task_type="astra.realtime.voice",
         status="running",
         input_hash=hashlib.sha256(f"astra-realtime:{access.user.id}:{uuid4()}".encode("utf-8")).hexdigest(),
-        input_preview="Astra Live Voice ephemeral WebRTC session",
+        input_preview="Astra Live Voice WebRTC session",
         input_characters=0,
         safety_classification="realtime_audio",
         external_actions_allowed=False,
@@ -319,14 +316,70 @@ async def create_live_voice_token(
     db.add(reservation)
     db.commit()
     db.refresh(reservation)
+    return plan_code, reservation
+
+
+def _fail_live_voice_reservation(db: DbSession, reservation: AIExecution, message: str) -> None:
+    reservation.status = "failed"
+    reservation.error_message = message[:500]
+    reservation.completed_at = datetime.now(UTC)
+    reservation.output_data = {
+        **dict(reservation.output_data or {}),
+        "session_created": False,
+        "connection_confirmed": False,
+        "credit_committed": False,
+    }
+    db.add(reservation)
+    db.commit()
+
+
+@router.post("/workspaces/{workspace}/realtime/call", response_model=AstraRealtimeCallRead)
+async def create_live_voice_call(
+    request: Request,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraRealtimeCallRead:
+    _plan_code, reservation = _reserve_live_voice_execution(db, access)
+    try:
+        offer_sdp = (await request.body()).decode("utf-8")
+        answer = await create_realtime_call_answer(
+            offer_sdp=offer_sdp,
+            user_id=access.user.id,
+            settings=settings,
+        )
+    except (UnicodeDecodeError, AstraRealtimeError) as exc:
+        message = str(exc) if isinstance(exc, AstraRealtimeError) else "Browser supplied an unreadable WebRTC offer"
+        _fail_live_voice_reservation(db, reservation, message)
+        raise HTTPException(status_code=503, detail=message) from exc
+
+    reservation.output_data = {
+        **dict(reservation.output_data or {}),
+        "session_created": True,
+        "provider_request_id": answer.request_id,
+        "connection_confirmed": False,
+        "credit_committed": False,
+        "connection_method": "unified_webrtc",
+    }
+    db.add(reservation)
+    db.commit()
+    return AstraRealtimeCallRead(
+        sdp=answer.sdp,
+        execution_id=reservation.id,
+        model=settings.astra_realtime_model,
+        voice=settings.astra_realtime_voice,
+    )
+
+
+@router.post("/workspaces/{workspace}/realtime/token", response_model=AstraRealtimeTokenRead)
+async def create_live_voice_token(
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraRealtimeTokenRead:
+    _plan_code, reservation = _reserve_live_voice_execution(db, access)
     try:
         secret = await create_realtime_client_secret(user_id=access.user.id, settings=settings)
     except AstraRealtimeError as exc:
-        reservation.status = "failed"
-        reservation.error_message = str(exc)[:500]
-        reservation.completed_at = datetime.now(UTC)
-        db.add(reservation)
-        db.commit()
+        _fail_live_voice_reservation(db, reservation, str(exc))
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     reservation.output_data = {

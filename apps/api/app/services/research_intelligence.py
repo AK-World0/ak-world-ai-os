@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -19,7 +20,7 @@ from app.models import (
     ResearchSession,
     ResearchSource,
 )
-from app.services.astra_attachments import AstraAttachmentError, load_turn_attachments
+from app.services.astra_attachments import AstraAttachmentError, current_plan_code, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_memory import relevant_memory_text, remember_user_message
 from app.services.ai_gateway import execute_safe_text_analysis
@@ -248,6 +249,39 @@ def _execution_needs_continuation(execution: Any, text: str, original_request: s
     return bool((execution.output_data or {}).get("truncated")) or text.rstrip().endswith("[CONTINUATION_REQUIRED]") or bool(_answer_completion_issues(original_request, text))
 
 
+def _provider_continuation_reason(execution: Any, text: str) -> str | None:
+    data = dict(getattr(execution, "output_data", None) or {})
+    reason = str(data.get("incomplete_reason") or data.get("stop_reason") or "").strip().lower()
+    if reason in {"max_output_tokens", "max_tokens", "length"}:
+        return reason
+    if text.rstrip().endswith("[CONTINUATION_REQUIRED]"):
+        return "continuation_marker"
+    return None
+
+
+@dataclass(frozen=True)
+class _ContinuationPolicy:
+    plan_code: str
+    max_segments: int
+    max_characters: int
+
+
+def _continuation_policy(*, plan_code: str, mode: str, is_code: bool, settings: Any) -> _ContinuationPolicy:
+    if plan_code in {"astra_pro", "astra_max"}:
+        max_segments = settings.astra_auto_continue_max_segments
+    elif is_code:
+        max_segments = min(8, settings.astra_auto_continue_max_segments)
+    elif mode == "research":
+        max_segments = min(4, settings.astra_auto_continue_max_segments)
+    else:
+        max_segments = min(3, settings.astra_auto_continue_max_segments)
+    return _ContinuationPolicy(
+        plan_code=plan_code,
+        max_segments=max(1, max_segments),
+        max_characters=settings.astra_auto_continue_max_characters,
+    )
+
+
 def _continuation_idempotency_key(root_key: str | None, root_execution_id: str, segment_index: int) -> str:
     source = root_key or f"astra-{root_execution_id}"
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
@@ -282,7 +316,8 @@ def _continuation_prompt(original_request: str, combined_answer: str, segment_in
     issue_text = "; ".join(str(item.get("reason") or f"missing {item.get('language')}") for item in issues[:5]) or "provider output limit"
     header = (
         "Continue the same answer from the exact stopping point. Return continuation content only. "
-        "Do not repeat completed headings, paragraphs, or code. Complete the current logical section and every requested file. "
+        "Finish the remaining requested material and conclude in this segment whenever possible. "
+        "Do not repeat completed headings, paragraphs, or code, and do not introduce optional new topics. Complete the current logical section and every requested file. "
         "Never end on an unfinished declaration, tag, function, object, array, or code line. "
         "Keep the same language and formatting. Do not write 'incomplete'. "
         f"COMPLETION ISSUES: {issue_text}"
@@ -418,18 +453,28 @@ def _complete_astra_answer(
     run_id: str | None,
 ) -> tuple[str, bool, list[Any], int, int]:
     settings = get_settings()
+    mode = str(turn_metadata.get("agent_mode") or "smart")
+    requested_code = bool(_requested_code_languages(original_request))
+    plan_code = current_plan_code(db, tenant_id)
+    policy = _continuation_policy(
+        plan_code=plan_code,
+        mode=mode,
+        is_code=requested_code,
+        settings=settings,
+    )
     combined = root_execution.output_text or ""
     executions = [root_execution]
     total_tokens = int(root_execution.total_tokens or 0)
     total_cost = int(root_execution.cost_microusd or 0)
-    needs_more = _execution_needs_continuation(root_execution, combined, original_request)
+    continuation_reason = _provider_continuation_reason(root_execution, combined)
     segment_index = 1
+    continuation_warning: str | None = None
 
     while (
         settings.astra_auto_continue_enabled
-        and needs_more
-        and segment_index < settings.astra_auto_continue_max_segments
-        and len(combined) < settings.astra_auto_continue_max_characters
+        and continuation_reason is not None
+        and segment_index < policy.max_segments
+        and len(combined) < policy.max_characters
     ):
         if is_cancel_requested(run_id):
             _mark_cancelled(db, executions)
@@ -438,9 +483,9 @@ def _complete_astra_answer(
         emit_run_event(
             run_id,
             code=f"continuation_{segment_index}",
-            label="Completing remaining sections",
+            label="Completing the remaining requested content",
             category="generation",
-            detail="Keeping the work in one complete response",
+            detail="Finishing the answer without repeating completed material",
         )
         continuation_publisher = RunTextPublisher(run_id, prefix="\n\n")
         try:
@@ -455,11 +500,15 @@ def _complete_astra_answer(
                     segment_index,
                     settings.ai_max_input_chars,
                 ),
-                instruction=instruction + " This is an internal continuation of the same customer response; output continuation content only.",
+                instruction=(
+                    instruction
+                    + " This is an internal continuation of the same customer response. "
+                    + "Output only the missing continuation, finish the requested work, and stop once it is complete."
+                ),
                 idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
                 max_output_tokens=(
                     settings.astra_code_repair_max_output_tokens
-                    if _requested_code_languages(original_request)
+                    if requested_code
                     else settings.astra_personal_max_output_tokens
                 ),
                 request_metadata={
@@ -469,61 +518,75 @@ def _complete_astra_answer(
                     "billable_credit": False,
                     "root_execution_id": root_execution.id,
                     "continuation_segment": segment_index,
+                    "response_plan_code": plan_code,
                     "external_actions": False,
                 },
                 stream_callback=continuation_publisher,
             )
         except Exception as exc:
-            _mark_failed(db, executions, str(exc))
-            raise
+            db.rollback()
+            continuation_warning = f"Optional continuation stopped safely: {type(exc).__name__}"
+            emit_run_event(
+                run_id,
+                code="continuation_preserved",
+                label="Preserving the completed response",
+                category="quality",
+                detail="A later continuation check stopped; completed content was kept",
+            )
+            break
         finally:
             continuation_publisher.flush()
+
         segment_text = _strip_continuation_marker(continuation.output_text or "").strip()
         previous = _strip_continuation_marker(combined).strip()
         executions.append(continuation)
         total_tokens += int(continuation.total_tokens or 0)
         total_cost += int(continuation.cost_microusd or 0)
         if not segment_text or segment_text == previous or segment_text in previous[-max(len(segment_text) * 2, 2000):]:
+            continuation_reason = None
             break
         combined = f"{previous}\n\n{segment_text}".strip()
-        needs_more = _execution_needs_continuation(continuation, continuation.output_text or "", original_request) or bool(_answer_completion_issues(original_request, combined))
+        continuation_reason = _provider_continuation_reason(continuation, continuation.output_text or "")
 
     combined = _strip_continuation_marker(combined)
+    provider_still_incomplete = continuation_reason is not None
     if is_cancel_requested(run_id):
         _mark_cancelled(db, executions)
         raise AstraGenerationCancelled("Generation stopped by the user")
-    try:
-        combined, repair_executions = _repair_code_answer(
-            db,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            task_type=task_type,
-            original_request=original_request,
-            instruction=instruction,
-            answer=combined,
-            root_execution=root_execution,
-            idempotency_key=idempotency_key,
-            turn_metadata=turn_metadata,
-            run_id=run_id,
-        )
-    except Exception as exc:
-        _mark_failed(db, executions, str(exc))
-        raise
+
+    repair_executions: list[Any] = []
+    if requested_code and _answer_completion_issues(original_request, combined):
+        try:
+            combined, repair_executions = _repair_code_answer(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                original_request=original_request,
+                instruction=instruction,
+                answer=combined,
+                root_execution=root_execution,
+                idempotency_key=idempotency_key,
+                turn_metadata=turn_metadata,
+                run_id=run_id,
+            )
+        except Exception as exc:
+            db.rollback()
+            continuation_warning = continuation_warning or f"Code validation stopped safely: {type(exc).__name__}"
+            emit_run_event(
+                run_id,
+                code="code_validation_preserved",
+                label="Preserving generated code",
+                category="quality",
+                detail="The answer was saved even though an optional repair pass could not finish",
+            )
+
     executions.extend(repair_executions)
     total_tokens += sum(int(item.total_tokens or 0) for item in repair_executions)
     total_cost += sum(int(item.cost_microusd or 0) for item in repair_executions)
     completion_issues = _answer_completion_issues(original_request, combined)
-    if completion_issues:
-        for item in executions:
-            if isinstance(item, AIExecution):
-                item.status = "failed"
-                item.error_message = "Generated code failed completion validation"
-                db.add(item)
-        db.commit()
-        raise ResearchIntelligenceError(
-            "Astra could not validate a complete code response. Your credit was returned; please retry the request."
-        )
-    manual_resume_required = False
+    manual_resume_required = provider_still_incomplete or bool(completion_issues)
+
     root_execution.output_text = combined
     root_execution.output_data = {
         **dict(root_execution.output_data or {}),
@@ -537,6 +600,10 @@ def _complete_astra_answer(
         "completion_validation_passed": not manual_resume_required,
         "completion_issues": completion_issues[:10],
         "code_repair_count": len(repair_executions),
+        "provider_continuation_incomplete": provider_still_incomplete,
+        "continuation_warning": continuation_warning,
+        "response_plan_code": plan_code,
+        "plan_word_limit_applied": False,
     }
     db.add(root_execution)
     db.commit()
@@ -717,8 +784,10 @@ def execute_workspace_turn(
     instruction = (
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
         + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
+        + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not keep expanding into optional topics, repeat points, or add filler. "
+        + "For normal questions, prefer a concise useful answer with only a few directly relevant extra suggestions. For research, lead with a clear summary and then provide the requested evidence. "
         + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
-        + "For coding requests, every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
+        + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
         + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
     )
 
