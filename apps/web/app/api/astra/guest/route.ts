@@ -20,7 +20,8 @@ export async function POST(request: Request) {
       method: "POST",
       headers: astraBackendHeaders({ "Content-Type": "application/json", "X-Forwarded-For": clientIp }),
       body: JSON.stringify(body),
-      cache: "no-store"
+      cache: "no-store",
+      signal: request.signal
     });
     const payload = await readBackendPayload(response);
     return NextResponse.json(payload, { status: response.status });

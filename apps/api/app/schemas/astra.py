@@ -109,5 +109,8 @@ class AstraPublicConfigRead(BaseModel):
     google_drive_client_id: str = ""
     google_drive_picker_api_key: str = ""
     google_drive_app_id: str = ""
+    realtime_enabled: bool = False
+    realtime_model_label: str = "Astra Live"
+    realtime_voice: str = ""
     business_os_base_url: str
     plans: list[AstraPlanRead]

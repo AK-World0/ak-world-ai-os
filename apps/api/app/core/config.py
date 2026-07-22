@@ -110,6 +110,14 @@ class Settings(BaseSettings):
     astra_google_drive_app_id: str = ""
     astra_google_drive_api_base_url: str = "https://www.googleapis.com/drive/v3"
     astra_google_drive_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
+    astra_realtime_enabled: bool = False
+    astra_realtime_model: str = "gpt-realtime-2.1"
+    astra_realtime_voice: str = "marin"
+    astra_realtime_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
+    astra_realtime_allowed_plan_codes: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["astra_free", "astra_pro", "astra_max"])
+    astra_code_repair_enabled: bool = True
+    astra_code_repair_max_attempts: int = Field(default=5, ge=1, le=6)
+    astra_code_repair_max_output_tokens: int = Field(default=12000, ge=1000, le=16000)
     astra_google_auth_enabled: bool = False
     astra_google_client_id: str = ""
     astra_google_client_secret: str = ""
@@ -307,6 +315,14 @@ class Settings(BaseSettings):
                 raise ValueError("Selected AI primary text provider requires explicit positive input/output pricing rates")
         if self.openai_enabled and (not self.openai_api_key or not self.openai_model):
             raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY and OPENAI_MODEL")
+        if self.astra_realtime_enabled:
+            if not self.openai_enabled or not self.openai_api_key:
+                raise ValueError("ASTRA_REALTIME_ENABLED requires OPENAI_ENABLED and OPENAI_API_KEY")
+            if not self.astra_realtime_model.strip() or not self.astra_realtime_voice.strip():
+                raise ValueError("Astra realtime model and voice must be configured")
+            invalid_plans = set(self.astra_realtime_allowed_plan_codes) - {"astra_free", "astra_pro", "astra_max"}
+            if invalid_plans:
+                raise ValueError("ASTRA_REALTIME_ALLOWED_PLAN_CODES contains unsupported plan codes")
         if self.openai_web_search_enabled:
             if not self.openai_enabled or not self.ai_external_providers_enabled:
                 raise ValueError(

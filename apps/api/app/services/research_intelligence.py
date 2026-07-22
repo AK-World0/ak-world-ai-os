@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -9,6 +10,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.models import (
+    AIExecution,
     AIWorkspaceConversation,
     AIWorkspaceMessage,
     KnowledgeCitation,
@@ -20,6 +22,7 @@ from app.core.config import get_settings
 from app.services.astra_attachments import AstraAttachmentError, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.astra_runs import emit_run_event, is_cancel_requested
 from app.services.ai_gateway import execute_safe_text_analysis
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -33,6 +36,10 @@ from app.services.web_search_provider import (
 
 
 class ResearchIntelligenceError(RuntimeError):
+    pass
+
+
+class AstraGenerationCancelled(ResearchIntelligenceError):
     pass
 
 
@@ -124,12 +131,120 @@ def _strip_continuation_marker(value: str) -> str:
     return value.replace("[CONTINUATION_REQUIRED]", "").rstrip()
 
 
+_CODE_FENCE_PATTERN = re.compile(r"```([^\n`]*)\n([\s\S]*?)(```|$)")
+_VOID_HTML_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+
 def _has_unclosed_code_fence(value: str) -> bool:
     return value.count("```") % 2 == 1
 
 
-def _execution_needs_continuation(execution: Any, text: str) -> bool:
-    return bool((execution.output_data or {}).get("truncated")) or text.rstrip().endswith("[CONTINUATION_REQUIRED]") or _has_unclosed_code_fence(text)
+def _normalize_code_language(value: str) -> str:
+    language = value.strip().lower().split()[0] if value.strip() else "code"
+    language = language.replace("-incomplete", "").replace("_incomplete", "")
+    aliases = {"js": "javascript", "ts": "typescript", "py": "python", "htm": "html", "sh": "bash"}
+    return aliases.get(language, language)
+
+
+def _requested_code_languages(request: str) -> list[str]:
+    lowered = request.lower()
+    checks = [
+        ("html", ("html", "web page", "website")),
+        ("css", ("css", "stylesheet", "style.css")),
+        ("javascript", ("javascript", "java script", "script.js", " js ")),
+        ("typescript", ("typescript", ".ts", "tsx")),
+        ("python", ("python", ".py")),
+        ("json", ("json",)),
+        ("bash", ("bash", "shell script", ".sh")),
+    ]
+    result: list[str] = []
+    padded = f" {lowered} "
+    for language, needles in checks:
+        if any(needle in padded for needle in needles):
+            result.append(language)
+    if "website" in lowered and "html" not in result:
+        result.append("html")
+    return list(dict.fromkeys(result))
+
+
+def _html_balance_issue(code: str) -> str | None:
+    stack: list[str] = []
+    for match in re.finditer(r"</?([a-zA-Z][\w:-]*)(?:\s[^<>]*?)?/?>", code):
+        token = match.group(0)
+        tag = match.group(1).lower()
+        if tag in _VOID_HTML_TAGS or token.endswith("/>") or token.startswith("<!"):
+            continue
+        if token.startswith("</"):
+            if stack and stack[-1] == tag:
+                stack.pop()
+            elif tag in stack:
+                while stack and stack[-1] != tag:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+        else:
+            stack.append(tag)
+    return f"unclosed HTML tag <{stack[-1]}>" if stack else None
+
+
+def _balanced_delimiter_issue(code: str, language: str) -> str | None:
+    cleaned = re.sub(r"(['\"])(?:\\.|(?!\1).)*\1", "", code)
+    pairs = [("{", "}"), ("(", ")"), ("[", "]")]
+    for opening, closing in pairs:
+        delta = cleaned.count(opening) - cleaned.count(closing)
+        if delta > 0:
+            return f"{delta} unclosed {opening} delimiter(s)"
+        if delta < 0:
+            return f"{-delta} unmatched {closing} delimiter(s)"
+    if language == "css":
+        last = next((line.strip() for line in reversed(code.splitlines()) if line.strip()), "")
+        if last.endswith(":"):
+            return "unfinished CSS declaration"
+    return None
+
+
+def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
+    language = _normalize_code_language(language_label)
+    if not closed:
+        return "unclosed code fence"
+    if "incomplete" in language_label.lower():
+        return "block is explicitly marked incomplete"
+    last = next((line.strip() for line in reversed(code.splitlines()) if line.strip()), "")
+    if last.endswith((":", "=", ",", ".", "(", "[")):
+        return "last code line is incomplete"
+    if language == "html":
+        return _html_balance_issue(code)
+    if language in {"css", "javascript", "typescript", "json", "jsx", "tsx"}:
+        return _balanced_delimiter_issue(code, language)
+    return None
+
+
+def _answer_completion_issues(original_request: str, answer: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    blocks = list(_CODE_FENCE_PATTERN.finditer(answer))
+    observed = {_normalize_code_language(match.group(1)) for match in blocks}
+    for language in _requested_code_languages(original_request):
+        if language not in observed and not (language == "javascript" and "typescript" in observed):
+            issues.append({"kind": "missing", "language": language})
+    for index, match in enumerate(blocks):
+        issue = _block_issue(match.group(1), match.group(2), match.group(3) == "```")
+        if issue:
+            issues.append({
+                "kind": "block",
+                "index": index,
+                "language": _normalize_code_language(match.group(1)),
+                "reason": issue,
+                "start": match.start(),
+                "end": match.end(),
+                "code": match.group(2),
+            })
+    if _has_unclosed_code_fence(answer) and not any(item.get("reason") == "unclosed code fence" for item in issues):
+        issues.append({"kind": "fence", "language": "code", "reason": "unclosed code fence"})
+    return issues
+
+
+def _execution_needs_continuation(execution: Any, text: str, original_request: str = "") -> bool:
+    return bool((execution.output_data or {}).get("truncated")) or text.rstrip().endswith("[CONTINUATION_REQUIRED]") or bool(_answer_completion_issues(original_request, text))
 
 
 def _continuation_idempotency_key(root_key: str | None, root_execution_id: str, segment_index: int) -> str:
@@ -139,15 +254,106 @@ def _continuation_idempotency_key(root_key: str | None, root_execution_id: str, 
 
 
 def _continuation_prompt(original_request: str, combined_answer: str, segment_index: int) -> str:
-    tail = combined_answer[-9000:]
+    tail = combined_answer[-12000:]
+    issues = _answer_completion_issues(original_request, combined_answer)
+    issue_text = "; ".join(str(item.get("reason") or f"missing {item.get('language')}") for item in issues[:5]) or "provider output limit"
     return (
         "Continue the same answer from the exact stopping point. Return continuation content only. "
-        "Do not repeat completed headings, paragraphs, or code. Complete the current logical section and any open code fence, tag, function, object, or file. "
-        "Keep the same language and formatting. If more space is still required, finish the current logical section before using [CONTINUATION_REQUIRED].\n\n"
+        "Do not repeat completed headings, paragraphs, or code. Complete the current logical section and every requested file. "
+        "Never end on an unfinished declaration, tag, function, object, array, or code line. "
+        "Keep the same language and formatting. Do not write 'incomplete'.\n\n"
+        f"COMPLETION ISSUES: {issue_text}\n\n"
         f"ORIGINAL USER REQUEST:\n{original_request.strip()}\n\n"
         f"PREVIOUS ANSWER TAIL (segment {segment_index - 1}):\n{tail}"
     )
 
+
+def _repair_code_answer(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    task_type: str,
+    original_request: str,
+    instruction: str,
+    answer: str,
+    root_execution: Any,
+    idempotency_key: str | None,
+    turn_metadata: dict[str, Any],
+    run_id: str | None,
+) -> tuple[str, list[Any]]:
+    settings = get_settings()
+    if not settings.astra_code_repair_enabled:
+        return answer, []
+    repaired = answer
+    repair_executions: list[Any] = []
+    for attempt in range(1, settings.astra_code_repair_max_attempts + 1):
+        issues = _answer_completion_issues(original_request, repaired)
+        if not issues:
+            break
+        if is_cancel_requested(run_id):
+            raise AstraGenerationCancelled("Generation stopped by the user")
+        issue = issues[0]
+        language = str(issue.get("language") or "code")
+        emit_run_event(
+            run_id,
+            code=f"code_repair_{attempt}",
+            label=f"Validating and completing {language} code",
+            category="coding",
+        )
+        if issue.get("kind") == "missing":
+            repair_prompt = (
+                f"The original request requires a complete {language} file, but it is missing. "
+                f"Generate that complete file now. Return exactly one fenced {language} code block and no commentary. "
+                "The file must be runnable, must not contain placeholders such as TODO, and must not end mid-line.\n\n"
+                f"ORIGINAL REQUEST:\n{original_request}\n\nEXISTING ANSWER SUMMARY:\n{repaired[-8000:]}"
+            )
+        else:
+            repair_prompt = (
+                f"Regenerate the following incomplete {language} code block as one complete corrected file. "
+                f"Problem detected: {issue.get('reason')}. Return exactly one fenced {language} code block and no commentary. "
+                "Preserve the intended features, but ensure all declarations, delimiters, tags, functions, and statements are complete.\n\n"
+                f"ORIGINAL REQUEST:\n{original_request}\n\nINCOMPLETE CODE:\n{issue.get('code', '')}"
+            )
+        execution, _model, _provider = execute_safe_text_analysis(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            input_text=repair_prompt,
+            instruction=instruction + " This is an internal code-completion repair. Output only the requested complete code file.",
+            idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, 100 + attempt),
+            max_output_tokens=settings.astra_code_repair_max_output_tokens,
+            request_metadata={
+                **turn_metadata,
+                "surface": "astra-ai",
+                "internal_continuation": True,
+                "billable_credit": False,
+                "root_execution_id": root_execution.id,
+                "code_repair_attempt": attempt,
+                "external_actions": False,
+            },
+        )
+        repair_executions.append(execution)
+        replacement_match = _CODE_FENCE_PATTERN.search(execution.output_text or "")
+        replacement_code = (replacement_match.group(2) if replacement_match else (execution.output_text or "")).strip()
+        replacement = f"```{language}\n{replacement_code}\n```"
+        if issue.get("kind") == "missing":
+            repaired = f"{repaired.rstrip()}\n\n### {language.title()} file\n\n{replacement}"
+        elif isinstance(issue.get("start"), int) and isinstance(issue.get("end"), int):
+            repaired = repaired[: int(issue["start"])] + replacement + repaired[int(issue["end"]):]
+        else:
+            repaired = f"{repaired.rstrip()}\n\n{replacement}"
+    return repaired, repair_executions
+
+
+def _mark_cancelled(db: Session, executions: list[Any]) -> None:
+    for execution in executions:
+        if isinstance(execution, AIExecution):
+            execution.status = "cancelled"
+            execution.error_message = "Cancelled by user"
+            db.add(execution)
+    db.commit()
 
 def _complete_astra_answer(
     db: Session,
@@ -160,13 +366,14 @@ def _complete_astra_answer(
     root_execution: Any,
     idempotency_key: str | None,
     turn_metadata: dict[str, Any],
+    run_id: str | None,
 ) -> tuple[str, bool, list[Any], int, int]:
     settings = get_settings()
     combined = root_execution.output_text or ""
     executions = [root_execution]
     total_tokens = int(root_execution.total_tokens or 0)
     total_cost = int(root_execution.cost_microusd or 0)
-    needs_more = _execution_needs_continuation(root_execution, combined)
+    needs_more = _execution_needs_continuation(root_execution, combined, original_request)
     segment_index = 1
 
     while (
@@ -175,7 +382,17 @@ def _complete_astra_answer(
         and segment_index < settings.astra_auto_continue_max_segments
         and len(combined) < settings.astra_auto_continue_max_characters
     ):
+        if is_cancel_requested(run_id):
+            _mark_cancelled(db, executions)
+            raise AstraGenerationCancelled("Generation stopped by the user")
         segment_index += 1
+        emit_run_event(
+            run_id,
+            code=f"continuation_{segment_index}",
+            label="Completing remaining sections",
+            category="generation",
+            detail="Keeping the work in one complete response",
+        )
         continuation, _model, _provider = execute_safe_text_analysis(
             db,
             tenant_id=tenant_id,
@@ -184,7 +401,11 @@ def _complete_astra_answer(
             input_text=_continuation_prompt(original_request, _strip_continuation_marker(combined), segment_index),
             instruction=instruction + " This is an internal continuation of the same customer response; output continuation content only.",
             idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
-            max_output_tokens=settings.astra_personal_max_output_tokens,
+            max_output_tokens=(
+                settings.astra_code_repair_max_output_tokens
+                if _requested_code_languages(original_request)
+                else settings.astra_personal_max_output_tokens
+            ),
             request_metadata={
                 **turn_metadata,
                 "surface": "astra-ai",
@@ -201,10 +422,40 @@ def _complete_astra_answer(
         executions.append(continuation)
         total_tokens += int(continuation.total_tokens or 0)
         total_cost += int(continuation.cost_microusd or 0)
-        needs_more = _execution_needs_continuation(continuation, continuation.output_text or "") or _has_unclosed_code_fence(combined)
+        needs_more = _execution_needs_continuation(continuation, continuation.output_text or "", original_request) or bool(_answer_completion_issues(original_request, combined))
 
     combined = _strip_continuation_marker(combined)
-    manual_resume_required = bool(needs_more or _has_unclosed_code_fence(combined))
+    if is_cancel_requested(run_id):
+        _mark_cancelled(db, executions)
+        raise AstraGenerationCancelled("Generation stopped by the user")
+    combined, repair_executions = _repair_code_answer(
+        db,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        task_type=task_type,
+        original_request=original_request,
+        instruction=instruction,
+        answer=combined,
+        root_execution=root_execution,
+        idempotency_key=idempotency_key,
+        turn_metadata=turn_metadata,
+        run_id=run_id,
+    )
+    executions.extend(repair_executions)
+    total_tokens += sum(int(item.total_tokens or 0) for item in repair_executions)
+    total_cost += sum(int(item.cost_microusd or 0) for item in repair_executions)
+    completion_issues = _answer_completion_issues(original_request, combined)
+    if completion_issues:
+        for item in executions:
+            if isinstance(item, AIExecution):
+                item.status = "failed"
+                item.error_message = "Generated code failed completion validation"
+                db.add(item)
+        db.commit()
+        raise ResearchIntelligenceError(
+            "Astra could not validate a complete code response. Your credit was returned; please retry the request."
+        )
+    manual_resume_required = False
     root_execution.output_text = combined
     root_execution.output_data = {
         **dict(root_execution.output_data or {}),
@@ -215,6 +466,9 @@ def _complete_astra_answer(
         "aggregate_total_tokens": total_tokens,
         "aggregate_cost_microusd": total_cost,
         "manual_continuation_required": manual_resume_required,
+        "completion_validation_passed": not manual_resume_required,
+        "completion_issues": completion_issues[:10],
+        "code_repair_count": len(repair_executions),
     }
     db.add(root_execution)
     db.commit()
@@ -243,7 +497,9 @@ def execute_workspace_turn(
 
     settings = get_settings()
     turn_metadata = dict(metadata or {})
+    run_id = str(turn_metadata.get("astra_run_id") or "").strip() or None
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
+    emit_run_event(run_id, code="conversation_context", label="Reading conversation context", category="context")
     history = _conversation_history(
         db,
         tenant_id=tenant_id,
@@ -286,10 +542,12 @@ def execute_workspace_turn(
             max_chars=1600,
         )
         if memory:
+            emit_run_event(run_id, code="memory_context", label="Reviewing relevant memory", category="context")
             context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
             context_metadata["astra_memory_used"] = True
 
     if is_astra and attachment_ids:
+        emit_run_event(run_id, code="attachment_context", label="Reading attached files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
         try:
             attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
                 db,
@@ -314,6 +572,7 @@ def execute_workspace_turn(
         }
 
     if use_company_brain:
+        emit_run_event(run_id, code="company_brain", label="Reviewing Company Brain", category="knowledge")
         retrieval, ranked = retrieve_chunks(
             db,
             tenant_id=tenant_id,
@@ -358,8 +617,18 @@ def execute_workspace_turn(
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
         + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
         + "When approved evidence or attachment text is supplied, use it accurately. "
+        + "For coding requests, every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
         + "Do not send messages, browse, publish, purchase, delete, deploy, or perform any external action."
     )
+
+    mode = str(turn_metadata.get("agent_mode") or "smart")
+    mode_labels = {
+        "smart": "Generating the answer",
+        "research": "Preparing a research-focused answer",
+        "coding": "Planning and generating complete code",
+        "business": "Applying business analysis",
+    }
+    emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Generating the answer"), category=mode)
 
     execution, model, provider = execute_safe_text_analysis(
         db,
@@ -369,7 +638,13 @@ def execute_workspace_turn(
         input_text=input_text,
         instruction=instruction,
         idempotency_key=idempotency_key,
-        max_output_tokens=(settings.astra_personal_max_output_tokens if is_astra else 1000),
+        max_output_tokens=(
+            settings.astra_code_repair_max_output_tokens
+            if is_astra and (mode == "coding" or _requested_code_languages(content))
+            else settings.astra_personal_max_output_tokens
+            if is_astra
+            else 1000
+        ),
         request_metadata={
             **turn_metadata,
             "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
@@ -381,6 +656,10 @@ def execute_workspace_turn(
         context_output_data=context_output_data,
         image_inputs=image_inputs,
     )
+
+    if is_cancel_requested(run_id):
+        _mark_cancelled(db, [execution])
+        raise AstraGenerationCancelled("Generation stopped by the user")
 
     answer = execution.output_text or "Analysis completed without a text response."
     continuation_executions = [execution]
@@ -397,11 +676,13 @@ def execute_workspace_turn(
             root_execution=execution,
             idempotency_key=idempotency_key,
             turn_metadata=turn_metadata,
+            run_id=run_id,
         )
         answer = normalize_astra_identity_response(content, answer)
     else:
-        truncated = _execution_needs_continuation(execution, answer)
+        truncated = _execution_needs_continuation(execution, answer, content)
 
+    emit_run_event(run_id, code="finalizing", label="Formatting the final answer", category="system")
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,

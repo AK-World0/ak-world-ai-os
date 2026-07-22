@@ -166,3 +166,28 @@ class ExecutivePlanRead(BaseModel):
     metadata: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+
+
+class AstraRunEventRead(BaseModel):
+    code: str
+    label: str
+    category: str = "system"
+    detail: str | None = None
+    at: str
+
+
+class AstraRunRead(BaseModel):
+    run_id: str
+    status: str
+    cancel_requested: bool = False
+    plan_code: str | None = None
+    mode: str = "smart"
+    events: list[AstraRunEventRead] = Field(default_factory=list)
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class AstraVoiceTranscriptCreate(BaseModel):
+    user_text: str = Field(min_length=1, max_length=12000)
+    assistant_text: str = Field(min_length=1, max_length=24000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
