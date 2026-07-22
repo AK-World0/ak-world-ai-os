@@ -231,7 +231,13 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["http://localhost:3000"])
     trusted_hosts: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["localhost", "127.0.0.1", "testserver"])
 
-    @field_validator("cors_origins", "gmail_oauth_redirect_uris", "trusted_hosts", mode="before")
+    @field_validator(
+        "astra_realtime_allowed_plan_codes",
+        "cors_origins",
+        "gmail_oauth_redirect_uris",
+        "trusted_hosts",
+        mode="before",
+    )
     @classmethod
     def parse_cors_origins(cls, value: object) -> object:
         if isinstance(value, str):
