@@ -1896,6 +1896,28 @@
   100% { box-shadow: 0 0 0 0 rgba(177, 87, 59, 0); }
 }
 
+
+.streamingAnswer {
+  position: relative;
+  min-width: 0;
+}
+
+.streamingCursor {
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 3px;
+  border-radius: 999px;
+  background: var(--astra-accent);
+  vertical-align: -0.14em;
+  animation: astraStreamingCursor 0.9s steps(1, end) infinite;
+}
+
+@keyframes astraStreamingCursor {
+  0%, 48% { opacity: 1; }
+  49%, 100% { opacity: 0; }
+}
+
 .permissionActions {
   display: grid;
   grid-template-columns: 1fr 1.4fr;

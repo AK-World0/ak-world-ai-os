@@ -983,12 +983,12 @@ def execute_workspace_turn(
         context_metadata["astra_specialist_agents"] = list(dict.fromkeys(specialist_agents))
 
     mode_labels = {
-        "smart": "Astra Agent is generating the answer",
-        "research": "Research Agent is synthesizing verified evidence",
-        "coding": "Coding Agent is generating complete code",
-        "business": "Business Agent is applying operational analysis",
+        "smart": "Thinking through your request",
+        "research": "Reviewing evidence and thinking",
+        "coding": "Planning and writing the complete solution",
+        "business": "Applying business analysis",
     }
-    emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Generating the answer"), category=mode)
+    emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Thinking through your request"), category=mode)
 
     root_publisher = RunTextPublisher(run_id)
     try:

@@ -761,7 +761,7 @@ export function AstraChat() {
       }
     };
     void poll();
-    runPollRef.current = window.setInterval(() => void poll(), 450);
+    runPollRef.current = window.setInterval(() => void poll(), 220);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -1550,8 +1550,11 @@ export function AstraChat() {
   }
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, sending]);
+    messagesEndRef.current?.scrollIntoView({
+      behavior: streamingText ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [messages, sending, streamingText]);
 
   useEffect(() => () => {
     recognitionRef.current?.abort();
@@ -1803,8 +1806,9 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <strong>Astra AI</strong>
-                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{streamingText ? "Writing response…" : "Thinking…"}</b></div></div>}
-                    {streamingText ? <AstraMessage text={streamingText} /> : null}
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>
+                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
+                    {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
                 </article> : null}
                 <div ref={messagesEndRef} />
