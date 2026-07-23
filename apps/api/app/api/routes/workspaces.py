@@ -345,6 +345,8 @@ def update_workspace_member(
         if role is None:
             raise HTTPException(status_code=400, detail="Unsupported workspace role")
         item.role_id = role.id
+        # Keep the already-loaded relationship synchronized in the current SQLAlchemy identity map.
+        item.role = role
     if payload.status is not None:
         item.status = payload.status
 

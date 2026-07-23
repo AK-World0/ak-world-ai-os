@@ -45,7 +45,15 @@ def test_ai_employee_registry_crud_and_audit(client, auth_headers):
 
     listed = client.get("/api/v1/workspaces/ak-world/agents", headers=auth_headers)
     assert listed.status_code == 200
-    assert len(listed.json()) == 1
+    listed_by_key = {item["agent_key"]: item for item in listed.json()}
+    assert listed_by_key["research-test-agent"]["status"] == "paused"
+    assert {
+        "ak-operations-manager",
+        "ak-lead-research",
+        "ak-sales-crm",
+        "ak-email-calendar",
+        "ak-daily-reporting",
+    }.issubset(listed_by_key)
 
     audit = client.get("/api/v1/workspaces/ak-world/audit", headers=auth_headers)
     actions = {item["action"] for item in audit.json()}

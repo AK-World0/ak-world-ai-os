@@ -97,6 +97,9 @@ def test_operating_agent_runtime_returns_quality_verified_intelligence(client, a
             )
         )
         assert agent is not None
+        agent.is_active = True
+        agent.status = "idle"
+        db.flush()
 
         job = JobRun(
             tenant_id=tenant.id,

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-def create_department(client, auth_headers, key="revenue", name="Sales & Revenue"):
+def create_department(client, auth_headers, key="test-revenue", name="Test Sales & Revenue"):
     response = client.post(
         "/api/v1/workspaces/ak-world/workforce/departments",
         headers=auth_headers,
@@ -64,7 +64,7 @@ def test_department_human_and_organization_persistence(client, auth_headers):
         "/api/v1/workspaces/ak-world/workforce/departments", headers=auth_headers
     )
     assert departments.status_code == 200
-    item = departments.json()[0]
+    item = next(entry for entry in departments.json() if entry["id"] == department["id"])
     assert item["human_count"] == 1
     assert item["ai_count"] == 1
     assert item["performance"] == 91
@@ -135,8 +135,8 @@ def test_handoff_lifecycle_and_audit(client, auth_headers):
 
 
 def test_human_department_change_updates_automatic_relation(client, auth_headers):
-    revenue = create_department(client, auth_headers, "revenue", "Sales & Revenue")
-    delivery = create_department(client, auth_headers, "delivery", "Web & Software Delivery")
+    revenue = create_department(client, auth_headers, "test-revenue", "Test Sales & Revenue")
+    delivery = create_department(client, auth_headers, "test-delivery", "Test Web & Software Delivery")
     human = create_human(client, auth_headers, revenue["id"], "web-operations")
 
     moved = client.patch(
@@ -145,7 +145,7 @@ def test_human_department_change_updates_automatic_relation(client, auth_headers
         json={"department_id": delivery["id"], "status": "busy"},
     )
     assert moved.status_code == 200
-    assert moved.json()["department_name"] == "Web & Software Delivery"
+    assert moved.json()["department_name"] == "Test Web & Software Delivery"
 
     organization = client.get(
         "/api/v1/workspaces/ak-world/workforce/organization", headers=auth_headers

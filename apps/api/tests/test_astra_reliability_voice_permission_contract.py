@@ -18,7 +18,7 @@ def test_ai_generation_proxy_has_no_fixed_total_timeout() -> None:
     proxy = read_repo("apps/web/app/api/backend/[...path]/route.ts")
     guest = read_repo("apps/web/app/api/astra/guest/route.ts")
     assert "isConversationGeneration" in proxy
-    assert "isConversationGeneration\n    ? undefined" in proxy
+    assert "isConversationGeneration\n    ? request.signal" in proxy
     assert "AbortSignal.timeout(190_000)" not in guest
     assert 'code: "BACKEND_UNAVAILABLE"' in proxy
 
@@ -29,7 +29,9 @@ def test_microphone_permission_is_requested_from_user_click() -> None:
     assert "Retry microphone" in chat
     assert "Microphone permission is blocked" in chat
     assert "ensureMicrophonePermission(\"dictation\")" in chat
-    assert "ensureMicrophonePermission(\"live\")" in chat
+    assert 'account.workspace.plan_code === "astra_free"' in chat
+    assert "Premium Live Voice" in chat
+    assert "await startLiveVoice()" in chat
 
 
 def test_source_menu_exposes_computer_and_cloud_destinations_honestly() -> None:

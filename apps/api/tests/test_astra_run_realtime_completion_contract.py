@@ -100,7 +100,8 @@ def test_incomplete_legacy_code_is_not_downloadable() -> None:
     message = read_repo("apps/web/components/astra/astra-message.tsx")
     assert "Incomplete code cannot be downloaded" in message
     assert "incomplete legacy response" in message
-    assert "Resume interrupted response" not in message
+    assert "visibleTruncated && onContinue" in message
+    assert "Resume interrupted response" in message
 
 
 def test_realtime_sdp_normalization_removes_hidden_transport_damage() -> None:

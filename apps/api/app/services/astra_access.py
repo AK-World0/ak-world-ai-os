@@ -61,7 +61,9 @@ def ensure_astra_guest_tenant(db: Session) -> Tenant:
     if tenant is not None:
         if tenant.status != "active":
             tenant.status = "active"
-            db.flush()
+        # Refresh provider/model order when commercial routing configuration changes.
+        ensure_ai_catalog(db, tenant)
+        db.flush()
         return tenant
 
     tenant = Tenant(

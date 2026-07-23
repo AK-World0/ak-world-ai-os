@@ -22,7 +22,7 @@ import { StopCircle } from "@phosphor-icons/react/StopCircle";
 import { User } from "@phosphor-icons/react/User";
 import { Waveform } from "@phosphor-icons/react/Waveform";
 import { X } from "@phosphor-icons/react/X";
-import type { BillingSummaryRead, SessionResponse, WorkspaceSummary } from "../../lib/api-types";
+import type { SessionResponse, WorkspaceSummary } from "../../lib/api-types";
 import { AstraMessage } from "./astra-message";
 import styles from "./astra-chat.module.css";
 
@@ -41,6 +41,12 @@ type AstraConfig = {
   guest_free_responses: number;
   registered_free_credits: number;
   credits_per_standard_response: number;
+  free_daily_requests: number;
+  free_soft_upgrade_after: number;
+  free_strong_upgrade_after: number;
+  free_daily_website_analyses: number;
+  free_daily_file_analyses: number;
+  free_daily_image_generations: number;
   google_sign_in_enabled: boolean;
   google_drive_enabled: boolean;
   google_drive_client_id: string;
@@ -181,12 +187,28 @@ type RealtimeServerEvent = {
   error?: { message?: string };
 };
 
+type AstraUsage = {
+  plan_code: string;
+  window_started_at: string;
+  reset_at: string;
+  text_used: number;
+  text_limit: number | null;
+  text_remaining: number | null;
+  website_used: number;
+  website_limit: number | null;
+  website_remaining: number | null;
+  file_used: number;
+  file_limit: number | null;
+  file_remaining: number | null;
+  image_used: number;
+  image_limit: number | null;
+  image_remaining: number | null;
+};
+
 type AstraAccount = {
   workspace: WorkspaceSummary;
   businessWorkspaces: WorkspaceSummary[];
-  creditsLimit: number | null;
-  creditsUsed: number;
-  creditsRemaining: number | null;
+  usage: AstraUsage | null;
 };
 
 type AstraProject = {
@@ -502,7 +524,7 @@ export function AstraChat() {
   const [projectDescription, setProjectDescription] = useState("");
   const [projectSaving, setProjectSaving] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
-  const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string } | null>(null);
+  const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
   const [agentMode, setAgentMode] = useState<"smart" | "research" | "coding" | "business">("smart");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -548,30 +570,25 @@ export function AstraChat() {
     return items;
   }, []);
 
+  const loadUsage = useCallback(async (workspaceSlug: string): Promise<AstraUsage | null> => {
+    try {
+      return await fetchJson<AstraUsage>(
+        `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(workspaceSlug)}/usage`
+      );
+    } catch {
+      return null;
+    }
+  }, []);
+
   const buildAccount = useCallback(async (payload: SessionResponse): Promise<AstraAccount | null> => {
     const workspace = personalWorkspace(payload.workspaces);
     if (!workspace) return null;
-    let billing: BillingSummaryRead | null = null;
-    try {
-      billing = await fetchJson<BillingSummaryRead>(
-        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace.slug)}/billing/summary`
-      );
-    } catch {
-      billing = null;
-    }
-    const creditsLimit = billing?.quotas.limits.ai_credits_monthly ?? workspace.limits.ai_credits_monthly ?? null;
-    const creditsUsed = billing?.quotas.usage.ai_credits_monthly ?? 0;
-    const creditsRemaining = billing?.quotas.remaining.ai_credits_monthly ?? (
-      typeof creditsLimit === "number" ? Math.max(0, creditsLimit - creditsUsed) : null
-    );
     return {
       workspace,
       businessWorkspaces: companyWorkspaces(payload.workspaces),
-      creditsLimit,
-      creditsUsed,
-      creditsRemaining
+      usage: await loadUsage(workspace.slug),
     };
-  }, []);
+  }, [loadUsage]);
 
   const importGuestIfNeeded = useCallback(async (nextAccount: AstraAccount) => {
     const guest = getStoredGuestTranscript();
@@ -811,14 +828,12 @@ export function AstraChat() {
     };
     updateStreamingText("");
     setMessages((current) => [...current, assistant]);
-    const currentSession = session;
-    if (currentSession) {
-      const nextAccount = await buildAccount(currentSession);
-      if (nextAccount) setAccount(nextAccount);
-    }
+    const metadataUsage = turn.assistant_message.metadata?.free_usage as AstraUsage | undefined;
+    const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
+    setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, buildAccount, companyBrainSelected, ensureConversation, loadConversations, session]);
+  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
@@ -1366,6 +1381,14 @@ export function AstraChat() {
       requireAuth(composer);
       return;
     }
+    if (account.workspace.plan_code === "astra_free") {
+      setFeatureNotice({
+        title: "Premium Live Voice",
+        body: "Realtime voice conversation uses premium speech models. Upgrade your plan to talk naturally with Astra in live voice. Voice typing remains available on Free.",
+        premium: true,
+      });
+      return;
+    }
     if (!config?.realtime_enabled) {
       setError("Astra Live Voice is not enabled on the server yet.");
       return;
@@ -1654,8 +1677,11 @@ export function AstraChat() {
     return `Hello, ${session.user.full_name.trim().split(/\s+/)[0]}`;
   }, [session]);
 
-  const creditsPer = config?.credits_per_standard_response ?? 5;
-  const creditsRemaining = account?.creditsRemaining == null ? null : account.creditsRemaining * creditsPer;
+  const freeRequestsRemaining = account?.usage?.text_remaining ?? config?.free_daily_requests ?? 15;
+  const freeRequestLimit = account?.usage?.text_limit ?? config?.free_daily_requests ?? 15;
+  const freeResetLabel = account?.usage?.reset_at
+    ? new Date(account.usage.reset_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : null;
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
   const showDetailedProgress = sessionStatus === "authenticated" && account?.workspace.plan_code !== "astra_free";
@@ -1686,8 +1712,8 @@ export function AstraChat() {
           <button type="button" onClick={() => void openProjects()}><span><Briefcase size={18} /></span> Projects</button>
           <button type="button" onClick={() => showControlledFeature("Artifacts", "Artifact storage will be enabled only when the existing governed file-storage pipeline is connected to Astra AI. No fake uploads or generated files are shown here.")}><span><FileText size={18} /></span> Artifacts</button>
           <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}><span><Code size={18} /></span> AI Tools</button>
-          <button type="button" onClick={() => showControlledFeature("Research", "Live Research already exists in the shared AK World intelligence core. Astra AI will expose it after personal-tier web-search credit and cost controls are finalized, so a free account cannot accidentally create unbounded provider cost.")}><span><MagnifyingGlass size={18} /></span> Research</button>
-          <button type="button" onClick={() => showControlledFeature("Design", "Astra Design is reserved for the governed creative runtime. The current public chat does not pretend that image or design rendering is connected.")}><span><PaintBrush size={18} /></span> Design</button>
+          <button type="button" onClick={() => showControlledFeature("Research", "Live Research uses premium web tools and governed research models. Upgrade access will unlock verified multi-source research without exposing you to raw provider errors.")}><span><MagnifyingGlass size={18} /></span> Research <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
+          <button type="button" onClick={() => showControlledFeature("Design", "Astra Design will create polished posters and visuals through the governed creative runtime. Free daily generations activate when the approved creative provider is connected; premium plans unlock higher limits.")}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
           <button type="button" onClick={() => void openBusinessOs()}><span><Buildings size={18} /></span> Business OS</button>
         </nav>
 
@@ -1712,7 +1738,7 @@ export function AstraChat() {
           <div />
           <button type="button" className={styles.planPill} onClick={() => setPricingOpen(true)}>{sessionStatus === "authenticated" ? `${planLabel} plan` : "Free plan"}<span>·</span><u>Upgrade</u></button>
           <div className={styles.topbarRight}>
-            {sessionStatus === "guest" ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button> : <span className={styles.creditPill}>{creditsRemaining == null ? "Unlimited" : `${creditsRemaining} credits left`}</span>}
+            {sessionStatus === "guest" ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button> : account?.workspace.plan_code === "astra_free" ? <button type="button" className={styles.usagePill} onClick={() => setPricingOpen(true)} title={freeResetLabel ? `Rolling allowance resets as older requests expire. Next availability around ${freeResetLabel}.` : "Free rolling allowance"}><Sparkle size={13} weight="fill" /><span><strong>{freeRequestsRemaining}</strong> of {freeRequestLimit} free requests left</span></button> : <span className={styles.creditPill}>Standard access active</span>}
           </div>
         </header>
 
@@ -1735,7 +1761,7 @@ export function AstraChat() {
                       </div> : null}
                     </div>
                     <button type="button" className={`${styles.circleTool} ${dictating ? styles.toolActive : ""}`} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={20} weight="fill" /> : <Microphone size={20} />}</button>
-                    <button type="button" className={`${styles.liveVoiceButton} ${liveVoice ? styles.liveVoiceActive : ""}`} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}<span>{liveVoice ? "End live" : "Live"}</span></button>
+                    <button type="button" className={`${styles.liveVoiceButton} ${account?.workspace.plan_code === "astra_free" ? styles.premiumTool : ""} ${liveVoice ? styles.liveVoiceActive : ""}`} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}<span>{liveVoice ? "End live" : "Live"}</span>{account?.workspace.plan_code === "astra_free" ? <Sparkle className={styles.toolStar} size={10} weight="fill" /> : null}</button>
                   </div>
                   <div className={styles.toolbarRight}>
                     <div className={styles.modelWrap}>
@@ -1761,7 +1787,7 @@ export function AstraChat() {
                 ["Code", "Help me plan or debug code carefully."],
                 ["Research", "Help me structure a research question and compare evidence."]
               ].map(([label, prompt]) => <button type="button" key={label} onClick={() => setComposer(prompt)}>{label}</button>)}</div>
-              {sessionStatus === "guest" ? <p className={styles.guestNote}>Your first real AI reply is free. On your second message, sign in to keep the conversation and receive {config?.registered_free_credits ?? 100} free Astra Credits.</p> : null}
+              {sessionStatus === "guest" ? <p className={styles.guestNote}>Your first real AI reply is free. Sign in to keep the conversation and receive a fresh daily Free AI allowance.</p> : null}
             </div>
           ) : (
             <div className={styles.thread}>
@@ -1770,7 +1796,7 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} /></> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>{message.metadata.free_blueprint_only ? "This project is ready for Premium Power" : "Unlock more with Premium Power"}</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
                 {sending ? <article className={styles.assistantMessage}>
@@ -1797,7 +1823,7 @@ export function AstraChat() {
                     </div> : null}
                   </div>
                   <button type="button" className={dictating ? styles.toolActive : ""} title={dictating ? "Stop voice typing" : "Voice typing"} onClick={() => void startDictation()}>{dictating ? <StopCircle size={18} weight="fill" /> : <Microphone size={18} />}</button>
-                  <button type="button" className={liveVoice ? styles.toolActive : ""} title={liveVoice ? "End live voice" : config?.realtime_enabled ? "Start realtime live voice" : "Live voice setup required"} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}</button>
+                  <button type="button" className={`${liveVoice ? styles.toolActive : ""} ${account?.workspace.plan_code === "astra_free" ? styles.premiumTool : ""}`} title={account?.workspace.plan_code === "astra_free" ? "Premium Live Voice" : liveVoice ? "End live voice" : config?.realtime_enabled ? "Start realtime live voice" : "Live voice setup required"} onClick={() => void toggleLiveVoice()}>{liveVoice ? <StopCircle size={18} weight="fill" /> : <Waveform size={18} />}{account?.workspace.plan_code === "astra_free" ? <Sparkle className={styles.toolStar} size={9} weight="fill" /> : null}</button>
                   <button type="button" className={`${styles.sendButton} ${sending ? styles.stopButton : ""}`} disabled={sending ? stoppingGeneration : ((!composer.trim() && !attachments.length) || uploadingAttachment)} onClick={() => void sendMessage()} aria-label={sending ? "Stop generating" : "Send message"} title={sending ? "Stop generating" : "Send message"}>{sending ? <StopCircle size={18} weight="fill" /> : <ArrowUp size={18} weight="bold" />}</button>
                 </div>
               </div></div>
@@ -1812,7 +1838,7 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
-          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your Astra Credits." : `Create an account and receive ${config?.registered_free_credits ?? 100} free Astra Credits.`}</p>
+          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : `Create an account and receive ${config?.free_daily_requests ?? 15} Free AI requests in each rolling 24-hour window.`}</p>
           <button type="button" className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`} onClick={() => void continueWithGoogle()} disabled={!config?.google_sign_in_enabled}><svg className={styles.googleMark} viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.06H12v3.9h5.38a4.6 4.6 0 0 1-2 3.02v2.53h3.24c1.9-1.75 2.98-4.33 2.98-7.39Z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.38l-3.24-2.53c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.41 13.93A6 6 0 0 1 6.1 12c0-.67.12-1.32.31-1.93v-2.6H3.07A10 10 0 0 0 2 12c0 1.61.39 3.13 1.07 4.53l3.34-2.6Z"/><path fill="#EA4335" d="M12 5.95c1.47 0 2.79.5 3.83 1.5l2.87-2.88A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.93 5.47l3.34 2.6C7.2 7.71 9.4 5.95 12 5.95Z"/></svg><span className={styles.googleButtonLabel}>{config?.google_sign_in_enabled ? "Continue with Google" : "Google sign-in · setup pending"}</span></button>
           <div className={styles.divider}><span>or</span></div>
           <form onSubmit={submitAuth}>
@@ -1867,7 +1893,7 @@ export function AstraChat() {
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{featureNotice.title}</h2>
           <p>{featureNotice.body}</p>
-          <button type="button" className={styles.authSubmit} onClick={() => setFeatureNotice(null)}>Got it</button>
+          <div className={styles.permissionActions}>{featureNotice.premium ? <button type="button" className={styles.secondaryAction} onClick={() => setFeatureNotice(null)}>Not now</button> : null}<button type="button" className={styles.authSubmit} onClick={() => { const premium = featureNotice.premium; setFeatureNotice(null); if (premium) setPricingOpen(true); }}>{featureNotice.premium ? "View upgrade plans" : "Got it"}</button></div>
         </section>
       </div> : null}
 

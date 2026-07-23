@@ -37,6 +37,7 @@ from app.schemas.astra import (
     AstraSsoExchangeRequest,
     AstraSsoTicketCreate,
     AstraSsoTicketRead,
+    AstraUsageRead,
 )
 from app.schemas.auth import AuthResponse
 from app.services.access import (
@@ -62,6 +63,7 @@ from app.services.astra_attachments import (
     delete_attachment,
     normalize_attachment_media_type,
 )
+from app.services.astra_commercial_policy import usage_snapshot
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
 from app.services.astra_realtime import AstraRealtimeError, create_realtime_call_answer, create_realtime_client_secret
@@ -107,7 +109,12 @@ def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
         (
             "astra_free",
             "$0",
-            ["Astra AI chat", "Conversation history after sign-in", "Projects", "100 signup credits"],
+            [
+                "Outstanding everyday AI chat",
+                f"{settings.astra_free_daily_text_requests} requests per rolling 24 hours",
+                "One website and one small file analysis per day",
+                f"Up to {settings.astra_free_daily_image_generations} poster/image generations when the creative provider is connected",
+            ],
             False,
         ),
         (
@@ -127,7 +134,11 @@ def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
     for code, display_price, features, upgrade_available in definitions:
         plan = plans[code]
         executions = plan.ai_credits_monthly
-        credits_label = "Unlimited" if executions is None else f"{executions * credits_per:,} Astra Credits / month"
+        credits_label = (
+            f"{settings.astra_free_daily_text_requests} free requests / rolling 24 hours"
+            if code == "astra_free"
+            else "Power usage tied to the approved plan and actual provider cost"
+        )
         result.append(
             AstraPlanRead(
                 code=code,
@@ -146,9 +157,14 @@ def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
 def public_config(db: DbSession) -> AstraPublicConfigRead:
     return AstraPublicConfigRead(
         guest_free_responses=settings.astra_guest_free_responses,
-        registered_free_credits=(ensure_plan_catalog(db)["astra_free"].ai_credits_monthly or 0)
-        * settings.astra_credits_per_standard_response,
-        credits_per_standard_response=settings.astra_credits_per_standard_response,
+        registered_free_credits=0,
+        credits_per_standard_response=0,
+        free_daily_requests=settings.astra_free_daily_text_requests,
+        free_soft_upgrade_after=settings.astra_free_soft_upgrade_after,
+        free_strong_upgrade_after=settings.astra_free_strong_upgrade_after,
+        free_daily_website_analyses=settings.astra_free_daily_website_analyses,
+        free_daily_file_analyses=settings.astra_free_daily_file_analyses,
+        free_daily_image_generations=settings.astra_free_daily_image_generations,
         google_sign_in_enabled=settings.astra_google_auth_enabled,
         google_drive_enabled=settings.astra_google_drive_enabled,
         google_drive_client_id=settings.astra_google_drive_client_id if settings.astra_google_drive_enabled else "",
@@ -237,6 +253,17 @@ def guest_chat(payload: AstraGuestChatRequest, request: Request, db: DbSession) 
         credits_used=settings.astra_credits_per_standard_response,
         truncated=truncated,
     )
+
+
+@router.get("/workspaces/{workspace}/usage", response_model=AstraUsageRead)
+def read_astra_usage(
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+) -> AstraUsageRead:
+    snapshot = usage_snapshot(
+        db, tenant_id=access.membership.tenant_id, user_id=access.user.id
+    )
+    return AstraUsageRead.model_validate(snapshot.public_dict())
 
 
 def _attachment_read(item: AstraAttachment) -> AstraAttachmentRead:
