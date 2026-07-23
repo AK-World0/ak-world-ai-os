@@ -103,7 +103,7 @@ def test_google_generate_content_adapter_contract(monkeypatch) -> None:
     FakeClient.responses = [
         response(200, {
             "candidates": [{"content": {"parts": [{"text": "Google answer"}]}}],
-            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 5},
+            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 5, "thoughtsTokenCount": 3},
         })
     ]
     settings = Settings(
@@ -119,9 +119,35 @@ def test_google_generate_content_adapter_contract(monkeypatch) -> None:
     )
     assert result.text == "Google answer"
     assert result.input_tokens == 9
-    assert result.output_tokens == 5
+    assert result.output_tokens == 8
+    assert result.data["visible_output_tokens"] == 5
+    assert result.data["thought_tokens"] == 3
     assert FakeClient.requests[0]["url"].endswith("/models/test-model:generateContent")
 
+
+
+def test_google_gemini3_uses_low_thinking_level(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.ai_provider_adapters.httpx.Client", FakeClient)
+    FakeClient.responses = [
+        response(200, {
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Complete"}]}}],
+            "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2},
+        })
+    ]
+    settings = Settings(
+        app_env="test",
+        google_ai_enabled=True,
+        google_ai_api_key="test-key",
+        google_ai_model="gemini-3.6-flash",
+        google_ai_thinking_level="low",
+    )
+    result = GoogleGenerateContentAdapter(settings).execute(
+        input_text="Give one short answer",
+        instruction="Stay concise",
+        max_output_tokens=80,
+    )
+    assert result.text == "Complete"
+    assert FakeClient.requests[0]["json"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
 
 def paypal_settings() -> Settings:
     return Settings(

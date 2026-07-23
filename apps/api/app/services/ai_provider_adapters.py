@@ -348,13 +348,18 @@ class GoogleGenerateContentAdapter:
         parts: list[dict[str, Any]] = [{"text": input_text}]
         for image in image_inputs or []:
             parts.append({"inlineData": {"mimeType": image["media_type"], "data": image["data_base64"]}})
+        model = self.settings.google_ai_model.strip()
+        generation_config: dict[str, Any] = {"maxOutputTokens": max_output_tokens}
+        if model.startswith("gemini-3"):
+            generation_config["thinkingConfig"] = {
+                "thinkingLevel": self.settings.google_ai_thinking_level,
+            }
         body: dict[str, Any] = {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
+            "generationConfig": generation_config,
         }
         if instruction:
             body["systemInstruction"] = {"parts": [{"text": instruction}]}
-        model = self.settings.google_ai_model.strip()
         endpoint = f"{self.settings.google_ai_api_base_url.rstrip('/')}/models/{model}:generateContent"
         with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
             response = client.post(
@@ -378,11 +383,24 @@ class GoogleGenerateContentAdapter:
         if not text:
             raise ProviderAdapterError("Google AI returned no text output")
         usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
+        normalized_finish_reasons = [item.strip().upper() for item in finish_reasons if item.strip()]
+        truncated = any(item in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS", "LENGTH"} for item in normalized_finish_reasons)
+        visible_output_tokens = int(usage.get("candidatesTokenCount") or 0)
+        thought_tokens = int(usage.get("thoughtsTokenCount") or 0)
         return ProviderTextResult(
             text=text,
-            data={"adapter_mode": "google_generate_content_api", "finish_reasons": finish_reasons, "truncated": "MAX_TOKENS" in finish_reasons},
+            data={
+                "adapter_mode": "google_generate_content_api",
+                "finish_reasons": normalized_finish_reasons,
+                "stop_reason": normalized_finish_reasons[0] if normalized_finish_reasons else None,
+                "incomplete_reason": "max_output_tokens" if truncated else None,
+                "truncated": truncated,
+                "visible_output_tokens": visible_output_tokens,
+                "thought_tokens": thought_tokens,
+                "thinking_level": self.settings.google_ai_thinking_level if model.startswith("gemini-3") else None,
+            },
             input_tokens=int(usage.get("promptTokenCount") or 0),
-            output_tokens=int(usage.get("candidatesTokenCount") or 0),
+            output_tokens=visible_output_tokens + thought_tokens,
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )
 

@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     google_ai_api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     google_ai_model: str = ""
     google_ai_context_window: int = Field(default=0, ge=0)
+    google_ai_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
     google_ai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     google_ai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     groq_enabled: bool = False

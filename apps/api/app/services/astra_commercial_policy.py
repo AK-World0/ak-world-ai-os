@@ -75,10 +75,11 @@ def detect_language(text: str) -> str:
         return "hi"
     roman_words = {
         "mujhe", "ap", "aap", "hai", "hain", "karna", "karo", "kaise", "kya", "nahi", "wala",
-        "wali", "yeh", "samajh", "batao", "chahiye", "banani", "krna", "mera", "hamara", "free",
+        "wali", "yeh", "samajh", "batao", "bataho", "chahiye", "banani", "krna", "mera", "hamara", "free",
     }
     tokens = set(re.findall(r"[a-z]+", value))
-    if len(tokens & roman_words) >= 2:
+    roman_matches = tokens & roman_words
+    if len(roman_matches) >= 2 or (len(tokens) <= 5 and bool(roman_matches & {"batao", "bataho", "kya", "kaise", "mujhe"})):
         return "roman_ur"
     return "en"
 

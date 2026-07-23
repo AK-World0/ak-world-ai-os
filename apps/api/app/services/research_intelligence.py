@@ -279,6 +279,66 @@ def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
     return None
 
 
+_DANGLING_STEP_PATTERN = re.compile(
+    r"^(?:#{1,6}\s*)?(?:step|phase|section|part|مرحلہ|قدم)\s*\d+\s*[:.)\-–—]?\s*$",
+    re.IGNORECASE,
+)
+_DANGLING_LIST_MARKER_PATTERN = re.compile(r"^(?:[-*+]\s*|\d+[.)]\s*)$")
+
+
+def _prose_completion_issue(answer: str) -> str | None:
+    lines = [line.rstrip() for line in (answer or "").splitlines()]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return "answer is empty"
+    last = lines[-1].strip()
+    if re.match(r"^#{1,6}\s+\S", last):
+        return "answer ends with a heading that has no body"
+    if _DANGLING_STEP_PATTERN.match(last):
+        return "answer ends with an unfinished numbered step"
+    if _DANGLING_LIST_MARKER_PATTERN.match(last):
+        return "answer ends with an empty list item"
+    if last.endswith(("…", "...")) and len(last) < 180:
+        return "answer ends with an unfinished ellipsis"
+    return None
+
+
+def _strip_dangling_tail(answer: str) -> str:
+    lines = (answer or "").rstrip().splitlines()
+    while lines:
+        candidate = "\n".join(lines).rstrip()
+        issue = _prose_completion_issue(candidate)
+        if not issue:
+            return candidate
+        lines.pop()
+        while lines and not lines[-1].strip():
+            lines.pop()
+    return ""
+
+
+def _safe_completion_boundary(language: str) -> str:
+    messages = {
+        "roman_ur": (
+            "Yeh concise Free Plan jawab yahan complete hota hai. "
+            "Mazeed detailed professional workflow, templates aur advanced execution ke liye Premium Power use karein."
+        ),
+        "ur": (
+            "یہ مختصر فری پلان جواب یہاں مکمل ہوتا ہے۔ "
+            "مزید تفصیلی پروفیشنل ورک فلو، ٹیمپلیٹس اور ایڈوانسڈ عمل درآمد کے لیے Premium Power استعمال کریں۔"
+        ),
+        "hi": (
+            "यह संक्षिप्त Free Plan उत्तर यहाँ पूरा होता है। "
+            "अधिक विस्तृत प्रोफेशनल वर्कफ़्लो, टेम्पलेट और एडवांस्ड एक्ज़ीक्यूशन के लिए Premium Power उपयोग करें।"
+        ),
+        "en": (
+            "This concise Free Plan answer is complete here. "
+            "Use Premium Power for a more detailed professional workflow, templates and advanced execution."
+        ),
+    }
+    return messages.get(language, messages["en"])
+
+
 def _answer_completion_issues(original_request: str, answer: str) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     blocks = list(_CODE_FENCE_PATTERN.finditer(answer))
@@ -300,6 +360,9 @@ def _answer_completion_issues(original_request: str, answer: str) -> list[dict[s
             })
     if _has_unclosed_code_fence(answer) and not any(item.get("reason") == "unclosed code fence" for item in issues):
         issues.append({"kind": "fence", "language": "code", "reason": "unclosed code fence"})
+    prose_issue = _prose_completion_issue(answer)
+    if prose_issue:
+        issues.append({"kind": "prose", "language": "text", "reason": prose_issue})
     return issues
 
 
@@ -307,13 +370,20 @@ def _execution_needs_continuation(execution: Any, text: str, original_request: s
     return bool((execution.output_data or {}).get("truncated")) or text.rstrip().endswith("[CONTINUATION_REQUIRED]") or bool(_answer_completion_issues(original_request, text))
 
 
-def _provider_continuation_reason(execution: Any, text: str) -> str | None:
+def _provider_continuation_reason(execution: Any, text: str, original_request: str = "") -> str | None:
     data = dict(getattr(execution, "output_data", None) or {})
     reason = str(data.get("incomplete_reason") or data.get("stop_reason") or "").strip().lower()
-    if reason in {"max_output_tokens", "max_tokens", "length"}:
+    if reason in {"max_output_tokens", "max_tokens", "max_tokens_exceeded", "length", "max_output_tokens_reached"}:
         return reason
+    finish_reasons = {str(item).strip().upper() for item in (data.get("finish_reasons") or []) if str(item).strip()}
+    if finish_reasons & {"MAX_TOKENS", "MAX_OUTPUT_TOKENS", "LENGTH"}:
+        return "max_output_tokens"
+    if bool(data.get("truncated")):
+        return "max_output_tokens"
     if text.rstrip().endswith("[CONTINUATION_REQUIRED]"):
         return "continuation_marker"
+    if _answer_completion_issues(original_request, text):
+        return "semantic_incomplete"
     return None
 
 
@@ -528,7 +598,7 @@ def _complete_astra_answer(
     executions = [root_execution]
     total_tokens = int(root_execution.total_tokens or 0)
     total_cost = int(root_execution.cost_microusd or 0)
-    continuation_reason = _provider_continuation_reason(root_execution, combined)
+    continuation_reason = _provider_continuation_reason(root_execution, combined, original_request)
     segment_index = 1
     continuation_warning: str | None = None
 
@@ -608,7 +678,7 @@ def _complete_astra_answer(
             continuation_reason = None
             break
         combined = f"{previous}\n\n{segment_text}".strip()
-        continuation_reason = _provider_continuation_reason(continuation, continuation.output_text or "")
+        continuation_reason = _provider_continuation_reason(continuation, continuation.output_text or "", original_request)
 
     combined = _strip_continuation_marker(combined)
     provider_still_incomplete = continuation_reason is not None
@@ -647,6 +717,15 @@ def _complete_astra_answer(
     total_tokens += sum(int(item.total_tokens or 0) for item in repair_executions)
     total_cost += sum(int(item.cost_microusd or 0) for item in repair_executions)
     completion_issues = _answer_completion_issues(original_request, combined)
+    completion_fallback_applied = False
+    if provider_still_incomplete or completion_issues:
+        safe_answer = _strip_dangling_tail(combined)
+        language = str(turn_metadata.get("astra_language") or detect_language(original_request))
+        boundary = _safe_completion_boundary(language)
+        combined = f"{safe_answer}\n\n{boundary}".strip() if safe_answer else boundary
+        completion_fallback_applied = True
+        provider_still_incomplete = False
+        completion_issues = _answer_completion_issues(original_request, combined)
     manual_resume_required = provider_still_incomplete or bool(completion_issues)
 
     root_execution.output_text = combined
@@ -663,6 +742,7 @@ def _complete_astra_answer(
         "completion_issues": completion_issues[:10],
         "code_repair_count": len(repair_executions),
         "provider_continuation_incomplete": provider_still_incomplete,
+        "completion_fallback_applied": completion_fallback_applied,
         "continuation_warning": continuation_warning,
         "response_plan_code": plan_code,
         "plan_word_limit_applied": False,
@@ -885,7 +965,10 @@ def execute_workspace_turn(
         + blueprint_instruction
         + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
         + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not keep expanding into optional topics, repeat points, or add filler. "
-        + "For normal questions, prefer a concise useful answer with only a few directly relevant extra suggestions. For research, lead with a clear summary and then provide the requested evidence. "
+        + "For normal questions, prefer a concise useful answer with only a few directly relevant extra suggestions. "
+        + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail; do not add tables, templates, sample materials, or extended funnels unless requested. "
+        + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
+        + "For research, lead with a clear summary and then provide the requested evidence. "
         + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
         + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
         + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
