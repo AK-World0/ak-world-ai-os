@@ -17,11 +17,14 @@ def test_astra_plans_are_hidden_from_business_os_public_catalog() -> None:
     assert '"intelligence": "ai_api"' in source
 
 
-def test_conversation_turns_are_subject_to_existing_ai_quota() -> None:
+def test_astra_conversation_turns_use_rolling_commercial_policy_not_legacy_monthly_counter() -> None:
     source = read("app/core/dependencies.py")
+    route = read("app/api/routes/intelligence.py")
     assert 'is_conversation_turn = (' in source
-    assert '"/intelligence/workspace/conversations/" in request.url.path' in source
-    assert 'ensure_quota_available(db, tenant_id=membership.tenant_id, resource="ai_credits_monthly")' in source
+    assert 'str(plan_code or "").startswith("astra_")' in source
+    assert 'use_legacy_ai_quota' in source
+    assert 'ensure_request_available(' in route
+    assert 'astra_usage_category' in route
 
 
 def test_guest_chat_reuses_governed_gateway_with_atomic_one_turn_reservation() -> None:

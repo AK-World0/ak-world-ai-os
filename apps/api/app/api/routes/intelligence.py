@@ -51,6 +51,14 @@ from app.services.research_intelligence import (
     research_counts,
 )
 from app.services.astra_attachments import current_plan_code
+from app.services.astra_commercial_policy import (
+    AstraPlanLimitError,
+    classify_usage_category,
+    detect_language,
+    ensure_request_available,
+    is_heavy_free_request,
+    localized_message,
+)
 from app.services.astra_runs import AstraRunStateError, begin_run, finish_run, read_run, request_cancel
 
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
@@ -429,7 +437,43 @@ def create_conversation_message(
         permission_codes=frozenset(access.permission_codes),
         is_platform_admin=access.user.is_platform_admin,
     )
-    run_id = str(payload.metadata.get("astra_run_id") or "").strip()
+    language = detect_language(payload.content)
+    category = classify_usage_category(
+        content=payload.content,
+        attachment_ids=payload.attachment_ids,
+        image_requested=bool(payload.metadata.get("image_generation_requested")),
+    )
+    try:
+        free_snapshot = ensure_request_available(
+            db,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            category=category,
+            language=language,
+        )
+    except AstraPlanLimitError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": exc.code,
+                "message": exc.message,
+                "reset_at": exc.reset_at.isoformat(),
+                "usage": exc.snapshot.public_dict(),
+            },
+        ) from exc
+    request_metadata = {
+        **dict(payload.metadata or {}),
+        "astra_language": language,
+        "astra_usage_category": category,
+        "astra_free_usage_before": free_snapshot.public_dict(),
+        "free_blueprint_only": is_heavy_free_request(
+            content=payload.content,
+            mode=str(payload.metadata.get("agent_mode") or "smart"),
+            attachment_count=len(payload.attachment_ids),
+            use_company_brain=payload.use_company_brain,
+        ) and free_snapshot.plan_code == "astra_free",
+    }
+    run_id = str(request_metadata.get("astra_run_id") or "").strip()
     if run_id:
         if len(run_id) > 120 or not all(character.isalnum() or character in "-_" for character in run_id):
             raise HTTPException(status_code=422, detail="Invalid Astra run id")
@@ -454,7 +498,7 @@ def create_conversation_message(
             use_company_brain=payload.use_company_brain,
             brain_limit=payload.brain_limit,
             idempotency_key=payload.idempotency_key,
-            metadata=payload.metadata,
+            metadata=request_metadata,
             attachment_ids=payload.attachment_ids,
         )
     except AstraGenerationCancelled as exc:
@@ -464,7 +508,12 @@ def create_conversation_message(
         finish_run(run_id or None, status="failed", detail=str(exc))
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AIGatewayError as exc:
-        safe_detail = "Astra could not complete this response. Your credits were not consumed; please retry."
+        if free_snapshot.plan_code == "astra_free":
+            safe_detail = localized_message(
+                language, "capacity_unavailable", reset_at=free_snapshot.reset_at
+            )
+        else:
+            safe_detail = "Astra could not complete this response. No premium usage was deducted; please retry."
         finish_run(run_id or None, status="failed", detail=safe_detail)
         raise HTTPException(status_code=503, detail=safe_detail) from exc
     except Exception as exc:

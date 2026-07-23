@@ -60,15 +60,16 @@ def test_chat_uses_safe_markdown_code_actions_and_continuation() -> None:
     assert "Resume interrupted response" in renderer
     assert "Continue generating" not in renderer
     assert "dangerouslySetInnerHTML" not in renderer
-    assert 'message.role === "assistant" ? <AstraMessage' in chat
+    assert 'message.role === "assistant"' in chat
+    assert '<AstraMessage text={message.text}' in chat
 
 
-def test_voice_is_browser_streamed_without_raw_audio_upload() -> None:
+def test_voice_is_browser_streamed_without_recorded_audio_upload() -> None:
     chat = read_repo("apps/web/components/astra/astra-chat.tsx")
     assert "webkitSpeechRecognition" in chat
-    assert "speechSynthesis" in chat
     assert "recognition.continuous = true" in chat
-    assert "raw browser audio" in chat
+    assert "RTCPeerConnection" in chat
+    assert "navigator.mediaDevices.getUserMedia" in chat
     assert "MediaRecorder" not in chat
 
 

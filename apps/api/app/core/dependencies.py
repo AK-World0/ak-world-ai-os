@@ -12,7 +12,7 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models import Membership, User
 from app.services.access import get_membership_for_workspace, load_user_with_memberships
-from app.services.entitlements import module_key_for_api_path, tenant_has_module
+from app.services.entitlements import get_entitlement_snapshot, module_key_for_api_path, tenant_has_module
 from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 
@@ -88,10 +88,15 @@ def get_workspace_access(
         and request.url.path.endswith("/messages")
     )
     if request.method.upper() == "POST" and (is_direct_ai_execute or is_conversation_turn):
-        try:
-            ensure_quota_available(db, tenant_id=membership.tenant_id, resource="ai_credits_monthly")
-        except QuotaExceededError as exc:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+        plan_code = get_entitlement_snapshot(db, membership.tenant_id).plan_code
+        # Astra public conversation turns use the rolling, category-aware commercial policy
+        # in the conversation route. Do not stack the legacy monthly execution counter on top.
+        use_legacy_ai_quota = not (is_conversation_turn and str(plan_code or "").startswith("astra_"))
+        if use_legacy_ai_quota:
+            try:
+                ensure_quota_available(db, tenant_id=membership.tenant_id, resource="ai_credits_monthly")
+            except QuotaExceededError as exc:
+                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
 
     if request.method.upper() == "POST" and request.url.path.endswith("/brain/documents/upload"):
         try:

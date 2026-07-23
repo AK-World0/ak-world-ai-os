@@ -66,6 +66,11 @@ def test_max_mode_executes_draft_critic_revision_with_fake_gateway(monkeypatch):
     )
     monkeypatch.setattr(
         provider_execution,
+        "_owner_enabled_for_agent",
+        lambda *args, **kwargs: True,
+    )
+    monkeypatch.setattr(
+        provider_execution,
         "ensure_ai_catalog",
         lambda db, tenant: None,
     )
@@ -188,3 +193,22 @@ def test_provider_score_updates_agent_kpis():
     assert kpis["provider_execution_status"] == "completed"
     assert kpis["last_ai_cost_microusd"] == 3000
     assert kpis["outbound_enabled"] is False
+
+
+def test_owner_switch_blocks_provider_execution_even_when_global_gate_is_on(monkeypatch):
+    monkeypatch.setattr(provider_execution, "provider_agent_execution_enabled", lambda: True)
+    monkeypatch.setattr(provider_execution, "_owner_enabled_for_agent", lambda *args, **kwargs: False)
+    result = provider_execution.execute_provider_backed_operating_review(
+        None,
+        tenant=SimpleNamespace(id="tenant-1"),
+        actor_user_id=None,
+        job_id="job-owner-off",
+        job_attempt=1,
+        agent_key="ak-operations-manager",
+        review_type="operations",
+        evidence={"active_jobs": 0, "external_execution": False, "outbound_enabled": False},
+        assessment=_assessment(),
+    )
+    assert result.status == "disabled"
+    assert result.executed_ai_calls == 0
+    assert result.usage["cost_microusd"] == 0

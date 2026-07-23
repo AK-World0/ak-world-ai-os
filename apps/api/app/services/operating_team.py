@@ -192,11 +192,8 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                 display_name=str(definition["display_name"]),
                 role_title=str(definition["role_title"]),
                 department=str(definition["department_name"]),
-                status="idle",
-                current_work=(
-                    "Scheduled Agent Intelligence + Quality Engine reviews are active. "
-                    + ("Provider-backed reasoning is enabled; outbound actions remain disabled." if provider_execution_enabled else "External AI and outbound actions remain disabled.")
-                ),
+                status="paused",
+                current_work="Paused by default. Enable this agent and its schedule explicitly before it may run.",
                 skills=list(definition["skills"]),
                 tasks_completed=0,
                 success_rate=0,
@@ -215,14 +212,14 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                     "external_ai_connected": provider_execution_enabled,
                     "outbound_enabled": False,
                 },
-                is_active=True,
+                is_active=False,
             )
             db.add(agent)
             db.flush()
         else:
             agent.department_id = department.id
             agent.department = str(definition["department_name"])
-            agent.is_active = True
+            # Preserve the owner's explicit active/paused decision. Provisioning must never re-enable an agent.
             kpis = dict(agent.kpis or {})
             kpis.update(
                 {
@@ -260,7 +257,7 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
                 handler_key="internal.agent_operational_review",
                 queue_name="default",
                 interval_seconds=int(definition["interval_seconds"]),
-                enabled=True,
+                enabled=False,
                 next_run_at=now + timedelta(seconds=int(definition["initial_delay_seconds"])),
                 max_attempts=3,
                 requires_approval=False,
@@ -279,7 +276,7 @@ def ensure_ak_world_operating_team(db: Session, tenant: Tenant) -> tuple[list[AI
             schedule.name = str(definition["schedule_name"])
             schedule.handler_key = "internal.agent_operational_review"
             schedule.interval_seconds = int(definition["interval_seconds"])
-            schedule.enabled = True
+            # Preserve the owner's schedule switch. Provisioning must never re-enable a disabled schedule.
             schedule.requires_approval = False
             payload = dict(schedule.job_payload or {})
             payload.update(

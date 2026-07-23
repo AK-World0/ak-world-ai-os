@@ -28,3 +28,15 @@ def test_external_primary_provider_accepts_positive_pricing() -> None:
         openai_output_cost_microusd_per_1k=30000,
     )
     assert settings.ai_primary_text_provider == "openai"
+
+
+def test_verified_free_primary_provider_can_use_zero_declared_price() -> None:
+    settings = Settings(
+        ai_external_providers_enabled=True,
+        ai_primary_text_provider="groq",
+        groq_enabled=True,
+        groq_api_key="test-key",
+        groq_model="free-test-model",
+    )
+    assert settings.ai_primary_text_provider == "groq"
+    assert settings.groq_input_cost_microusd_per_1k == 0

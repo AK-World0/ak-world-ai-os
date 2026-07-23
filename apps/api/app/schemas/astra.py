@@ -76,6 +76,24 @@ class AstraMemoryRead(BaseModel):
     updated_at: datetime
 
 
+class AstraUsageRead(BaseModel):
+    plan_code: str
+    window_started_at: datetime
+    reset_at: datetime
+    text_used: int
+    text_limit: int | None
+    text_remaining: int | None
+    website_used: int
+    website_limit: int | None
+    website_remaining: int | None
+    file_used: int
+    file_limit: int | None
+    file_remaining: int | None
+    image_used: int
+    image_limit: int | None
+    image_remaining: int | None
+
+
 class AstraRegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=160)
@@ -122,8 +140,14 @@ class AstraPlanRead(BaseModel):
 class AstraPublicConfigRead(BaseModel):
     product_name: str = "Astra AI"
     guest_free_responses: int
-    registered_free_credits: int
-    credits_per_standard_response: int
+    registered_free_credits: int = 0
+    credits_per_standard_response: int = 0
+    free_daily_requests: int = 15
+    free_soft_upgrade_after: int = 10
+    free_strong_upgrade_after: int = 13
+    free_daily_website_analyses: int = 1
+    free_daily_file_analyses: int = 1
+    free_daily_image_generations: int = 2
     google_sign_in_enabled: bool
     google_drive_enabled: bool = False
     google_drive_client_id: str = ""

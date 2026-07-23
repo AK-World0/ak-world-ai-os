@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
     ai_max_input_chars: int = Field(default=120000, ge=12000, le=500000)
     ai_external_providers_enabled: bool = False
-    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google"] = "internal"
+    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "openrouter"] = "internal"
     ai_agent_provider_execution_enabled: bool = False
     ai_agent_max_total_cost_microusd: int = Field(default=250_000, ge=1, le=100_000_000)
     ai_agent_max_calls_per_run: int = Field(default=3, ge=1, le=3)
@@ -89,6 +89,21 @@ class Settings(BaseSettings):
     google_ai_context_window: int = Field(default=0, ge=0)
     google_ai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     google_ai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    groq_enabled: bool = False
+    groq_api_key: str = ""
+    groq_api_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = ""
+    groq_context_window: int = Field(default=0, ge=0)
+    groq_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    groq_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    openrouter_enabled: bool = False
+    openrouter_api_key: str = ""
+    openrouter_api_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_model: str = ""
+    openrouter_context_window: int = Field(default=0, ge=0)
+    openrouter_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    openrouter_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "openrouter", "openai"])
     public_base_url: str = "http://localhost:3000"
     astra_public_base_url: str = "http://localhost:3000"
     astra_bff_secret: str = ""
@@ -97,6 +112,23 @@ class Settings(BaseSettings):
     astra_guest_max_output_tokens: int = Field(default=500, ge=100, le=1200)
     astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
+    astra_free_daily_text_requests: int = Field(default=15, ge=1, le=100)
+    astra_free_soft_upgrade_after: int = Field(default=10, ge=1, le=99)
+    astra_free_strong_upgrade_after: int = Field(default=13, ge=1, le=99)
+    astra_free_daily_website_analyses: int = Field(default=1, ge=0, le=20)
+    astra_free_daily_file_analyses: int = Field(default=1, ge=0, le=20)
+    astra_free_daily_image_generations: int = Field(default=2, ge=0, le=20)
+    astra_free_max_output_tokens: int = Field(default=900, ge=300, le=2000)
+    astra_free_heavy_blueprint_max_output_tokens: int = Field(default=900, ge=300, le=1600)
+    astra_free_history_max_chars: int = Field(default=4500, ge=1000, le=16000)
+    astra_paid_history_max_chars: int = Field(default=10000, ge=2000, le=40000)
+    astra_free_attachment_context_max_chars: int = Field(default=12000, ge=2000, le=30000)
+    astra_free_web_context_max_chars: int = Field(default=14000, ge=2000, le=30000)
+    astra_free_openai_emergency_enabled: bool = True
+    astra_free_openai_request_cost_ceiling_microusd: int = Field(default=50_000, ge=1_000, le=250_000)
+    astra_free_openai_user_monthly_budget_microusd: int = Field(default=100_000, ge=1_000, le=5_000_000)
+    astra_free_openai_global_daily_budget_microusd: int = Field(default=2_000_000, ge=1_000, le=1_000_000_000)
+    astra_free_openai_global_monthly_budget_microusd: int = Field(default=20_000_000, ge=1_000, le=10_000_000_000)
     astra_personal_max_output_tokens: int = Field(default=3000, ge=700, le=8000)
     astra_auto_continue_enabled: bool = True
     astra_auto_continue_max_segments: int = Field(default=64, ge=1, le=64)
@@ -122,7 +154,7 @@ class Settings(BaseSettings):
     astra_realtime_model: str = "gpt-realtime-2.1"
     astra_realtime_voice: str = "marin"
     astra_realtime_request_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
-    astra_realtime_allowed_plan_codes: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["astra_free", "astra_pro", "astra_max"])
+    astra_realtime_allowed_plan_codes: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["astra_pro", "astra_max"])
     astra_code_repair_enabled: bool = True
     astra_code_repair_max_attempts: int = Field(default=5, ge=1, le=6)
     astra_code_repair_max_output_tokens: int = Field(default=12000, ge=1000, le=16000)
@@ -241,6 +273,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "astra_realtime_allowed_plan_codes",
+        "astra_free_provider_order",
         "cors_origins",
         "gmail_oauth_redirect_uris",
         "trusted_hosts",
@@ -315,11 +348,17 @@ class Settings(BaseSettings):
                 "openai": self.openai_enabled and bool(self.openai_api_key and self.openai_model),
                 "anthropic": self.anthropic_enabled and bool(self.anthropic_api_key and self.anthropic_model),
                 "google": self.google_ai_enabled and bool(self.google_ai_api_key and self.google_ai_model),
+                "groq": self.groq_enabled and bool(self.groq_api_key and self.groq_model),
+                "openrouter": self.openrouter_enabled and bool(self.openrouter_api_key and self.openrouter_model),
             }
+            # Paid providers must have explicit rates. Verified free-tier providers may
+            # use zero configured rates while their account has no paid billing enabled.
             provider_pricing_ready = {
                 "openai": self.openai_input_cost_microusd_per_1k > 0 and self.openai_output_cost_microusd_per_1k > 0,
                 "anthropic": self.anthropic_input_cost_microusd_per_1k > 0 and self.anthropic_output_cost_microusd_per_1k > 0,
-                "google": self.google_ai_input_cost_microusd_per_1k > 0 and self.google_ai_output_cost_microusd_per_1k > 0,
+                "google": self.google_ai_input_cost_microusd_per_1k >= 0 and self.google_ai_output_cost_microusd_per_1k >= 0,
+                "groq": self.groq_input_cost_microusd_per_1k >= 0 and self.groq_output_cost_microusd_per_1k >= 0,
+                "openrouter": self.openrouter_input_cost_microusd_per_1k >= 0 and self.openrouter_output_cost_microusd_per_1k >= 0,
             }
             if self.ai_primary_text_provider == "internal":
                 raise ValueError("AI_PRIMARY_TEXT_PROVIDER must select an external provider when AI_EXTERNAL_PROVIDERS_ENABLED=true")
@@ -370,6 +409,17 @@ class Settings(BaseSettings):
             raise ValueError("ANTHROPIC_ENABLED requires ANTHROPIC_API_KEY and ANTHROPIC_MODEL")
         if self.google_ai_enabled and (not self.google_ai_api_key or not self.google_ai_model):
             raise ValueError("GOOGLE_AI_ENABLED requires GOOGLE_AI_API_KEY and GOOGLE_AI_MODEL")
+        if self.groq_enabled and (not self.groq_api_key or not self.groq_model):
+            raise ValueError("GROQ_ENABLED requires GROQ_API_KEY and GROQ_MODEL")
+        if self.openrouter_enabled and (not self.openrouter_api_key or not self.openrouter_model):
+            raise ValueError("OPENROUTER_ENABLED requires OPENROUTER_API_KEY and OPENROUTER_MODEL")
+        allowed_free_providers = {"groq", "google", "openrouter", "openai"}
+        if not self.astra_free_provider_order or any(item not in allowed_free_providers for item in self.astra_free_provider_order):
+            raise ValueError("ASTRA_FREE_PROVIDER_ORDER contains an unsupported provider")
+        if len(set(self.astra_free_provider_order)) != len(self.astra_free_provider_order):
+            raise ValueError("ASTRA_FREE_PROVIDER_ORDER cannot contain duplicates")
+        if not (self.astra_free_soft_upgrade_after < self.astra_free_strong_upgrade_after < self.astra_free_daily_text_requests):
+            raise ValueError("Astra Free upgrade thresholds must be below the daily request limit and in ascending order")
         if self.app_env in {"staging", "production"} and not self.public_base_url.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use HTTPS in staging and production")
         if self.app_env in {"staging", "production"}:

@@ -23,9 +23,15 @@ from app.models import (
 from app.services.astra_attachments import AstraAttachmentError, current_plan_code, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.astra_commercial_policy import (
+    detect_language,
+    localized_message,
+    upgrade_nudge,
+    usage_snapshot,
+)
 from app.services.ai_gateway import execute_safe_text_analysis
 from app.services.astra_runs import RunTextPublisher, emit_run_event, is_cancel_requested, set_run_partial_text
-from app.services.astra_web import build_astra_web_context, web_research_requested
+from app.services.astra_web import build_astra_web_context, extract_urls, web_research_requested
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
 from app.services.web_search_provider import (
@@ -101,14 +107,28 @@ def create_conversation(
 
 
 
+def _context_keywords(value: str) -> set[str]:
+    return {
+        item for item in re.findall(r"[A-Za-z0-9_]{3,}", (value or "").lower())
+        if item not in {"this", "that", "with", "from", "have", "your", "what", "when", "where", "which", "will", "karo", "karna", "mujhe", "aap", "hai", "hain"}
+    }
+
+
 def _conversation_history(
     db: Session,
     *,
     tenant_id: str,
     conversation_id: str,
-    limit: int = 8,
+    query: str = "",
+    limit: int = 24,
     max_chars: int = 4000,
 ) -> str:
+    conversation = db.scalar(
+        select(AIWorkspaceConversation).where(
+            AIWorkspaceConversation.id == conversation_id,
+            AIWorkspaceConversation.tenant_id == tenant_id,
+        )
+    )
     rows = list(
         db.scalars(
             select(AIWorkspaceMessage)
@@ -121,12 +141,50 @@ def _conversation_history(
         ).all()
     )
     rows.reverse()
-    rendered = []
-    for item in rows:
+    recent = rows[-6:]
+    older = rows[:-6]
+    query_words = _context_keywords(query)
+    scored: list[tuple[int, AIWorkspaceMessage]] = []
+    for item in older:
+        overlap = len(query_words & _context_keywords(item.content))
+        if overlap:
+            scored.append((overlap, item))
+    relevant_older = [item for _score, item in sorted(scored, key=lambda pair: (-pair[0], pair[1].created_at))[:2]]
+    selected_ids = {item.id for item in [*relevant_older, *recent]}
+    selected = [item for item in rows if item.id in selected_ids]
+    rendered: list[str] = []
+    summary = str((conversation.conversation_metadata or {}).get("context_summary") or "").strip() if conversation else ""
+    if summary:
+        rendered.append("PROJECT / CONVERSATION SUMMARY:\n" + summary)
+    for item in selected:
         role = "USER" if item.role == "user" else "ASSISTANT"
-        rendered.append(f"{role}: {item.content}")
+        content = item.content.strip()
+        if len(content) > 1200:
+            content = content[:700] + "\n...[message compacted]...\n" + content[-350:]
+        rendered.append(f"{role}: {content}")
     combined = "\n\n".join(rendered)
-    return combined[-max_chars:]
+    if len(combined) <= max_chars:
+        return combined
+    marker = "\n...[older context compacted safely]...\n"
+    available = max(0, max_chars - len(marker))
+    return combined[: available // 3] + marker + combined[-(available - available // 3):]
+
+
+def _update_conversation_summary(
+    conversation: AIWorkspaceConversation, *, user_text: str, assistant_text: str, max_chars: int
+) -> None:
+    metadata = dict(conversation.conversation_metadata or {})
+    existing = str(metadata.get("context_summary") or "").strip()
+    user_excerpt = " ".join(user_text.split())[:500]
+    assistant_excerpt = " ".join(assistant_text.split())[:700]
+    addition = f"User request: {user_excerpt}\nAstra result/decision: {assistant_excerpt}"
+    combined = f"{existing}\n\n{addition}".strip()
+    if len(combined) > max_chars:
+        combined = combined[-max_chars:]
+    metadata["context_summary"] = combined
+    metadata["context_summary_updated_at"] = utc_now().isoformat()
+    metadata["context_summary_version"] = 1
+    conversation.conversation_metadata = metadata
 
 
 def _strip_continuation_marker(value: str) -> str:
@@ -267,7 +325,11 @@ class _ContinuationPolicy:
 
 
 def _continuation_policy(*, plan_code: str, mode: str, is_code: bool, settings: Any) -> _ContinuationPolicy:
-    if plan_code in {"astra_pro", "astra_max"}:
+    if plan_code == "astra_free":
+        # Free answers remain completion-oriented, but are capped to three governed segments
+        # so a normal response can finish without unbounded provider usage.
+        max_segments = min(3, settings.astra_auto_continue_max_segments)
+    elif plan_code in {"astra_pro", "astra_max"}:
         max_segments = settings.astra_auto_continue_max_segments
     elif is_code:
         max_segments = min(8, settings.astra_auto_continue_max_segments)
@@ -555,7 +617,7 @@ def _complete_astra_answer(
         raise AstraGenerationCancelled("Generation stopped by the user")
 
     repair_executions: list[Any] = []
-    if requested_code and _answer_completion_issues(original_request, combined):
+    if plan_code != "astra_free" and requested_code and _answer_completion_issues(original_request, combined):
         try:
             combined, repair_executions = _repair_code_answer(
                 db,
@@ -634,12 +696,17 @@ def execute_workspace_turn(
     turn_metadata = dict(metadata or {})
     run_id = str(turn_metadata.get("astra_run_id") or "").strip() or None
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
-    emit_run_event(run_id, code="conversation_context", label="Reading conversation context", category="context")
+    plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
+    free_plan = plan_code == "astra_free"
+    language = str(turn_metadata.get("astra_language") or detect_language(content))
+    blueprint_only = bool(turn_metadata.get("free_blueprint_only")) and free_plan
+    emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
     history = _conversation_history(
         db,
         tenant_id=tenant_id,
         conversation_id=conversation.id,
-        max_chars=2500 if is_astra else 4000,
+        query=content,
+        max_chars=(settings.astra_free_history_max_chars if free_plan else settings.astra_paid_history_max_chars) if is_astra else 4000,
     )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -692,10 +759,14 @@ def execute_workspace_turn(
                 user_id=user_id,
                 conversation_id=conversation.id,
                 attachment_ids=attachment_ids,
-                document_context_max_chars=settings.astra_attachment_context_max_chars,
+                document_context_max_chars=(settings.astra_free_attachment_context_max_chars if free_plan else settings.astra_attachment_context_max_chars),
             )
         except AstraAttachmentError as exc:
             raise ResearchIntelligenceError(str(exc)) from exc
+        if free_plan:
+            # Free document analysis uses extracted text only; PDF page images can create unbounded vision cost.
+            direct_image_filenames = {item["filename"] for item in attachment_metadata if item.get("kind") == "image"}
+            image_inputs = [item for item in image_inputs if item.get("filename") in direct_image_filenames]
         if attachment_text:
             context_sections.append(f"TEMPORARY USER ATTACHMENT CONTENT:\n{attachment_text}")
         context_metadata.update({
@@ -709,31 +780,52 @@ def execute_workspace_turn(
         }
 
     mode = str(turn_metadata.get("agent_mode") or "smart")
+    direct_web_urls = extract_urls(content)
     if is_astra and web_research_requested(content, mode=mode):
-        specialist_agents.extend(["Web Research Agent", "Browser Agent"])
-        emit_run_event(run_id, code="web_research", label="Research Agent is visiting public web sources", category="research")
-        web_context = build_astra_web_context(content, mode=mode, settings=settings)
-        if web_context.text:
-            context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
-        web_sources = [
-            {
-                "title": item.title,
-                "url": item.url,
-                "source_type": item.source_type,
+        if free_plan and not direct_web_urls:
+            # Free includes one user-provided website visit, not open-ended web search/deep research.
+            context_metadata.update({
+                "astra_web_research_used": False,
+                "astra_web_searched": False,
+                "astra_web_research_premium_locked": True,
+            })
+        else:
+            specialist_agents.extend(["Web Research Agent", "Browser Agent"])
+            emit_run_event(run_id, code="web_research", label="Research Agent is visiting public web sources", category="research")
+            web_settings = settings
+            if free_plan:
+                web_settings = settings.model_copy(update={
+                    "astra_web_max_pages": 1,
+                    "astra_web_max_direct_urls": 1,
+                    "astra_web_context_max_chars": settings.astra_free_web_context_max_chars,
+                    "astra_web_page_max_chars": min(settings.astra_web_page_max_chars, settings.astra_free_web_context_max_chars),
+                })
+            web_context = build_astra_web_context(
+                content,
+                mode=("smart" if free_plan else mode),
+                settings=web_settings,
+            )
+            if web_context.text:
+                context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
+            web_sources = [
+                {
+                    "title": item.title,
+                    "url": item.url,
+                    "source_type": item.source_type,
+                }
+                for item in web_context.sources
+            ]
+            context_metadata.update({
+                "astra_web_research_used": bool(web_context.sources),
+                "astra_web_search_provider": web_context.provider,
+                "astra_web_searched": web_context.searched,
+                "astra_web_crawled_pages": web_context.crawled_pages,
+            })
+            context_output_data["astra_web_sources"] = web_sources
+            user_message.message_metadata = {
+                **dict(user_message.message_metadata or {}),
+                "web_sources": web_sources,
             }
-            for item in web_context.sources
-        ]
-        context_metadata.update({
-            "astra_web_research_used": bool(web_context.sources),
-            "astra_web_search_provider": web_context.provider,
-            "astra_web_searched": web_context.searched,
-            "astra_web_crawled_pages": web_context.crawled_pages,
-        })
-        context_output_data["astra_web_sources"] = web_sources
-        user_message.message_metadata = {
-            **dict(user_message.message_metadata or {}),
-            "web_sources": web_sources,
-        }
 
     if use_company_brain:
         emit_run_event(run_id, code="company_brain", label="Reviewing Company Brain", category="knowledge")
@@ -781,8 +873,16 @@ def execute_workspace_turn(
             for section in context_sections
         )[:available_context_chars]
 
+    blueprint_instruction = ""
+    if blueprint_only:
+        blueprint_instruction = (
+            localized_message(language, "heavy_blueprint", reset_at=utc_now())
+            + " First prove understanding. Give a concise, practical architecture, phases, deliverables, risks, and the exact premium execution path. "
+            + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
+        )
     instruction = (
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
+        + blueprint_instruction
         + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
         + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not keep expanding into optional topics, repeat points, or add filler. "
         + "For normal questions, prefer a concise useful answer with only a few directly relevant extra suggestions. For research, lead with a clear summary and then provide the requested evidence. "
@@ -818,7 +918,11 @@ def execute_workspace_turn(
             instruction=instruction,
             idempotency_key=idempotency_key,
             max_output_tokens=(
-                settings.astra_code_repair_max_output_tokens
+                settings.astra_free_heavy_blueprint_max_output_tokens
+                if blueprint_only
+                else settings.astra_free_max_output_tokens
+                if free_plan
+                else settings.astra_code_repair_max_output_tokens
                 if is_astra and (mode == "coding" or _requested_code_languages(content))
                 else settings.astra_personal_max_output_tokens
                 if is_astra
@@ -835,6 +939,7 @@ def execute_workspace_turn(
             context_output_data=context_output_data,
             image_inputs=image_inputs,
             stream_callback=root_publisher if is_astra else None,
+            request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
         root_publisher.flush()
@@ -867,6 +972,9 @@ def execute_workspace_turn(
         truncated = _execution_needs_continuation(execution, answer, content)
 
     emit_run_event(run_id, code="finalizing", label="Formatting the final answer", category="system")
+    current_usage = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id) if is_astra else None
+    # The current completed execution is already committed by the gateway and is included in this snapshot.
+    nudge = upgrade_nudge(language=language, snapshot=current_usage) if current_usage else None
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
@@ -891,6 +999,11 @@ def execute_workspace_turn(
             "temporary_attachment_count": len(attachment_metadata),
             "web_sources": list(context_output_data.get("astra_web_sources") or []),
             "specialist_agents": list(context_metadata.get("astra_specialist_agents") or []),
+            "response_plan_code": plan_code,
+            "free_blueprint_only": blueprint_only,
+            "astra_language": language,
+            "free_usage": current_usage.public_dict() if current_usage else None,
+            "upgrade_nudge": nudge,
         },
     )
     db.add(assistant_message)
@@ -904,6 +1017,13 @@ def execute_workspace_turn(
             message_id=user_message.id,
             content=content,
             max_items=settings.astra_memory_max_items,
+        )
+    if is_astra:
+        _update_conversation_summary(
+            conversation,
+            user_text=content,
+            assistant_text=answer,
+            max_chars=settings.astra_paid_history_max_chars if not free_plan else settings.astra_free_history_max_chars,
         )
     conversation.last_execution_id = execution.id
     conversation.updated_at = utc_now()

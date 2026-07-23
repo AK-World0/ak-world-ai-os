@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import Tenant
+from app.models import AIEmployee, JobSchedule, Tenant
 from app.services.agent_quality_engine import (
     aggregate_execution_usage,
     build_agent_execution_plan,
@@ -34,6 +34,28 @@ from app.services.operating_agent_intelligence import OperatingReviewAssessment
 
 class ProviderAgentExecutionError(RuntimeError):
     pass
+
+
+def _owner_enabled_for_agent(db: Session, *, tenant_id: str, agent_key: str) -> bool:
+    agent = db.query(AIEmployee).filter(
+        AIEmployee.tenant_id == tenant_id,
+        AIEmployee.agent_key == agent_key,
+    ).one_or_none()
+    schedules = db.query(JobSchedule).filter(
+        JobSchedule.tenant_id == tenant_id,
+        JobSchedule.handler_key == "internal.agent_operational_review",
+    ).all()
+    schedule = next(
+        (item for item in schedules if str((item.job_payload or {}).get("agent_key") or "") == agent_key),
+        None,
+    )
+    return bool(
+        agent is not None
+        and agent.is_active
+        and agent.status not in {"paused", "disabled", "inactive"}
+        and schedule is not None
+        and schedule.enabled
+    )
 
 
 @dataclass(frozen=True)
@@ -175,7 +197,12 @@ def execute_provider_backed_operating_review(
         "cost_microusd": 0,
     }
 
-    if not provider_agent_execution_enabled():
+    provider_enabled = provider_agent_execution_enabled()
+    owner_enabled = provider_enabled and _owner_enabled_for_agent(
+        db, tenant_id=tenant.id, agent_key=agent_key
+    )
+
+    if not provider_enabled or not owner_enabled:
         return ProviderBackedReviewResult(
             status="disabled",
             provider_execution=False,
@@ -193,7 +220,7 @@ def execute_provider_backed_operating_review(
             estimated_max_cost_microusd=0,
             governor={
                 "allowed": False,
-                "reason": "provider_execution_disabled",
+                "reason": "owner_disabled_or_provider_execution_disabled",
                 "reservation_recorded": False,
             },
         )

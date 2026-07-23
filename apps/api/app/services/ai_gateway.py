@@ -16,9 +16,12 @@ from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, A
 from app.services.ai_provider_adapters import (
     AnthropicMessagesAdapter,
     GoogleGenerateContentAdapter,
+    OpenAICompatibleChatAdapter,
     OpenAIResponsesAdapter,
 )
 from app.services.audit import record_audit_event
+from app.services.astra_attachments import current_plan_code
+from app.services.astra_commercial_policy import openai_emergency_budget_available
 
 SAFE_TASK_TYPES = {
     "text.safe_analysis",
@@ -204,6 +207,16 @@ def configured_adapters() -> dict[str, AIAdapter]:
         adapters["anthropic_messages"] = AnthropicMessagesAdapter(settings)
     if settings.ai_external_providers_enabled and settings.google_ai_enabled:
         adapters["google_generate_content"] = GoogleGenerateContentAdapter(settings)
+    if settings.ai_external_providers_enabled and settings.groq_enabled:
+        adapters["groq_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="Groq", api_base_url=settings.groq_api_base_url,
+            api_key=settings.groq_api_key, model=settings.groq_model,
+        )
+    if settings.ai_external_providers_enabled and settings.openrouter_enabled:
+        adapters["openrouter_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="OpenRouter", api_base_url=settings.openrouter_api_base_url,
+            api_key=settings.openrouter_api_key, model=settings.openrouter_model,
+        )
     return adapters
 
 
@@ -218,6 +231,8 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
         "openai": settings.ai_external_providers_enabled and settings.openai_enabled and bool(settings.openai_api_key and settings.openai_model),
         "anthropic": settings.ai_external_providers_enabled and settings.anthropic_enabled and bool(settings.anthropic_api_key and settings.anthropic_model),
         "google": settings.ai_external_providers_enabled and settings.google_ai_enabled and bool(settings.google_ai_api_key and settings.google_ai_model),
+        "groq": settings.ai_external_providers_enabled and settings.groq_enabled and bool(settings.groq_api_key and settings.groq_model),
+        "openrouter": settings.ai_external_providers_enabled and settings.openrouter_enabled and bool(settings.openrouter_api_key and settings.openrouter_model),
     }
     return [
         (
@@ -234,7 +249,15 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
         ),
         (
             "google-ai-adapter", "Google AI", "google_generate_content", "active" if readiness["google"] else "disabled", True,
-            {"credentials_required": True, "configured": readiness["google"], "api_family": "generateContent"},
+            {"credentials_required": True, "configured": readiness["google"], "api_family": "generateContent", "free_pool_candidate": True},
+        ),
+        (
+            "groq-adapter", "Groq", "groq_chat_completions", "active" if readiness["groq"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["groq"], "api_family": "openai_compatible_chat", "free_pool_candidate": True},
+        ),
+        (
+            "openrouter-adapter", "OpenRouter", "openrouter_chat_completions", "active" if readiness["openrouter"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["openrouter"], "api_family": "openai_compatible_chat", "free_pool_candidate": True},
         ),
     ]
 
@@ -333,6 +356,9 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         context_window=16000,
         max_output_tokens=1200,
         external_provider=False,
+        # Internal mock usage is estimated for audit/metering only; it never creates provider billing.
+        input_cost_microusd_per_1k=100,
+        output_cost_microusd_per_1k=200,
     )
 
     provider_models: dict[str, AIModelCatalog] = {"internal": internal_model}
@@ -348,6 +374,14 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         (
             "google", "google-ai-adapter", settings.google_ai_model, settings.google_ai_enabled, settings.google_ai_context_window,
             settings.google_ai_input_cost_microusd_per_1k, settings.google_ai_output_cost_microusd_per_1k,
+        ),
+        (
+            "groq", "groq-adapter", settings.groq_model, settings.groq_enabled, settings.groq_context_window,
+            settings.groq_input_cost_microusd_per_1k, settings.groq_output_cost_microusd_per_1k,
+        ),
+        (
+            "openrouter", "openrouter-adapter", settings.openrouter_model, settings.openrouter_enabled, settings.openrouter_context_window,
+            settings.openrouter_input_cost_microusd_per_1k, settings.openrouter_output_cost_microusd_per_1k,
         ),
     ]
     for short_key, provider_key, model_key, provider_enabled, context_window, input_rate, output_rate in external_specs:
@@ -373,9 +407,28 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             output_cost_microusd_per_1k=output_rate,
         )
 
-    selected_model = provider_models.get(settings.ai_primary_text_provider, internal_model)
-    if selected_model.status != "active":
-        selected_model = internal_model
+    plan_code = current_plan_code(db, tenant.id)
+    active_external_models = {
+        key: model for key, model in provider_models.items()
+        if key != "internal" and model.status == "active"
+    }
+    if plan_code == "astra_free":
+        ordered_keys = [key for key in settings.astra_free_provider_order if key in active_external_models]
+        if not settings.astra_free_openai_emergency_enabled:
+            ordered_keys = [key for key in ordered_keys if key != "openai"]
+    else:
+        ordered_keys = [settings.ai_primary_text_provider] if settings.ai_primary_text_provider in active_external_models else []
+        ordered_keys.extend(
+            key for key in settings.astra_free_provider_order
+            if key in active_external_models and key not in ordered_keys
+        )
+    ordered_models = [active_external_models[key] for key in ordered_keys]
+    if not ordered_models:
+        ordered_models = [internal_model]
+    selected_model = ordered_models[0]
+    fallback_models = ordered_models[1:]
+    if selected_model.id != internal_model.id and not plan_code.startswith("astra_"):
+        fallback_models.append(internal_model)
 
     policies = [
         ("text.safe_analysis", False, "governed text analysis"),
@@ -439,6 +492,8 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             "company_brain_retrieval": brain_retrieval,
             "purpose": purpose,
             "configured_primary_provider": settings.ai_primary_text_provider,
+            "response_plan_code": plan_code,
+            "provider_order": ordered_keys if selected_model.id != internal_model.id else ["internal"],
         }
         if policy is None:
             db.add(AIRoutePolicy(
@@ -446,7 +501,7 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
                 task_type=task_type,
                 capability_class=selected_model.capability_class,
                 primary_model_id=selected_model.id,
-                fallback_model_ids=[internal_model.id] if selected_model.id != internal_model.id else [],
+                fallback_model_ids=[model.id for model in fallback_models],
                 max_input_chars=settings.ai_max_input_chars,
                 max_output_tokens=max(
                     settings.astra_personal_max_output_tokens,
@@ -459,7 +514,7 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         else:
             policy.primary_model_id = selected_model.id
             policy.capability_class = selected_model.capability_class
-            policy.fallback_model_ids = [internal_model.id] if selected_model.id != internal_model.id else []
+            policy.fallback_model_ids = [model.id for model in fallback_models]
             policy.max_input_chars = settings.ai_max_input_chars
             policy.max_output_tokens = max(
                 settings.astra_personal_max_output_tokens,
@@ -507,7 +562,26 @@ def select_route(db: Session, *, tenant_id: str, task_type: str) -> tuple[AIRout
     return policy, model, provider
 
 
-def execute_safe_text_analysis(
+def select_route_candidates(
+    db: Session, *, tenant_id: str, task_type: str
+) -> list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]]:
+    policy, primary_model, primary_provider = select_route(db, tenant_id=tenant_id, task_type=task_type)
+    candidates: list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]] = [(policy, primary_model, primary_provider)]
+    adapters = configured_adapters()
+    for model_id in list(policy.fallback_model_ids or []):
+        model = db.scalar(select(AIModelCatalog).where(AIModelCatalog.id == model_id, AIModelCatalog.status == "active"))
+        if model is None:
+            continue
+        provider = db.scalar(select(AIProvider).where(AIProvider.id == model.provider_id, AIProvider.status == "active"))
+        if provider is None or provider.adapter_type not in adapters:
+            continue
+        if provider.external_execution and not external_provider_execution_enabled():
+            continue
+        candidates.append((policy, model, provider))
+    return candidates
+
+
+def _execute_safe_text_analysis_once(
     db: Session,
     *,
     tenant_id: str,
@@ -525,6 +599,7 @@ def execute_safe_text_analysis(
     request_cost_ceiling_microusd: int | None = None,
     image_inputs: list[dict[str, str]] | None = None,
     stream_callback: Callable[[str], None] | None = None,
+    route_override: tuple[AIRoutePolicy, AIModelCatalog, AIProvider] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     if idempotency_key:
         existing = db.scalar(
@@ -540,7 +615,7 @@ def execute_safe_text_analysis(
                 raise AIGatewayError("Existing idempotent execution is incomplete")
             return existing, model, provider
 
-    policy, model, provider = select_route(db, tenant_id=tenant_id, task_type=task_type)
+    policy, model, provider = route_override or select_route(db, tenant_id=tenant_id, task_type=task_type)
     settings = get_settings()
     web_search_requested = bool(tool_config and tool_config.get("type") == "web_search")
     if tool_config and not web_search_requested:
@@ -779,6 +854,71 @@ def execute_safe_text_analysis(
     db.commit()
     db.refresh(execution)
     return execution, model, provider
+
+
+def execute_safe_text_analysis(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str | None,
+    task_type: str,
+    input_text: str,
+    instruction: str | None,
+    idempotency_key: str | None,
+    max_output_tokens: int | None,
+    request_metadata: dict[str, Any] | None = None,
+    context_text: str | None = None,
+    context_metadata: dict[str, Any] | None = None,
+    context_output_data: dict[str, Any] | None = None,
+    tool_config: dict[str, Any] | None = None,
+    request_cost_ceiling_microusd: int | None = None,
+    image_inputs: list[dict[str, str]] | None = None,
+    stream_callback: Callable[[str], None] | None = None,
+) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
+    candidates = select_route_candidates(db, tenant_id=tenant_id, task_type=task_type)
+    plan_code = current_plan_code(db, tenant_id)
+    errors: list[str] = []
+    for index, candidate in enumerate(candidates):
+        _policy, _model, provider = candidate
+        if image_inputs and provider.adapter_type in {"groq_chat_completions", "openrouter_chat_completions", "mock_safe_text"}:
+            errors.append(f"{provider.provider_key}: image input unsupported")
+            continue
+        effective_ceiling = request_cost_ceiling_microusd
+        if plan_code == "astra_free" and provider.provider_key == "openai-adapter":
+            allowed, reason = openai_emergency_budget_available(db, user_id=user_id)
+            if not allowed:
+                errors.append(f"{provider.provider_key}: {reason}")
+                continue
+            configured_ceiling = get_settings().astra_free_openai_request_cost_ceiling_microusd
+            effective_ceiling = configured_ceiling if effective_ceiling is None else min(effective_ceiling, configured_ceiling)
+        attempt_key = idempotency_key if index == 0 else (f"{(idempotency_key or 'astra')[:140]}-fallback-{index}"[:180])
+        attempt_metadata = {
+            **(request_metadata or {}),
+            "provider_fallback_attempt": index + 1,
+            "provider_fallback_count": len(candidates),
+            "provider_fallback_key": provider.provider_key,
+            "response_plan_code": plan_code,
+        }
+        try:
+            execution, selected_model, selected_provider = _execute_safe_text_analysis_once(
+                db, tenant_id=tenant_id, user_id=user_id, task_type=task_type,
+                input_text=input_text, instruction=instruction, idempotency_key=attempt_key,
+                max_output_tokens=max_output_tokens, request_metadata=attempt_metadata,
+                context_text=context_text, context_metadata=context_metadata,
+                context_output_data=context_output_data, tool_config=tool_config,
+                request_cost_ceiling_microusd=effective_ceiling, image_inputs=image_inputs,
+                stream_callback=stream_callback, route_override=candidate,
+            )
+            if execution.status == "completed":
+                return execution, selected_model, selected_provider
+            errors.append(f"{provider.provider_key}: execution status {execution.status}")
+        except AIGatewayMeteredGovernanceError:
+            raise
+        except Exception as exc:
+            db.rollback()
+            errors.append(f"{provider.provider_key}: {type(exc).__name__}: {str(exc)[:240]}")
+    detail = "; ".join(errors[-4:]) or "No configured provider was available"
+    raise AIGatewayError(f"All governed AI providers were unavailable: {detail}")
 
 
 def usage_summary(db: Session, *, tenant_id: str, period_days: int) -> dict[str, Any]:

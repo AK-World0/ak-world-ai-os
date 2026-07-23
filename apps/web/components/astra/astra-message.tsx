@@ -239,7 +239,7 @@ export function AstraMessage({ text, truncated = false, onRegenerate, onContinue
       <div className={styles.messageActions}>
         <button type="button" onClick={() => void copyMessage()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? "Copied" : "Copy"}</button>
         {onRegenerate ? <button type="button" onClick={onRegenerate}><ArrowClockwise size={14} /> Try again</button> : null}
-        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Resume response</button> : null}
+        {visibleTruncated && onContinue ? <button type="button" className={styles.continueButton} onClick={onContinue}><ArrowRight size={14} /> Resume interrupted response</button> : null}
       </div>
     </div>
   );

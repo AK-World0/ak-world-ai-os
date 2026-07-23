@@ -385,3 +385,97 @@ class GoogleGenerateContentAdapter:
             output_tokens=int(usage.get("candidatesTokenCount") or 0),
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )
+
+
+class OpenAICompatibleChatAdapter:
+    """Small governed adapter for OpenAI-compatible chat-completions endpoints.
+
+    It is used for providers such as Groq and OpenRouter. Tool calls and image inputs
+    remain disabled until each provider/model is explicitly verified for those capabilities.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+    ) -> None:
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(f"{self.provider_name} tool execution is not enabled in this adapter")
+        if image_inputs:
+            raise ProviderAdapterError(f"{self.provider_name} image input is not enabled for this model")
+        started = time.perf_counter()
+        messages: list[dict[str, str]] = []
+        if instruction:
+            messages.append({"role": "system", "content": instruction})
+        messages.append({"role": "user", "content": input_text})
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": max_output_tokens,
+            "stream": False,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        if self.provider_name == "OpenRouter":
+            headers["HTTP-Referer"] = self.settings.astra_public_base_url
+            headers["X-Title"] = "Astra AI"
+        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            response = client.post(
+                f"{self.api_base_url.rstrip('/')}/chat/completions",
+                headers=headers,
+                json=body,
+            )
+        payload = _json_or_error(response, self.provider_name)
+        choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
+        first = choices[0] if choices and isinstance(choices[0], dict) else {}
+        message = first.get("message") if isinstance(first.get("message"), dict) else {}
+        content = message.get("content")
+        if isinstance(content, list):
+            text = "\n".join(
+                str(part.get("text") or "").strip()
+                for part in content
+                if isinstance(part, dict) and str(part.get("text") or "").strip()
+            ).strip()
+        else:
+            text = str(content or "").strip()
+        if not text:
+            raise ProviderAdapterError(f"{self.provider_name} returned no text output")
+        if stream_callback is not None:
+            stream_callback(text)
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        finish_reason = str(first.get("finish_reason") or "")
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": payload.get("id"),
+                "adapter_mode": "openai_compatible_chat_completions",
+                "finish_reason": finish_reason,
+                "truncated": finish_reason in {"length", "max_tokens"},
+                "incomplete_reason": "max_output_tokens" if finish_reason in {"length", "max_tokens"} else None,
+            },
+            input_tokens=int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+            output_tokens=int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+            latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
+        )
