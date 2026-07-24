@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
     ai_max_input_chars: int = Field(default=120000, ge=12000, le=500000)
     ai_external_providers_enabled: bool = False
-    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "zen", "openrouter"] = "internal"
+    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "cloudflare", "zen", "openrouter"] = "internal"
     ai_agent_provider_execution_enabled: bool = False
     ai_agent_max_total_cost_microusd: int = Field(default=250_000, ge=1, le=100_000_000)
     ai_agent_max_calls_per_run: int = Field(default=3, ge=1, le=3)
@@ -112,6 +112,14 @@ class Settings(BaseSettings):
     zen_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     # Zen free endpoints may retain prompts. Keep them limited to public/non-sensitive coding prompts.
     zen_free_public_coding_only: bool = True
+    cloudflare_workers_ai_enabled: bool = False
+    cloudflare_account_id: str = ""
+    cloudflare_api_token: str = ""
+    cloudflare_api_base_url: str = "https://api.cloudflare.com/client/v4/accounts"
+    cloudflare_model: str = "@cf/openai/gpt-oss-120b"
+    cloudflare_context_window: int = Field(default=128_000, ge=0)
+    cloudflare_input_cost_microusd_per_1k: int = Field(default=350, ge=0)
+    cloudflare_output_cost_microusd_per_1k: int = Field(default=750, ge=0)
     openrouter_enabled: bool = False
     openrouter_api_key: str = ""
     openrouter_api_base_url: str = "https://openrouter.ai/api/v1"
@@ -121,7 +129,7 @@ class Settings(BaseSettings):
     openrouter_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openrouter_data_collection: Literal["allow", "deny"] = "deny"
     openrouter_require_zdr: bool = False
-    astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "zen", "openrouter", "openai_free"])
+    astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "cloudflare", "openrouter", "openai_free"])
     public_base_url: str = "http://localhost:3000"
     astra_public_base_url: str = "http://localhost:3000"
     astra_bff_secret: str = ""
@@ -131,7 +139,7 @@ class Settings(BaseSettings):
     astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
     astra_free_daily_text_requests: int = Field(default=15, ge=1, le=100)
-    astra_free_soft_upgrade_after: int = Field(default=10, ge=1, le=99)
+    astra_free_soft_upgrade_after: int = Field(default=6, ge=1, le=99)
     astra_free_strong_upgrade_after: int = Field(default=13, ge=1, le=99)
     astra_free_daily_website_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_daily_file_analyses: int = Field(default=1, ge=0, le=20)
@@ -368,6 +376,9 @@ class Settings(BaseSettings):
                 "anthropic": self.anthropic_enabled and bool(self.anthropic_api_key and self.anthropic_model),
                 "google": self.google_ai_enabled and bool(self.google_ai_api_key and self.google_ai_model),
                 "groq": self.groq_enabled and bool(self.groq_api_key and self.groq_model),
+                "cloudflare": self.cloudflare_workers_ai_enabled and bool(
+                    self.cloudflare_account_id and self.cloudflare_api_token and self.cloudflare_model
+                ),
                 "zen": self.zen_enabled and bool(self.zen_api_key and self.zen_model),
                 "openrouter": self.openrouter_enabled and bool(self.openrouter_api_key and self.openrouter_model),
             }
@@ -378,6 +389,7 @@ class Settings(BaseSettings):
                 "anthropic": self.anthropic_input_cost_microusd_per_1k > 0 and self.anthropic_output_cost_microusd_per_1k > 0,
                 "google": self.google_ai_input_cost_microusd_per_1k >= 0 and self.google_ai_output_cost_microusd_per_1k >= 0,
                 "groq": self.groq_input_cost_microusd_per_1k >= 0 and self.groq_output_cost_microusd_per_1k >= 0,
+                "cloudflare": self.cloudflare_input_cost_microusd_per_1k >= 0 and self.cloudflare_output_cost_microusd_per_1k >= 0,
                 "zen": self.zen_input_cost_microusd_per_1k >= 0 and self.zen_output_cost_microusd_per_1k >= 0,
                 "openrouter": self.openrouter_input_cost_microusd_per_1k >= 0 and self.openrouter_output_cost_microusd_per_1k >= 0,
             }
@@ -434,9 +446,16 @@ class Settings(BaseSettings):
             raise ValueError("GROQ_ENABLED requires GROQ_API_KEY and GROQ_MODEL")
         if self.zen_enabled and (not self.zen_api_key or not self.zen_model):
             raise ValueError("ZEN_ENABLED requires ZEN_API_KEY and ZEN_MODEL")
+        if self.cloudflare_workers_ai_enabled and (
+            not self.cloudflare_account_id or not self.cloudflare_api_token or not self.cloudflare_model
+        ):
+            raise ValueError(
+                "CLOUDFLARE_WORKERS_AI_ENABLED requires CLOUDFLARE_ACCOUNT_ID, "
+                "CLOUDFLARE_API_TOKEN and CLOUDFLARE_MODEL"
+            )
         if self.openrouter_enabled and (not self.openrouter_api_key or not self.openrouter_model):
             raise ValueError("OPENROUTER_ENABLED requires OPENROUTER_API_KEY and OPENROUTER_MODEL")
-        allowed_free_providers = {"groq", "google", "zen", "openrouter", "openai_free"}
+        allowed_free_providers = {"groq", "google", "cloudflare", "zen", "openrouter", "openai_free"}
         if not self.astra_free_provider_order or any(item not in allowed_free_providers for item in self.astra_free_provider_order):
             raise ValueError("ASTRA_FREE_PROVIDER_ORDER contains an unsupported provider")
         if len(set(self.astra_free_provider_order)) != len(self.astra_free_provider_order):

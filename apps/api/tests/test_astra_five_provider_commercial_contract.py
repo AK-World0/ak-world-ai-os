@@ -32,14 +32,14 @@ def test_free_provider_order_is_five_layer_cost_first() -> None:
     assert settings.astra_free_provider_order == [
         "groq",
         "google",
-        "zen",
+        "cloudflare",
         "openrouter",
         "openai_free",
     ]
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_free",
-        active_provider_keys={"openai_free", "openrouter", "zen", "google", "groq", "openai"},
+        active_provider_keys={"openai_free", "openrouter", "cloudflare", "google", "groq", "openai"},
     )
     assert ordered == settings.astra_free_provider_order
 
@@ -49,9 +49,9 @@ def test_free_openai_emergency_can_be_disabled_without_exposing_paid_model() -> 
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_free",
-        active_provider_keys={"groq", "google", "zen", "openrouter", "openai_free", "openai"},
+        active_provider_keys={"groq", "google", "cloudflare", "openrouter", "openai_free", "openai"},
     )
-    assert ordered == ["groq", "google", "zen", "openrouter"]
+    assert ordered == ["groq", "google", "cloudflare", "openrouter"]
     assert "openai" not in ordered
     assert "openai_free" not in ordered
 
@@ -61,10 +61,23 @@ def test_paid_plan_prioritizes_power_model_then_keeps_economical_fallbacks() -> 
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_pro",
-        active_provider_keys={"openai", "openai_free", "openrouter", "zen", "google", "groq"},
+        active_provider_keys={"openai", "openai_free", "openrouter", "cloudflare", "google", "groq"},
     )
-    assert ordered == ["openai", "groq", "google", "zen", "openrouter", "openai_free"]
+    assert ordered == ["openai", "groq", "google", "cloudflare", "openrouter", "openai_free"]
 
+
+
+def test_cloudflare_workers_ai_is_the_validated_third_provider() -> None:
+    settings = Settings(
+        app_env="test",
+        cloudflare_workers_ai_enabled=True,
+        cloudflare_account_id="account-test",
+        cloudflare_api_token="token-test",
+    )
+    assert settings.cloudflare_model == "@cf/openai/gpt-oss-120b"
+    assert settings.cloudflare_context_window == 128_000
+    assert settings.astra_free_provider_order[2] == "cloudflare"
+    assert "zen" not in settings.astra_free_provider_order
 
 def test_zen_free_is_limited_to_public_non_sensitive_coding() -> None:
     assert _zen_free_request_allowed(

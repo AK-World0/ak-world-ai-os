@@ -222,6 +222,14 @@ def configured_adapters() -> dict[str, AIAdapter]:
             settings, provider_name="OpenCode Zen", api_base_url=settings.zen_api_base_url,
             api_key=settings.zen_api_key, model=settings.zen_model,
         )
+    if settings.ai_external_providers_enabled and settings.cloudflare_workers_ai_enabled:
+        cloudflare_base_url = (
+            f"{settings.cloudflare_api_base_url.rstrip('/')}/{settings.cloudflare_account_id}/ai/v1"
+        )
+        adapters["cloudflare_workers_ai_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="Cloudflare Workers AI", api_base_url=cloudflare_base_url,
+            api_key=settings.cloudflare_api_token, model=settings.cloudflare_model,
+        )
     if settings.ai_external_providers_enabled and settings.openrouter_enabled:
         openrouter_provider_policy: dict[str, Any] = {
             "data_collection": settings.openrouter_data_collection,
@@ -251,6 +259,9 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
         "google": settings.ai_external_providers_enabled and settings.google_ai_enabled and bool(settings.google_ai_api_key and settings.google_ai_model),
         "groq": settings.ai_external_providers_enabled and settings.groq_enabled and bool(settings.groq_api_key and settings.groq_model),
         "zen": settings.ai_external_providers_enabled and settings.zen_enabled and bool(settings.zen_api_key and settings.zen_model),
+        "cloudflare": settings.ai_external_providers_enabled and settings.cloudflare_workers_ai_enabled and bool(
+            settings.cloudflare_account_id and settings.cloudflare_api_token and settings.cloudflare_model
+        ),
         "openrouter": settings.ai_external_providers_enabled and settings.openrouter_enabled and bool(settings.openrouter_api_key and settings.openrouter_model),
     }
     return [
@@ -280,7 +291,11 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
         ),
         (
             "zen-adapter", "OpenCode Zen", "zen_chat_completions", "active" if readiness["zen"] else "disabled", True,
-            {"credentials_required": True, "configured": readiness["zen"], "api_family": "openai_compatible_chat", "free_pool_candidate": True, "public_coding_only": settings.zen_free_public_coding_only, "priority": 3},
+            {"credentials_required": True, "configured": readiness["zen"], "api_family": "openai_compatible_chat", "free_pool_candidate": False, "public_coding_only": settings.zen_free_public_coding_only, "replaced_by": "cloudflare-adapter"},
+        ),
+        (
+            "cloudflare-adapter", "Cloudflare Workers AI", "cloudflare_workers_ai_chat_completions", "active" if readiness["cloudflare"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["cloudflare"], "api_family": "openai_compatible_chat", "free_pool_candidate": True, "priority": 3, "free_allocation_fallback_on_429": True},
         ),
         (
             "openrouter-adapter", "OpenRouter", "openrouter_chat_completions", "active" if readiness["openrouter"] else "disabled", True,
@@ -432,6 +447,10 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         (
             "zen", "zen-adapter", settings.zen_model, settings.zen_enabled, settings.zen_context_window,
             settings.zen_input_cost_microusd_per_1k, settings.zen_output_cost_microusd_per_1k,
+        ),
+        (
+            "cloudflare", "cloudflare-adapter", settings.cloudflare_model, settings.cloudflare_workers_ai_enabled, settings.cloudflare_context_window,
+            settings.cloudflare_input_cost_microusd_per_1k, settings.cloudflare_output_cost_microusd_per_1k,
         ),
         (
             "openrouter", "openrouter-adapter", settings.openrouter_model, settings.openrouter_enabled, settings.openrouter_context_window,
@@ -952,7 +971,13 @@ def execute_safe_text_analysis(
             ):
                 errors.append(f"{provider.provider_key}: skipped because Zen free is restricted to public non-sensitive coding prompts")
                 continue
-        if image_inputs and provider.adapter_type in {"groq_chat_completions", "zen_chat_completions", "openrouter_chat_completions", "mock_safe_text"}:
+        if image_inputs and provider.adapter_type in {
+            "groq_chat_completions",
+            "zen_chat_completions",
+            "cloudflare_workers_ai_chat_completions",
+            "openrouter_chat_completions",
+            "mock_safe_text",
+        }:
             errors.append(f"{provider.provider_key}: image input unsupported")
             continue
         effective_ceiling = request_cost_ceiling_microusd

@@ -68,6 +68,14 @@ def _chat_content_text(value: Any) -> str:
     )
 
 
+def _cloudflare_openai_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap Cloudflare's optional API envelope without exposing reasoning fields."""
+    result = payload.get("result")
+    if isinstance(result, dict):
+        return result
+    return payload
+
+
 def _estimated_tokens(text: str) -> int:
     cleaned = (text or "").strip()
     return max(1, (len(cleaned) + 3) // 4) if cleaned else 0
@@ -453,6 +461,8 @@ class GoogleGenerateContentAdapter:
                         event = _sse_json(line)
                         if event is None:
                             continue
+                        if self.provider_name == "Cloudflare Workers AI":
+                            event = _cloudflare_openai_payload(event)
                         if isinstance(event.get("error"), dict):
                             message = str(event["error"].get("message") or event["error"])
                             raise ProviderAdapterError(f"Google AI streaming request failed: {message[:500]}")
@@ -560,12 +570,16 @@ class OpenAICompatibleChatAdapter:
             with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
+            if self.provider_name == "Cloudflare Workers AI":
+                payload = _cloudflare_openai_payload(payload)
             response_id = str(payload.get("id") or "") or None
             choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
             first = choices[0] if choices and isinstance(choices[0], dict) else {}
             message = first.get("message") if isinstance(first.get("message"), dict) else {}
             text = _chat_content_text(message.get("content")).strip()
-            finish_reason = str(first.get("finish_reason") or "")
+            if not text and self.provider_name == "Cloudflare Workers AI":
+                text = _chat_content_text(payload.get("response")).strip()
+            finish_reason = str(first.get("finish_reason") or payload.get("finish_reason") or "")
             usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         else:
             with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
@@ -598,6 +612,11 @@ class OpenAICompatibleChatAdapter:
                                 finish_reason = reason
                             delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
                             delta_text = _chat_content_text(delta.get("content"))
+                            if delta_text:
+                                chunks.append(delta_text)
+                                stream_callback(delta_text)
+                        if not choices and self.provider_name == "Cloudflare Workers AI":
+                            delta_text = _chat_content_text(event.get("response"))
                             if delta_text:
                                 chunks.append(delta_text)
                                 stream_callback(delta_text)

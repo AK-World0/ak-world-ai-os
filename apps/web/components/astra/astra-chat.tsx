@@ -153,6 +153,12 @@ type MicrophoneNotice = {
   body: string;
 };
 
+type UpgradeToast = {
+  title: string;
+  body: string;
+  tier: "first" | "soft" | "strong" | "limit" | "power";
+};
+
 type AstraRunEvent = {
   code: string;
   label: string;
@@ -228,6 +234,7 @@ type AstraProject = {
 const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
 const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
+const UPGRADE_REMINDER_SESSION_KEY = "astra-ai-upgrade-reminder-v1";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const GOOGLE_PICKER_MIME_TYPES = [
   "image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json",
@@ -497,6 +504,27 @@ function companyWorkspaces(workspaces: WorkspaceSummary[]) {
   return workspaces.filter((workspace) => !workspace.plan_code?.startsWith("astra_"));
 }
 
+function detectUiLanguage(value: string): string {
+  const text = value.trim().toLowerCase();
+  if (/[\u0600-\u06ff]/.test(text)) return "ur";
+  if (/[\u0900-\u097f]/.test(text)) return "hi";
+  const romanWords = new Set(["mujhe", "aap", "ap", "hai", "hain", "karo", "karna", "kaise", "kya", "batao", "nahi", "chahiye", "hamara"]);
+  const tokens = text.match(/[a-z]+/g) ?? [];
+  if (tokens.filter((token) => romanWords.has(token)).length >= 2) return "roman_ur";
+  return "en";
+}
+
+function upgradeToastTitle(language: string, tier: UpgradeToast["tier"]): string {
+  const key = language === "roman_ur" ? "roman_ur" : language === "ur" ? "ur" : language === "hi" ? "hi" : "en";
+  const titles = {
+    en: { first: "Discover Premium Power", soft: "More power is ready", strong: "Keep your work moving", limit: "Free allowance complete", power: "Build the full professional version" },
+    roman_ur: { first: "Premium Power discover karein", soft: "Mazeed power ready hai", strong: "Apna kaam bina rukawat jari rakhein", limit: "Free allowance complete ho gayi", power: "Complete professional version banayein" },
+    ur: { first: "پریمیم پاور دریافت کریں", soft: "مزید طاقت تیار ہے", strong: "اپنا کام بلا رکاوٹ جاری رکھیں", limit: "فری حد مکمل ہو گئی", power: "مکمل پروفیشنل ورژن بنائیں" },
+    hi: { first: "Premium Power देखें", soft: "अधिक पावर तैयार है", strong: "अपना काम बिना रुकावट जारी रखें", limit: "फ्री सीमा पूरी हो गई", power: "पूर्ण प्रोफेशनल वर्ज़न बनाएं" },
+  } as const;
+  return titles[key][tier];
+}
+
 export function AstraChat() {
   const [sessionStatus, setSessionStatus] = useState<"loading" | "guest" | "authenticated">("loading");
   const [session, setSession] = useState<SessionResponse | null>(null);
@@ -525,6 +553,7 @@ export function AstraChat() {
   const [projectSaving, setProjectSaving] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
+  const [upgradeToast, setUpgradeToast] = useState<UpgradeToast | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
   const [agentMode, setAgentMode] = useState<"smart" | "research" | "coding" | "business">("smart");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -783,6 +812,39 @@ export function AstraChat() {
     return created.id;
   }, [account]);
 
+  const showUpgradeReminder = useCallback((
+    body: string,
+    usage: AstraUsage | null | undefined,
+    language: string,
+    options: { blueprint?: boolean; forceLimit?: boolean } = {},
+  ) => {
+    if (!body || account?.workspace.plan_code !== "astra_free") return;
+    const used = usage?.text_used ?? 0;
+    const tier: UpgradeToast["tier"] | null = options.forceLimit
+      ? "limit"
+      : options.blueprint
+        ? "power"
+        : used === 1
+          ? "first"
+          : used >= (config?.free_strong_upgrade_after ?? 13)
+            ? "strong"
+            : used >= (config?.free_soft_upgrade_after ?? 6)
+              ? "soft"
+              : null;
+    if (!tier) return;
+    const windowKey = usage?.window_started_at ?? "current";
+    const reminderKey = `${windowKey}:${tier}`;
+    try {
+      const previous = window.sessionStorage.getItem(UPGRADE_REMINDER_SESSION_KEY);
+      if (!options.forceLimit && previous?.split("|").includes(reminderKey)) return;
+      const next = previous ? `${previous}|${reminderKey}` : reminderKey;
+      window.sessionStorage.setItem(UPGRADE_REMINDER_SESSION_KEY, next);
+    } catch {
+      // The reminder remains non-blocking even when session storage is unavailable.
+    }
+    setUpgradeToast({ title: upgradeToastTitle(language, tier), body, tier });
+  }, [account?.workspace.plan_code, config?.free_soft_upgrade_after, config?.free_strong_upgrade_after]);
+
   const sendAuthenticated = useCallback(async (
     input: string,
     selectedAttachments: AstraAttachment[] = [],
@@ -831,9 +893,20 @@ export function AstraChat() {
     const metadataUsage = turn.assistant_message.metadata?.free_usage as AstraUsage | undefined;
     const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
     setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
+    const nudge = typeof turn.assistant_message.metadata?.upgrade_nudge === "string"
+      ? String(turn.assistant_message.metadata.upgrade_nudge)
+      : "";
+    if (nudge) {
+      showUpgradeReminder(
+        nudge,
+        refreshedUsage,
+        typeof turn.assistant_message.metadata?.astra_language === "string" ? String(turn.assistant_message.metadata.astra_language) : "en",
+        { blueprint: turn.assistant_message.metadata?.free_blueprint_only === true },
+      );
+    }
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage]);
+  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage, showUpgradeReminder]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
@@ -921,7 +994,10 @@ export function AstraChat() {
       }
       const message = friendlyRequestError(caught);
       setError(message);
-      if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
+      if (/quota|credit|limit|allowance/i.test(message)) {
+        showUpgradeReminder(message, account?.usage, detectUiLanguage(input), { forceLimit: true });
+        setPricingOpen(true);
+      }
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
       return null;
     } finally {
@@ -931,7 +1007,7 @@ export function AstraChat() {
       setSending(false);
       setStoppingGeneration(false);
     }
-  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
+  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder]);
 
   async function stopGeneration() {
     if (!sending) return;
@@ -1716,7 +1792,7 @@ export function AstraChat() {
           <button type="button" onClick={() => showControlledFeature("Artifacts", "Artifact storage will be enabled only when the existing governed file-storage pipeline is connected to Astra AI. No fake uploads or generated files are shown here.")}><span><FileText size={18} /></span> Artifacts</button>
           <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}><span><Code size={18} /></span> AI Tools</button>
           <button type="button" onClick={() => showControlledFeature("Research", "Live Research uses premium web tools and governed research models. Upgrade access will unlock verified multi-source research without exposing you to raw provider errors.")}><span><MagnifyingGlass size={18} /></span> Research <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
-          <button type="button" onClick={() => showControlledFeature("Design", "Astra Design will create polished posters and visuals through the governed creative runtime. Free daily generations activate when the approved creative provider is connected; premium plans unlock higher limits.")}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
+          <button type="button" onClick={() => showControlledFeature("Design", `Free includes up to ${config?.free_daily_image_generations ?? 2} poster/image generations in each rolling 24-hour allowance when the governed creative runtime is active. Premium Power unlocks higher limits and stronger creative models.`)}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Power</em></button>
           <button type="button" onClick={() => void openBusinessOs()}><span><Buildings size={18} /></span> Business OS</button>
         </nav>
 
@@ -1836,6 +1912,13 @@ export function AstraChat() {
           {error ? <div className={styles.errorBanner}><span>{error}</span><button type="button" onClick={() => setError(null)}><X size={14} /></button></div> : null}
         </div>
       </section>
+
+      {upgradeToast ? <aside className={`${styles.upgradeToast} ${styles[`upgradeToast_${upgradeToast.tier}`] ?? ""}`} role="status" aria-live="polite">
+        <button type="button" className={styles.upgradeToastClose} onClick={() => setUpgradeToast(null)} aria-label="Dismiss upgrade reminder"><X size={14} /></button>
+        <span className={styles.upgradeToastIcon}><Sparkle size={17} weight="fill" /></span>
+        <div><strong>{upgradeToast.title}</strong><p>{upgradeToast.body}</p></div>
+        <button type="button" className={styles.upgradeToastAction} onClick={() => { setUpgradeToast(null); setPricingOpen(true); }}>View plans</button>
+      </aside> : null}
 
       {authOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false); }}>
         <section className={styles.authModal} role="dialog" aria-modal="true" aria-label="Astra AI sign in">

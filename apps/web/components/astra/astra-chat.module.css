@@ -2219,3 +2219,118 @@
     width: 100%;
   }
 }
+
+/* Non-blocking Free-to-Paid conversion reminder */
+.upgradeToast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 80;
+  display: grid;
+  width: min(430px, calc(100vw - 32px));
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid #dfd6cc;
+  border-radius: 16px;
+  background: rgba(255, 254, 251, 0.98);
+  padding: 15px 16px;
+  box-shadow: 0 18px 48px rgba(48, 39, 31, 0.18);
+  backdrop-filter: blur(12px);
+  animation: astraUpgradeToastIn 180ms ease-out;
+}
+
+.upgradeToast > div {
+  min-width: 0;
+}
+
+.upgradeToast strong {
+  display: block;
+  padding-right: 20px;
+  color: #2e2822;
+  font-size: 12px;
+}
+
+.upgradeToast p {
+  margin: 4px 0 0;
+  color: #71695f;
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.upgradeToastIcon {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: #f5e6de;
+  color: var(--astra-accent);
+}
+
+.upgradeToastAction {
+  min-height: 34px;
+  border-radius: 9px;
+  background: #2d2925;
+  padding: 0 12px;
+  color: white;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.upgradeToastClose {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  width: 25px;
+  height: 25px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  color: #8a8278;
+}
+
+.upgradeToastClose:hover {
+  background: #f1ece6;
+}
+
+.upgradeToast_strong,
+.upgradeToast_limit {
+  border-color: #d8b8aa;
+  background: rgba(255, 249, 245, 0.99);
+}
+
+.upgradeToast_power {
+  border-color: #d5c7eb;
+  background: rgba(252, 249, 255, 0.99);
+}
+
+@keyframes astraUpgradeToastIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (max-width: 640px) {
+  .upgradeToast {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    width: auto;
+    grid-template-columns: auto 1fr;
+    padding: 14px;
+  }
+
+  .upgradeToastAction {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+}
