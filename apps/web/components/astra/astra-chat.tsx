@@ -153,6 +153,12 @@ type MicrophoneNotice = {
   body: string;
 };
 
+type UpgradeToast = {
+  title: string;
+  body: string;
+  tier: "first" | "soft" | "strong" | "limit" | "power";
+};
+
 type AstraRunEvent = {
   code: string;
   label: string;
@@ -228,6 +234,7 @@ type AstraProject = {
 const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
 const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
+const UPGRADE_REMINDER_SESSION_KEY = "astra-ai-upgrade-reminder-v1";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const GOOGLE_PICKER_MIME_TYPES = [
   "image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json",
@@ -497,6 +504,27 @@ function companyWorkspaces(workspaces: WorkspaceSummary[]) {
   return workspaces.filter((workspace) => !workspace.plan_code?.startsWith("astra_"));
 }
 
+function detectUiLanguage(value: string): string {
+  const text = value.trim().toLowerCase();
+  if (/[\u0600-\u06ff]/.test(text)) return "ur";
+  if (/[\u0900-\u097f]/.test(text)) return "hi";
+  const romanWords = new Set(["mujhe", "aap", "ap", "hai", "hain", "karo", "karna", "kaise", "kya", "batao", "nahi", "chahiye", "hamara"]);
+  const tokens = text.match(/[a-z]+/g) ?? [];
+  if (tokens.filter((token) => romanWords.has(token)).length >= 2) return "roman_ur";
+  return "en";
+}
+
+function upgradeToastTitle(language: string, tier: UpgradeToast["tier"]): string {
+  const key = language === "roman_ur" ? "roman_ur" : language === "ur" ? "ur" : language === "hi" ? "hi" : "en";
+  const titles = {
+    en: { first: "Discover Premium Power", soft: "More power is ready", strong: "Keep your work moving", limit: "Free allowance complete", power: "Build the full professional version" },
+    roman_ur: { first: "Premium Power discover karein", soft: "Mazeed power ready hai", strong: "Apna kaam bina rukawat jari rakhein", limit: "Free allowance complete ho gayi", power: "Complete professional version banayein" },
+    ur: { first: "پریمیم پاور دریافت کریں", soft: "مزید طاقت تیار ہے", strong: "اپنا کام بلا رکاوٹ جاری رکھیں", limit: "فری حد مکمل ہو گئی", power: "مکمل پروفیشنل ورژن بنائیں" },
+    hi: { first: "Premium Power देखें", soft: "अधिक पावर तैयार है", strong: "अपना काम बिना रुकावट जारी रखें", limit: "फ्री सीमा पूरी हो गई", power: "पूर्ण प्रोफेशनल वर्ज़न बनाएं" },
+  } as const;
+  return titles[key][tier];
+}
+
 export function AstraChat() {
   const [sessionStatus, setSessionStatus] = useState<"loading" | "guest" | "authenticated">("loading");
   const [session, setSession] = useState<SessionResponse | null>(null);
@@ -525,6 +553,7 @@ export function AstraChat() {
   const [projectSaving, setProjectSaving] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
+  const [upgradeToast, setUpgradeToast] = useState<UpgradeToast | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
   const [agentMode, setAgentMode] = useState<"smart" | "research" | "coding" | "business">("smart");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -761,7 +790,7 @@ export function AstraChat() {
       }
     };
     void poll();
-    runPollRef.current = window.setInterval(() => void poll(), 450);
+    runPollRef.current = window.setInterval(() => void poll(), 220);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -782,6 +811,39 @@ export function AstraChat() {
     setConversationId(created.id);
     return created.id;
   }, [account]);
+
+  const showUpgradeReminder = useCallback((
+    body: string,
+    usage: AstraUsage | null | undefined,
+    language: string,
+    options: { blueprint?: boolean; forceLimit?: boolean } = {},
+  ) => {
+    if (!body || account?.workspace.plan_code !== "astra_free") return;
+    const used = usage?.text_used ?? 0;
+    const tier: UpgradeToast["tier"] | null = options.forceLimit
+      ? "limit"
+      : options.blueprint
+        ? "power"
+        : used === 1
+          ? "first"
+          : used >= (config?.free_strong_upgrade_after ?? 9)
+            ? "strong"
+            : used >= (config?.free_soft_upgrade_after ?? 7)
+              ? "soft"
+              : null;
+    if (!tier) return;
+    const windowKey = usage?.window_started_at ?? "current";
+    const reminderKey = `${windowKey}:${tier}`;
+    try {
+      const previous = window.sessionStorage.getItem(UPGRADE_REMINDER_SESSION_KEY);
+      if (!options.forceLimit && previous?.split("|").includes(reminderKey)) return;
+      const next = previous ? `${previous}|${reminderKey}` : reminderKey;
+      window.sessionStorage.setItem(UPGRADE_REMINDER_SESSION_KEY, next);
+    } catch {
+      // The reminder remains non-blocking even when session storage is unavailable.
+    }
+    setUpgradeToast({ title: upgradeToastTitle(language, tier), body, tier });
+  }, [account?.workspace.plan_code, config?.free_soft_upgrade_after, config?.free_strong_upgrade_after]);
 
   const sendAuthenticated = useCallback(async (
     input: string,
@@ -831,9 +893,20 @@ export function AstraChat() {
     const metadataUsage = turn.assistant_message.metadata?.free_usage as AstraUsage | undefined;
     const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
     setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
+    const nudge = typeof turn.assistant_message.metadata?.upgrade_nudge === "string"
+      ? String(turn.assistant_message.metadata.upgrade_nudge)
+      : "";
+    if (nudge) {
+      showUpgradeReminder(
+        nudge,
+        refreshedUsage,
+        typeof turn.assistant_message.metadata?.astra_language === "string" ? String(turn.assistant_message.metadata.astra_language) : "en",
+        { blueprint: turn.assistant_message.metadata?.free_blueprint_only === true },
+      );
+    }
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage]);
+  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage, showUpgradeReminder]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
@@ -921,7 +994,10 @@ export function AstraChat() {
       }
       const message = friendlyRequestError(caught);
       setError(message);
-      if (/quota|credit|limit/i.test(message)) setPricingOpen(true);
+      if (/quota|credit|limit|allowance/i.test(message)) {
+        showUpgradeReminder(message, account?.usage, detectUiLanguage(input), { forceLimit: true });
+        setPricingOpen(true);
+      }
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
       return null;
     } finally {
@@ -931,7 +1007,7 @@ export function AstraChat() {
       setSending(false);
       setStoppingGeneration(false);
     }
-  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated]);
+  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder]);
 
   async function stopGeneration() {
     if (!sending) return;
@@ -1550,8 +1626,11 @@ export function AstraChat() {
   }
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, sending]);
+    messagesEndRef.current?.scrollIntoView({
+      behavior: streamingText ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [messages, sending, streamingText]);
 
   useEffect(() => () => {
     recognitionRef.current?.abort();
@@ -1677,11 +1756,6 @@ export function AstraChat() {
     return `Hello, ${session.user.full_name.trim().split(/\s+/)[0]}`;
   }, [session]);
 
-  const freeRequestsRemaining = account?.usage?.text_remaining ?? config?.free_daily_requests ?? 15;
-  const freeRequestLimit = account?.usage?.text_limit ?? config?.free_daily_requests ?? 15;
-  const freeResetLabel = account?.usage?.reset_at
-    ? new Date(account.usage.reset_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : null;
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
   const showDetailedProgress = sessionStatus === "authenticated" && account?.workspace.plan_code !== "astra_free";
@@ -1713,7 +1787,7 @@ export function AstraChat() {
           <button type="button" onClick={() => showControlledFeature("Artifacts", "Artifact storage will be enabled only when the existing governed file-storage pipeline is connected to Astra AI. No fake uploads or generated files are shown here.")}><span><FileText size={18} /></span> Artifacts</button>
           <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}><span><Code size={18} /></span> AI Tools</button>
           <button type="button" onClick={() => showControlledFeature("Research", "Live Research uses premium web tools and governed research models. Upgrade access will unlock verified multi-source research without exposing you to raw provider errors.")}><span><MagnifyingGlass size={18} /></span> Research <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
-          <button type="button" onClick={() => showControlledFeature("Design", "Astra Design will create polished posters and visuals through the governed creative runtime. Free daily generations activate when the approved creative provider is connected; premium plans unlock higher limits.")}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
+          <button type="button" onClick={() => showControlledFeature("Design", `Free includes up to ${config?.free_daily_image_generations ?? 2} poster/image generations in each rolling 24-hour allowance when the governed creative runtime is active. Premium Power unlocks higher limits and stronger creative models.`)}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Power</em></button>
           <button type="button" onClick={() => void openBusinessOs()}><span><Buildings size={18} /></span> Business OS</button>
         </nav>
 
@@ -1736,9 +1810,24 @@ export function AstraChat() {
       <section className={styles.stage}>
         <header className={styles.topbar}>
           <div />
-          <button type="button" className={styles.planPill} onClick={() => setPricingOpen(true)}>{sessionStatus === "authenticated" ? `${planLabel} plan` : "Free plan"}<span>·</span><u>Upgrade</u></button>
+          <button
+            type="button"
+            className={`${styles.planPill} ${sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free" ? styles.planPillUpgrade : ""}`}
+            onClick={() => setPricingOpen(true)}
+            aria-label={sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free" ? "Upgrade Astra plan" : "View Astra plans"}
+          >
+            {sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free"
+              ? <><Sparkle size={14} weight="fill" /><strong>Upgrade</strong></>
+              : sessionStatus === "authenticated"
+                ? `${planLabel} plan`
+                : "Explore plans"}
+          </button>
           <div className={styles.topbarRight}>
-            {sessionStatus === "guest" ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button> : account?.workspace.plan_code === "astra_free" ? <button type="button" className={styles.usagePill} onClick={() => setPricingOpen(true)} title={freeResetLabel ? `Rolling allowance resets as older requests expire. Next availability around ${freeResetLabel}.` : "Free rolling allowance"}><Sparkle size={13} weight="fill" /><span><strong>{freeRequestsRemaining}</strong> of {freeRequestLimit} free requests left</span></button> : <span className={styles.creditPill}>Standard access active</span>}
+            {sessionStatus === "guest"
+              ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button>
+              : account?.workspace.plan_code === "astra_free"
+                ? null
+                : <span className={styles.creditPill}>Standard access active</span>}
           </div>
         </header>
 
@@ -1796,15 +1885,16 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>{message.metadata.free_blueprint_only ? "This project is ready for Premium Power" : "Unlock more with Premium Power"}</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
                 {sending ? <article className={styles.assistantMessage}>
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <strong>Astra AI</strong>
-                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{streamingText ? "Writing response…" : "Thinking…"}</b></div></div>}
-                    {streamingText ? <AstraMessage text={streamingText} /> : null}
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>
+                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
+                    {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
                 </article> : null}
                 <div ref={messagesEndRef} />
@@ -1833,12 +1923,19 @@ export function AstraChat() {
         </div>
       </section>
 
+      {upgradeToast ? <aside className={`${styles.upgradeToast} ${styles[`upgradeToast_${upgradeToast.tier}`] ?? ""}`} role="status" aria-live="polite">
+        <button type="button" className={styles.upgradeToastClose} onClick={() => setUpgradeToast(null)} aria-label="Dismiss upgrade reminder"><X size={14} /></button>
+        <span className={styles.upgradeToastIcon}><Sparkle size={17} weight="fill" /></span>
+        <div><strong>{upgradeToast.title}</strong><p>{upgradeToast.body}</p></div>
+        <button type="button" className={styles.upgradeToastAction} onClick={() => { setUpgradeToast(null); setPricingOpen(true); }}>View plans</button>
+      </aside> : null}
+
       {authOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false); }}>
         <section className={styles.authModal} role="dialog" aria-modal="true" aria-label="Astra AI sign in">
           <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
-          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : `Create an account and receive ${config?.free_daily_requests ?? 15} Free AI requests in each rolling 24-hour window.`}</p>
+          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : "Create an account for saved history and high-quality daily Free AI access. Upgrade anytime for uninterrupted Premium Power."}</p>
           <button type="button" className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`} onClick={() => void continueWithGoogle()} disabled={!config?.google_sign_in_enabled}><svg className={styles.googleMark} viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.06H12v3.9h5.38a4.6 4.6 0 0 1-2 3.02v2.53h3.24c1.9-1.75 2.98-4.33 2.98-7.39Z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.38l-3.24-2.53c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.41 13.93A6 6 0 0 1 6.1 12c0-.67.12-1.32.31-1.93v-2.6H3.07A10 10 0 0 0 2 12c0 1.61.39 3.13 1.07 4.53l3.34-2.6Z"/><path fill="#EA4335" d="M12 5.95c1.47 0 2.79.5 3.83 1.5l2.87-2.88A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.93 5.47l3.34 2.6C7.2 7.71 9.4 5.95 12 5.95Z"/></svg><span className={styles.googleButtonLabel}>{config?.google_sign_in_enabled ? "Continue with Google" : "Google sign-in · setup pending"}</span></button>
           <div className={styles.divider}><span>or</span></div>
           <form onSubmit={submitAuth}>

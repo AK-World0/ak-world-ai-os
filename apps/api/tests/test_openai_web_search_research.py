@@ -17,6 +17,7 @@ def _settings(**overrides):
         "openai_enabled": True,
         "openai_api_key": "test-key",
         "openai_model": "gpt-5.6-sol",
+        "openai_free_model": "gpt-5.6-sol",
         "openai_input_cost_microusd_per_1k": 5000,
         "openai_output_cost_microusd_per_1k": 30000,
         "openai_web_search_enabled": True,

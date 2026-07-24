@@ -29,6 +29,7 @@ def test_provider_execution_requires_spend_governor():
             openai_enabled=True,
             openai_api_key="sk-test",
             openai_model="test-model",
+            openai_free_model="test-free-model",
             openai_input_cost_microusd_per_1k=1,
             openai_output_cost_microusd_per_1k=1,
         )

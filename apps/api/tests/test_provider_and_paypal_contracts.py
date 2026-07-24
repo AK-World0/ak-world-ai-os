@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.services.ai_provider_adapters import (
     AnthropicMessagesAdapter,
     GoogleGenerateContentAdapter,
+    OpenAICompatibleChatAdapter,
     OpenAIResponsesAdapter,
 )
 from app.services.paypal_billing import PayPalBillingError, PayPalClient
@@ -59,6 +60,7 @@ def test_openai_responses_adapter_contract(monkeypatch) -> None:
         openai_enabled=True,
         openai_api_key="test-key",
         openai_model="test-model",
+        openai_free_model="test-free-model",
     )
     result = OpenAIResponsesAdapter(settings).execute(
         input_text="Analyze this",
@@ -70,6 +72,65 @@ def test_openai_responses_adapter_contract(monkeypatch) -> None:
     assert result.output_tokens == 7
     assert FakeClient.requests[0]["url"].endswith("/responses")
     assert FakeClient.requests[0]["json"]["max_output_tokens"] == 100
+    assert FakeClient.requests[0]["json"]["model"] == "test-model"
+
+
+
+def test_openai_responses_adapter_supports_separate_free_model(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.ai_provider_adapters.httpx.Client", FakeClient)
+    FakeClient.responses = [
+        response(200, {
+            "id": "resp_free",
+            "output_text": "Economical emergency answer",
+            "usage": {"input_tokens": 5, "output_tokens": 4},
+        })
+    ]
+    settings = Settings(
+        app_env="test",
+        openai_api_key="test-key",
+        openai_model="paid-model",
+        openai_free_model="free-model",
+    )
+    result = OpenAIResponsesAdapter(
+        settings, model=settings.openai_free_model, provider_name="OpenAI Free Emergency"
+    ).execute(
+        input_text="Reply safely",
+        instruction=None,
+        max_output_tokens=50,
+    )
+    assert result.text == "Economical emergency answer"
+    assert FakeClient.requests[0]["json"]["model"] == "free-model"
+
+
+def test_openrouter_adapter_applies_no_collection_policy(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.ai_provider_adapters.httpx.Client", FakeClient)
+    FakeClient.responses = [
+        response(200, {
+            "id": "or_123",
+            "choices": [{"message": {"content": "Private fallback"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+        })
+    ]
+    settings = Settings(app_env="test", astra_public_base_url="https://astraai.pro")
+    adapter = OpenAICompatibleChatAdapter(
+        settings,
+        provider_name="OpenRouter",
+        api_base_url="https://openrouter.ai/api/v1",
+        api_key="test-key",
+        model="openrouter/free",
+        request_overrides={
+            "provider": {"data_collection": "deny", "allow_fallbacks": True}
+        },
+    )
+    result = adapter.execute(
+        input_text="Reply safely",
+        instruction=None,
+        max_output_tokens=50,
+    )
+    request = FakeClient.requests[0]
+    assert result.text == "Private fallback"
+    assert request["json"]["provider"]["data_collection"] == "deny"
+    assert request["headers"]["HTTP-Referer"] == "https://astraai.pro"
 
 
 def test_anthropic_messages_adapter_contract(monkeypatch) -> None:
@@ -103,7 +164,7 @@ def test_google_generate_content_adapter_contract(monkeypatch) -> None:
     FakeClient.responses = [
         response(200, {
             "candidates": [{"content": {"parts": [{"text": "Google answer"}]}}],
-            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 5},
+            "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 5, "thoughtsTokenCount": 3},
         })
     ]
     settings = Settings(
@@ -119,9 +180,35 @@ def test_google_generate_content_adapter_contract(monkeypatch) -> None:
     )
     assert result.text == "Google answer"
     assert result.input_tokens == 9
-    assert result.output_tokens == 5
+    assert result.output_tokens == 8
+    assert result.data["visible_output_tokens"] == 5
+    assert result.data["thought_tokens"] == 3
     assert FakeClient.requests[0]["url"].endswith("/models/test-model:generateContent")
 
+
+
+def test_google_gemini3_uses_low_thinking_level(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.ai_provider_adapters.httpx.Client", FakeClient)
+    FakeClient.responses = [
+        response(200, {
+            "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Complete"}]}}],
+            "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 2},
+        })
+    ]
+    settings = Settings(
+        app_env="test",
+        google_ai_enabled=True,
+        google_ai_api_key="test-key",
+        google_ai_model="gemini-3.6-flash",
+        google_ai_thinking_level="low",
+    )
+    result = GoogleGenerateContentAdapter(settings).execute(
+        input_text="Give one short answer",
+        instruction="Stay concise",
+        max_output_tokens=80,
+    )
+    assert result.text == "Complete"
+    assert FakeClient.requests[0]["json"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
 
 def paypal_settings() -> Settings:
     return Settings(

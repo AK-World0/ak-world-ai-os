@@ -42,6 +42,64 @@ def _json_or_error(response: httpx.Response, provider: str) -> dict[str, Any]:
     return payload
 
 
+def _sse_json(line: str) -> dict[str, Any] | None:
+    value = line.strip()
+    if not value or not value.startswith("data:"):
+        return None
+    raw = value[5:].strip()
+    if not raw or raw == "[DONE]":
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _chat_content_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    return "".join(
+        str(item.get("text") or "")
+        for item in value
+        if isinstance(item, dict) and isinstance(item.get("text"), str)
+    )
+
+
+def _cloudflare_openai_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap Cloudflare's optional API envelope without exposing reasoning fields."""
+    result = payload.get("result")
+    if isinstance(result, dict):
+        return result
+    return payload
+
+
+def _estimated_tokens(text: str) -> int:
+    cleaned = (text or "").strip()
+    return max(1, (len(cleaned) + 3) // 4) if cleaned else 0
+
+
+def _google_visible_text(payload: dict[str, Any]) -> tuple[str, list[str]]:
+    chunks: list[str] = []
+    finish_reasons: list[str] = []
+    for candidate in payload.get("candidates") or []:
+        if not isinstance(candidate, dict):
+            continue
+        reason = str(candidate.get("finishReason") or "").strip().upper()
+        if reason:
+            finish_reasons.append(reason)
+        content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
+        for part in content.get("parts") or []:
+            if not isinstance(part, dict) or part.get("thought") is True:
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                chunks.append(text)
+    return "".join(chunks), finish_reasons
+
+
 def _openai_text(payload: dict[str, Any]) -> str:
     direct = payload.get("output_text")
     if isinstance(direct, str) and direct.strip():
@@ -141,8 +199,10 @@ def _openai_web_metadata(payload: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 class OpenAIResponsesAdapter:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, model: str | None = None, provider_name: str = "OpenAI") -> None:
         self.settings = settings
+        self.model = (model or settings.openai_model).strip()
+        self.provider_name = provider_name
 
     def execute(
         self,
@@ -165,7 +225,7 @@ class OpenAIResponsesAdapter:
                 })
             provider_input = [{"role": "user", "content": content}]
         body: dict[str, Any] = {
-            "model": self.settings.openai_model,
+            "model": self.model,
             "input": provider_input,
             "max_output_tokens": max_output_tokens,
         }
@@ -192,7 +252,7 @@ class OpenAIResponsesAdapter:
         if stream_callback is None:
             with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
                 response = client.post(endpoint, headers=headers, json=body)
-            payload = _json_or_error(response, "OpenAI")
+            payload = _json_or_error(response, self.provider_name)
             response_request_id = response.headers.get("x-request-id")
             text = _openai_text(payload)
         else:
@@ -204,7 +264,7 @@ class OpenAIResponsesAdapter:
                     response_request_id = response.headers.get("x-request-id")
                     if response.is_error:
                         response.read()
-                        _json_or_error(response, "OpenAI")
+                        _json_or_error(response, self.provider_name)
                     for line in response.iter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -228,14 +288,14 @@ class OpenAIResponsesAdapter:
                         elif event_type == "error":
                             detail = event.get("error")
                             message = detail.get("message") if isinstance(detail, dict) else detail
-                            raise ProviderAdapterError(f"OpenAI streaming request failed: {str(message or 'unknown error')[:500]}")
+                            raise ProviderAdapterError(f"{self.provider_name} streaming request failed: {str(message or 'unknown error')[:500]}")
             text = "".join(chunks).strip()
             if not payload:
                 payload = {"status": "completed", "output_text": text, "usage": {}}
             elif not _openai_text(payload) and text:
                 payload["output_text"] = text
         if not text:
-            raise ProviderAdapterError("OpenAI returned no text output")
+            raise ProviderAdapterError(f"{self.provider_name} returned no text output")
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         web_metadata = _openai_web_metadata(payload, text) if web_search_requested else {
             "web_search_executed": False,
@@ -340,7 +400,14 @@ class GoogleGenerateContentAdapter:
         self.settings = settings
 
     def execute(
-        self, *, input_text: str, instruction: str | None, max_output_tokens: int, tool_config: dict[str, Any] | None = None, image_inputs: list[dict[str, str]] | None = None, stream_callback: Callable[[str], None] | None = None
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError("Google AI tool execution is not enabled in this adapter")
@@ -348,52 +415,98 @@ class GoogleGenerateContentAdapter:
         parts: list[dict[str, Any]] = [{"text": input_text}]
         for image in image_inputs or []:
             parts.append({"inlineData": {"mimeType": image["media_type"], "data": image["data_base64"]}})
+        model = self.settings.google_ai_model.strip()
+        generation_config: dict[str, Any] = {"maxOutputTokens": max_output_tokens}
+        if model.startswith("gemini-3"):
+            generation_config["thinkingConfig"] = {
+                "thinkingLevel": self.settings.google_ai_thinking_level,
+            }
         body: dict[str, Any] = {
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"maxOutputTokens": max_output_tokens},
+            "generationConfig": generation_config,
         }
         if instruction:
             body["systemInstruction"] = {"parts": [{"text": instruction}]}
-        model = self.settings.google_ai_model.strip()
-        endpoint = f"{self.settings.google_ai_api_base_url.rstrip('/')}/models/{model}:generateContent"
-        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
-            response = client.post(
-                endpoint,
-                params={"key": self.settings.google_ai_api_key},
-                headers={"Content-Type": "application/json"},
-                json=body,
-            )
-        payload = _json_or_error(response, "Google AI")
-        chunks: list[str] = []
+
+        headers = {
+            "x-goog-api-key": self.settings.google_ai_api_key,
+            "Content-Type": "application/json",
+        }
+        base_url = self.settings.google_ai_api_base_url.rstrip("/")
+        visible_chunks: list[str] = []
         finish_reasons: list[str] = []
-        for candidate in payload.get("candidates") or []:
-            if not isinstance(candidate, dict):
-                continue
-            finish_reasons.append(str(candidate.get("finishReason") or ""))
-            content = candidate.get("content") if isinstance(candidate.get("content"), dict) else {}
-            for part in content.get("parts") or []:
-                if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
-                    chunks.append(part["text"].strip())
-        text = "\n".join(chunks).strip()
+        usage: dict[str, Any] = {}
+
+        if stream_callback is None:
+            endpoint = f"{base_url}/models/{model}:generateContent"
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                response = client.post(endpoint, headers=headers, json=body)
+            payload = _json_or_error(response, "Google AI")
+            text, finish_reasons = _google_visible_text(payload)
+            usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
+        else:
+            endpoint = f"{base_url}/models/{model}:streamGenerateContent"
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                with client.stream(
+                    "POST",
+                    endpoint,
+                    params={"alt": "sse"},
+                    headers=headers,
+                    json=body,
+                ) as response:
+                    if response.is_error:
+                        response.read()
+                        _json_or_error(response, "Google AI")
+                    for line in response.iter_lines():
+                        event = _sse_json(line)
+                        if event is None:
+                            continue
+                        if self.provider_name == "Cloudflare Workers AI":
+                            event = _cloudflare_openai_payload(event)
+                        if isinstance(event.get("error"), dict):
+                            message = str(event["error"].get("message") or event["error"])
+                            raise ProviderAdapterError(f"Google AI streaming request failed: {message[:500]}")
+                        delta_text, reasons = _google_visible_text(event)
+                        if delta_text:
+                            visible_chunks.append(delta_text)
+                            stream_callback(delta_text)
+                        finish_reasons.extend(reasons)
+                        event_usage = event.get("usageMetadata")
+                        if isinstance(event_usage, dict):
+                            usage = event_usage
+            text = "".join(visible_chunks)
+
+        text = text.strip()
         if not text:
             raise ProviderAdapterError("Google AI returned no text output")
-        usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
+        normalized_finish_reasons = [item.strip().upper() for item in finish_reasons if item.strip()]
+        truncated = any(item in {"MAX_TOKENS", "MAX_OUTPUT_TOKENS", "LENGTH"} for item in normalized_finish_reasons)
+        visible_output_tokens = int(usage.get("candidatesTokenCount") or 0)
+        thought_tokens = int(usage.get("thoughtsTokenCount") or 0)
+        input_tokens = int(usage.get("promptTokenCount") or 0) or _estimated_tokens(input_text + (instruction or ""))
+        output_tokens = visible_output_tokens + thought_tokens
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
         return ProviderTextResult(
             text=text,
-            data={"adapter_mode": "google_generate_content_api", "finish_reasons": finish_reasons, "truncated": "MAX_TOKENS" in finish_reasons},
-            input_tokens=int(usage.get("promptTokenCount") or 0),
-            output_tokens=int(usage.get("candidatesTokenCount") or 0),
+            data={
+                "adapter_mode": "google_stream_generate_content_api" if stream_callback is not None else "google_generate_content_api",
+                "streamed": stream_callback is not None,
+                "finish_reasons": normalized_finish_reasons,
+                "stop_reason": normalized_finish_reasons[-1] if normalized_finish_reasons else None,
+                "incomplete_reason": "max_output_tokens" if truncated else None,
+                "truncated": truncated,
+                "visible_output_tokens": visible_output_tokens,
+                "thought_tokens": thought_tokens,
+                "thinking_level": self.settings.google_ai_thinking_level if model.startswith("gemini-3") else None,
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )
 
 
 class OpenAICompatibleChatAdapter:
-    """Small governed adapter for OpenAI-compatible chat-completions endpoints.
-
-    It is used for providers such as Groq and OpenRouter. Tool calls and image inputs
-    remain disabled until each provider/model is explicitly verified for those capabilities.
-    """
-
     def __init__(
         self,
         settings: Settings,
@@ -402,12 +515,14 @@ class OpenAICompatibleChatAdapter:
         api_base_url: str,
         api_key: str,
         model: str,
+        request_overrides: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.provider_name = provider_name
         self.api_base_url = api_base_url
         self.api_key = api_key
         self.model = model
+        self.request_overrides = dict(request_overrides or {})
 
     def execute(
         self,
@@ -428,12 +543,15 @@ class OpenAICompatibleChatAdapter:
         if instruction:
             messages.append({"role": "system", "content": instruction})
         messages.append({"role": "user", "content": input_text})
-        body = {
+        body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "max_tokens": max_output_tokens,
-            "stream": False,
+            "stream": stream_callback is not None,
+            **self.request_overrides,
         }
+        if stream_callback is not None and self.provider_name == "OpenRouter":
+            body["stream_options"] = {"include_usage": True}
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -441,41 +559,92 @@ class OpenAICompatibleChatAdapter:
         if self.provider_name == "OpenRouter":
             headers["HTTP-Referer"] = self.settings.astra_public_base_url
             headers["X-Title"] = "Astra AI"
-        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
-            response = client.post(
-                f"{self.api_base_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=body,
-            )
-        payload = _json_or_error(response, self.provider_name)
-        choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
-        first = choices[0] if choices and isinstance(choices[0], dict) else {}
-        message = first.get("message") if isinstance(first.get("message"), dict) else {}
-        content = message.get("content")
-        if isinstance(content, list):
-            text = "\n".join(
-                str(part.get("text") or "").strip()
-                for part in content
-                if isinstance(part, dict) and str(part.get("text") or "").strip()
-            ).strip()
+
+        endpoint = f"{self.api_base_url.rstrip('/')}/chat/completions"
+        response_id: str | None = None
+        finish_reason = ""
+        usage: dict[str, Any] = {}
+        chunks: list[str] = []
+
+        if stream_callback is None:
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                response = client.post(endpoint, headers=headers, json=body)
+            payload = _json_or_error(response, self.provider_name)
+            if self.provider_name == "Cloudflare Workers AI":
+                payload = _cloudflare_openai_payload(payload)
+            response_id = str(payload.get("id") or "") or None
+            choices = payload.get("choices") if isinstance(payload.get("choices"), list) else []
+            first = choices[0] if choices and isinstance(choices[0], dict) else {}
+            message = first.get("message") if isinstance(first.get("message"), dict) else {}
+            text = _chat_content_text(message.get("content")).strip()
+            if not text and self.provider_name == "Cloudflare Workers AI":
+                text = _chat_content_text(payload.get("response")).strip()
+            finish_reason = str(first.get("finish_reason") or payload.get("finish_reason") or "")
+            usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         else:
-            text = str(content or "").strip()
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                    if response.is_error:
+                        response.read()
+                        _json_or_error(response, self.provider_name)
+                    for line in response.iter_lines():
+                        event = _sse_json(line)
+                        if event is None:
+                            continue
+                        if isinstance(event.get("error"), dict):
+                            message = str(event["error"].get("message") or event["error"])
+                            raise ProviderAdapterError(
+                                f"{self.provider_name} streaming request failed: {message[:500]}"
+                            )
+                        response_id = str(event.get("id") or response_id or "") or None
+                        event_usage = event.get("usage")
+                        if isinstance(event_usage, dict):
+                            usage = event_usage
+                        groq_usage = event.get("x_groq")
+                        if isinstance(groq_usage, dict) and isinstance(groq_usage.get("usage"), dict):
+                            usage = groq_usage["usage"]
+                        choices = event.get("choices") if isinstance(event.get("choices"), list) else []
+                        for choice in choices:
+                            if not isinstance(choice, dict):
+                                continue
+                            reason = str(choice.get("finish_reason") or "")
+                            if reason:
+                                finish_reason = reason
+                            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
+                            delta_text = _chat_content_text(delta.get("content"))
+                            if delta_text:
+                                chunks.append(delta_text)
+                                stream_callback(delta_text)
+                        if not choices and self.provider_name == "Cloudflare Workers AI":
+                            delta_text = _chat_content_text(event.get("response"))
+                            if delta_text:
+                                chunks.append(delta_text)
+                                stream_callback(delta_text)
+            text = "".join(chunks).strip()
+
         if not text:
             raise ProviderAdapterError(f"{self.provider_name} returned no text output")
-        if stream_callback is not None:
-            stream_callback(text)
-        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-        finish_reason = str(first.get("finish_reason") or "")
+        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + (instruction or ""))
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+        normalized_finish_reason = finish_reason.strip().lower()
+        truncated = normalized_finish_reason in {"length", "max_tokens", "max_output_tokens"}
         return ProviderTextResult(
             text=text,
             data={
-                "provider_response_id": payload.get("id"),
-                "adapter_mode": "openai_compatible_chat_completions",
+                "provider_response_id": response_id,
+                "adapter_mode": "openai_compatible_chat_completions_stream" if stream_callback is not None else "openai_compatible_chat_completions",
+                "streamed": stream_callback is not None,
                 "finish_reason": finish_reason,
-                "truncated": finish_reason in {"length", "max_tokens"},
-                "incomplete_reason": "max_output_tokens" if finish_reason in {"length", "max_tokens"} else None,
+                "truncated": truncated,
+                "incomplete_reason": "max_output_tokens" if truncated else None,
+                "usage_estimated": not bool(usage),
+                "provider_request_policy": self.request_overrides.get("provider"),
             },
-            input_tokens=int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
-            output_tokens=int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )

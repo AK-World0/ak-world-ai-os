@@ -131,14 +131,16 @@ class RunTextPublisher:
     def __init__(self, run_id: str | None, *, prefix: str = "") -> None:
         self.run_id = run_id
         self.pending = prefix
-        self.last_flush = time.monotonic()
+        # Flush the first visible provider chunk immediately, then batch tiny
+        # deltas briefly so the UI feels live without hammering Redis.
+        self.last_flush = 0.0
 
     def __call__(self, delta: str) -> None:
         if not delta:
             return
         self.pending += delta
         now = time.monotonic()
-        if len(self.pending) >= 256 or now - self.last_flush >= 0.2:
+        if len(self.pending) >= 96 or now - self.last_flush >= 0.12:
             self.flush()
 
     def flush(self) -> None:

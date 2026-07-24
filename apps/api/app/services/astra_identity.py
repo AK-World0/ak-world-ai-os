@@ -21,6 +21,11 @@ _IDENTITY_QUESTION = re.compile(
     re.IGNORECASE,
 )
 
+_LEADING_ASTRA_LABEL = re.compile(
+    r"^\s*(?:(?:\*\*|__)?Astra\s+AI(?:\*\*|__)?|#{1,6}\s+Astra\s+AI)\s*(?:[:\-–—]\s*)?(?=\S)",
+    re.IGNORECASE,
+)
+
 _PROVIDER_SELF_CLAIM = re.compile(
     r"\b(?:i\s+am|i'm|im|main\s+hoon|mai\s+hoon|میں\s+ہوں|मैं\s+हूँ)\s+"
     r"(?:an?\s+)?(?:openai|chatgpt|claude|anthropic|google\s+ai|gemini)\b",
@@ -43,6 +48,7 @@ def normalize_astra_identity_response(prompt: str, answer: str) -> str:
     cleaned = (answer or "").strip()
     if not cleaned:
         return cleaned
+    cleaned = _LEADING_ASTRA_LABEL.sub("", cleaned, count=1).lstrip()
     if _IDENTITY_QUESTION.search(prompt) and (
         _PROVIDER_SELF_CLAIM.search(cleaned)
         or any(name in cleaned.lower() for name in ("openai", "chatgpt", "claude", "anthropic", "gemini"))
