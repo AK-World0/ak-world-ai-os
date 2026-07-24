@@ -89,7 +89,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
     messages: dict[str, dict[str, str]] = {
         "en": {
             "capacity_unavailable": "Free AI capacity is temporarily busy. Please retry shortly, or upgrade for priority access and powerful premium models.",
-            "daily_limit": f"Your free AI allowance is complete. It resets around {reset_label}. Upgrade for uninterrupted access and powerful premium models.",
+            "daily_limit": f"Your Free AI allowance is complete. Upgrade now for uninterrupted access, or continue free after your rolling allowance resets around {reset_label}.",
             "website_limit": "Your free website-analysis allowance is complete. Upgrade for additional websites, deeper crawling and premium research.",
             "file_limit": "Your free file-analysis allowance is complete. Upgrade for larger files, more pages and advanced document analysis.",
             "image_limit": "Your free image/poster allowance is complete. Upgrade for more high-quality generations and premium creative models.",
@@ -100,7 +100,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
         },
         "roman_ur": {
             "capacity_unavailable": "Free AI capacity is waqt busy hai. Thori dair baad dobara try karein, ya priority access aur powerful premium models ke liye plan upgrade karein.",
-            "daily_limit": f"Aapki Free AI allowance complete ho gayi hai. Yeh taqreeban {reset_label} par reset hogi. Bina rukawat aur powerful premium models ke liye plan upgrade karein.",
+            "daily_limit": f"Aapki Free AI allowance complete ho gayi hai. Abhi upgrade karke bina rukawat jari rakhein, ya rolling allowance taqreeban {reset_label} par reset hone ke baad Free dobara use karein.",
             "website_limit": "Aapki free website-analysis allowance complete ho gayi hai. Mazeed websites, deep crawling aur premium research ke liye plan upgrade karein.",
             "file_limit": "Aapki free file-analysis allowance complete ho gayi hai. Bari files, zyada pages aur advanced document analysis ke liye plan upgrade karein.",
             "image_limit": "Aapki free image/poster allowance complete ho gayi hai. Mazeed high-quality generations aur premium creative models ke liye plan upgrade karein.",
@@ -111,7 +111,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
         },
         "ur": {
             "capacity_unavailable": "فری اے آئی کی گنجائش اس وقت مصروف ہے۔ کچھ دیر بعد دوبارہ کوشش کریں، یا ترجیحی رسائی اور طاقتور پریمیم ماڈلز کے لیے پلان اپ گریڈ کریں۔",
-            "daily_limit": f"آپ کی فری اے آئی حد مکمل ہو گئی ہے۔ یہ تقریباً {reset_label} پر ری سیٹ ہوگی۔ بلا رکاوٹ استعمال اور طاقتور پریمیم ماڈلز کے لیے پلان اپ گریڈ کریں۔",
+            "daily_limit": f"آپ کی فری اے آئی حد مکمل ہو گئی ہے۔ ابھی اپ گریڈ کر کے بلا رکاوٹ جاری رکھیں، یا رولنگ حد تقریباً {reset_label} پر ری سیٹ ہونے کے بعد دوبارہ فری استعمال کریں۔",
             "website_limit": "آپ کی فری ویب سائٹ اینالیسس حد مکمل ہو گئی ہے۔ مزید ویب سائٹس، ڈیپ کرالنگ اور پریمیم ریسرچ کے لیے پلان اپ گریڈ کریں۔",
             "file_limit": "آپ کی فری فائل اینالیسس حد مکمل ہو گئی ہے۔ بڑی فائلوں، زیادہ صفحات اور ایڈوانسڈ ڈاکیومنٹ اینالیسس کے لیے پلان اپ گریڈ کریں۔",
             "image_limit": "آپ کی فری امیج/پوسٹر حد مکمل ہو گئی ہے۔ مزید ہائی کوالٹی جنریشنز اور پریمیم کری ایٹو ماڈلز کے لیے پلان اپ گریڈ کریں۔",
@@ -122,7 +122,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
         },
         "hi": {
             "capacity_unavailable": "फ्री AI क्षमता अभी व्यस्त है। थोड़ी देर बाद दोबारा प्रयास करें, या प्राथमिकता और शक्तिशाली प्रीमियम मॉडल्स के लिए प्लान अपग्रेड करें।",
-            "daily_limit": f"आपकी Free AI सीमा पूरी हो गई है। यह लगभग {reset_label} पर रीसेट होगी। बिना रुकावट और शक्तिशाली प्रीमियम मॉडल्स के लिए प्लान अपग्रेड करें।",
+            "daily_limit": f"आपकी Free AI सीमा पूरी हो गई है। अभी अपग्रेड करके बिना रुकावट जारी रखें, या रोलिंग सीमा लगभग {reset_label} पर रीसेट होने के बाद फिर Free उपयोग करें।",
             "website_limit": "आपकी फ्री वेबसाइट-विश्लेषण सीमा पूरी हो गई है। अधिक वेबसाइट, डीप क्रॉलिंग और प्रीमियम रिसर्च के लिए प्लान अपग्रेड करें।",
             "file_limit": "आपकी फ्री फाइल-विश्लेषण सीमा पूरी हो गई है। बड़ी फाइल, अधिक पेज और एडवांस्ड डॉक्यूमेंट विश्लेषण के लिए प्लान अपग्रेड करें।",
             "image_limit": "आपकी फ्री इमेज/पोस्टर सीमा पूरी हो गई है। अधिक हाई-क्वालिटी जनरेशन और प्रीमियम क्रिएटिव मॉडल्स के लिए प्लान अपग्रेड करें।",

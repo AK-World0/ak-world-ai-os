@@ -10,7 +10,7 @@ from app.services.astra_attachments import AstraAttachmentError, _enforce_free_p
 from app.services.astra_commercial_policy import AstraUsageSnapshot, upgrade_nudge
 
 
-def _snapshot(*, used: int, limit: int = 15) -> AstraUsageSnapshot:
+def _snapshot(*, used: int, limit: int = 10) -> AstraUsageSnapshot:
     now = datetime.now(UTC)
     return AstraUsageSnapshot(
         plan_code="astra_free",
@@ -115,6 +115,21 @@ def test_first_free_response_gets_tasteful_localized_upgrade_nudge() -> None:
     assert message is not None
     assert "Premium Power" in message
     assert "Free Plan" in message
+
+
+def test_launch_free_limit_and_reminder_thresholds_are_cost_safe() -> None:
+    settings = Settings(app_env="test")
+    assert settings.astra_free_daily_text_requests == 10
+    assert settings.astra_free_soft_upgrade_after == 7
+    assert settings.astra_free_strong_upgrade_after == 9
+
+    soft = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=7))
+    assert soft is not None
+    assert "3 requests baqi" in soft
+
+    strong = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=9))
+    assert strong is not None
+    assert "Sirf 1 free requests baqi" in strong
 
 
 def test_free_allowances_preserve_two_images_and_one_small_pdf() -> None:

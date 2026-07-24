@@ -826,9 +826,9 @@ export function AstraChat() {
         ? "power"
         : used === 1
           ? "first"
-          : used >= (config?.free_strong_upgrade_after ?? 13)
+          : used >= (config?.free_strong_upgrade_after ?? 9)
             ? "strong"
-            : used >= (config?.free_soft_upgrade_after ?? 6)
+            : used >= (config?.free_soft_upgrade_after ?? 7)
               ? "soft"
               : null;
     if (!tier) return;
@@ -1756,11 +1756,6 @@ export function AstraChat() {
     return `Hello, ${session.user.full_name.trim().split(/\s+/)[0]}`;
   }, [session]);
 
-  const freeRequestsRemaining = account?.usage?.text_remaining ?? config?.free_daily_requests ?? 15;
-  const freeRequestLimit = account?.usage?.text_limit ?? config?.free_daily_requests ?? 15;
-  const freeResetLabel = account?.usage?.reset_at
-    ? new Date(account.usage.reset_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-    : null;
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
   const showDetailedProgress = sessionStatus === "authenticated" && account?.workspace.plan_code !== "astra_free";
@@ -1815,9 +1810,24 @@ export function AstraChat() {
       <section className={styles.stage}>
         <header className={styles.topbar}>
           <div />
-          <button type="button" className={styles.planPill} onClick={() => setPricingOpen(true)}>{sessionStatus === "authenticated" ? `${planLabel} plan` : "Free plan"}<span>·</span><u>Upgrade</u></button>
+          <button
+            type="button"
+            className={`${styles.planPill} ${sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free" ? styles.planPillUpgrade : ""}`}
+            onClick={() => setPricingOpen(true)}
+            aria-label={sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free" ? "Upgrade Astra plan" : "View Astra plans"}
+          >
+            {sessionStatus === "authenticated" && account?.workspace.plan_code === "astra_free"
+              ? <><Sparkle size={14} weight="fill" /><strong>Upgrade</strong></>
+              : sessionStatus === "authenticated"
+                ? `${planLabel} plan`
+                : "Explore plans"}
+          </button>
           <div className={styles.topbarRight}>
-            {sessionStatus === "guest" ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button> : account?.workspace.plan_code === "astra_free" ? <button type="button" className={styles.usagePill} onClick={() => setPricingOpen(true)} title={freeResetLabel ? `Rolling allowance resets as older requests expire. Next availability around ${freeResetLabel}.` : "Free rolling allowance"}><Sparkle size={13} weight="fill" /><span><strong>{freeRequestsRemaining}</strong> of {freeRequestLimit} free requests left</span></button> : <span className={styles.creditPill}>Standard access active</span>}
+            {sessionStatus === "guest"
+              ? <button type="button" onClick={() => requireAuth()} className={styles.signInButton}>Sign in</button>
+              : account?.workspace.plan_code === "astra_free"
+                ? null
+                : <span className={styles.creditPill}>Standard access active</span>}
           </div>
         </header>
 
@@ -1875,7 +1885,7 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>{message.metadata.free_blueprint_only ? "This project is ready for Premium Power" : "Unlock more with Premium Power"}</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
                 {sending ? <article className={styles.assistantMessage}>
@@ -1925,7 +1935,7 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
-          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : `Create an account and receive ${config?.free_daily_requests ?? 15} Free AI requests in each rolling 24-hour window.`}</p>
+          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : "Create an account for saved history and high-quality daily Free AI access. Upgrade anytime for uninterrupted Premium Power."}</p>
           <button type="button" className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`} onClick={() => void continueWithGoogle()} disabled={!config?.google_sign_in_enabled}><svg className={styles.googleMark} viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.06H12v3.9h5.38a4.6 4.6 0 0 1-2 3.02v2.53h3.24c1.9-1.75 2.98-4.33 2.98-7.39Z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.38l-3.24-2.53c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.41 13.93A6 6 0 0 1 6.1 12c0-.67.12-1.32.31-1.93v-2.6H3.07A10 10 0 0 0 2 12c0 1.61.39 3.13 1.07 4.53l3.34-2.6Z"/><path fill="#EA4335" d="M12 5.95c1.47 0 2.79.5 3.83 1.5l2.87-2.88A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.93 5.47l3.34 2.6C7.2 7.71 9.4 5.95 12 5.95Z"/></svg><span className={styles.googleButtonLabel}>{config?.google_sign_in_enabled ? "Continue with Google" : "Google sign-in · setup pending"}</span></button>
           <div className={styles.divider}><span>or</span></div>
           <form onSubmit={submitAuth}>
