@@ -5,8 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-PlanCode = Literal["starter", "growth", "professional", "business", "enterprise"]
-SubscriptionStatus = Literal["trialing", "active", "past_due", "suspended", "cancelled"]
+PlanCode = Literal["astra_free", "astra_pro", "astra_max", "astra_business_os", "starter", "growth", "professional", "business", "enterprise"]
+SubscriptionStatus = Literal["pending", "trialing", "active", "past_due", "suspended", "cancelled"]
 BillingCycle = Literal["manual", "monthly", "annual"]
 
 class PlanRead(BaseModel):
@@ -114,6 +114,8 @@ class PayPalReadiness(BaseModel):
 class PayPalCheckoutCreate(BaseModel):
     plan_code: PlanCode
     billing_cycle: Literal["monthly", "annual"] = "monthly"
+    device_id: str = Field(min_length=16, max_length=200)
+    turnstile_token: str = Field(default="", max_length=4096)
 
 
 class PayPalCheckoutRead(BaseModel):
@@ -130,3 +132,14 @@ class PayPalWebhookAck(BaseModel):
     provider_event_id: str | None = None
     provider_event_type: str | None = None
     processing_status: str
+
+
+class PayPalSubscriptionCancel(BaseModel):
+    reason: str = Field(default="Customer requested cancellation", min_length=3, max_length=128)
+
+
+class PayPalSubscriptionActionRead(BaseModel):
+    accepted: bool
+    provider_subscription_id: str
+    status: str
+    message: str

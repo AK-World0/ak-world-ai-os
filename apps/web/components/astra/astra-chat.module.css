@@ -2359,3 +2359,31 @@
     width: 100%;
   }
 }
+
+.securityChallenge {
+  margin: 16px 0;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  border: 1px solid rgba(86, 74, 62, 0.12);
+  border-radius: 12px;
+  background: rgba(249, 247, 244, 0.82);
+  padding: 12px;
+}
+
+.securityChallenge small {
+  color: #746d65;
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.secureSignupNote {
+  margin-top: 14px;
+  border-radius: 10px;
+  background: #f7f3ee;
+  padding: 11px 12px;
+  color: #6e665e;
+  font-size: 11px;
+  line-height: 1.55;
+}

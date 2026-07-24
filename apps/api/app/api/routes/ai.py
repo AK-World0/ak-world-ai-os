@@ -36,7 +36,7 @@ def serialize_execution(db: Session, item: AIExecution) -> AIExecutionRead:
 
 @router.get("/status", response_model=AIGatewayStatus)
 def gateway_status(db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("ai.usage.view"))]) -> AIGatewayStatus:
-    external_enabled = external_provider_execution_enabled()
+    external_enabled = external_provider_execution_enabled(db)
     return AIGatewayStatus(
         gateway_status="external_text_ready" if external_enabled else "safe_internal_only",
         safe_task_types=[

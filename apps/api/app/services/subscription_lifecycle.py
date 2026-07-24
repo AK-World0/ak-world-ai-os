@@ -12,12 +12,17 @@ from app.models import SubscriptionEvent, SubscriptionPlan, TenantSubscription
 from app.services.entitlements import SUBSCRIPTION_LIFECYCLE_STATUSES, ensure_plan_catalog
 
 EVENT_STATUS_MAP: dict[str, str] = {
+    "subscription.pending": "pending",
     "subscription.trial_started": "trialing",
-    "subscription.activated": "active",
+    "subscription.activated": "pending",
+    "subscription.payment_completed": "active",
     "subscription.payment_failed": "past_due",
     "subscription.suspended": "suspended",
     "subscription.cancelled": "cancelled",
-    "subscription.reactivated": "active",
+    "subscription.reactivated": "pending",
+    "subscription.refunded": "suspended",
+    "subscription.reversed": "suspended",
+    "subscription.disputed": "suspended",
 }
 
 def _utc_now() -> datetime:
@@ -63,6 +68,11 @@ def apply_admin_subscription_update(db: Session, *, tenant_id: str, plan_code: s
         metadata = dict(item.subscription_metadata or {})
         metadata.update({"source": "platform_admin", "note": note.strip()})
         item.subscription_metadata = metadata
+    if item.provider == "manual" and status in {"active", "trialing"}:
+        item.entitlement_verified_at = _utc_now()
+        item.risk_status = "normal"
+    elif status not in {"active", "trialing"}:
+        item.entitlement_verified_at = None
     db.flush()
     return item
 
@@ -111,8 +121,12 @@ def process_verified_subscription_event(db: Session, *, provider: str, provider_
         subscription.status = new_status
     if event_type == "subscription.cancel_at_period_end":
         subscription.cancel_at_period_end = True
-    elif event_type in {"subscription.activated", "subscription.reactivated"}:
+    elif event_type == "subscription.payment_completed":
         subscription.cancel_at_period_end = False
+        subscription.entitlement_verified_at = _utc_now()
+        subscription.risk_status = "normal"
+    elif event_type in {"subscription.payment_failed", "subscription.suspended", "subscription.cancelled", "subscription.refunded", "subscription.reversed", "subscription.disputed"}:
+        subscription.entitlement_verified_at = None
     metadata = dict(subscription.subscription_metadata or {})
     metadata.update({"last_provider_event_id": provider_event_id, "last_provider_event_type": event_type, "last_provider_event_at": _utc_now().isoformat()})
     subscription.subscription_metadata = metadata

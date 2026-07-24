@@ -98,6 +98,8 @@ class AstraRegisterRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=160)
     password: str = Field(min_length=12, max_length=256)
+    device_id: str = Field(default="", max_length=200)
+    turnstile_token: str = Field(default="", max_length=4096)
 
 
 class AstraGoogleStartRead(BaseModel):
@@ -149,6 +151,10 @@ class AstraPublicConfigRead(BaseModel):
     free_daily_file_analyses: int = 1
     free_daily_image_generations: int = 2
     google_sign_in_enabled: bool
+    password_registration_enabled: bool = False
+    google_identity_required_for_free: bool = True
+    turnstile_enabled: bool = False
+    turnstile_site_key: str = ""
     google_drive_enabled: bool = False
     google_drive_client_id: str = ""
     google_drive_picker_api_key: str = ""

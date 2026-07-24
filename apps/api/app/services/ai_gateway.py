@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger, Tenant
 from app.services.ai_provider_adapters import (
     AnthropicMessagesAdapter,
@@ -20,6 +20,7 @@ from app.services.ai_provider_adapters import (
     OpenAIResponsesAdapter,
 )
 from app.services.audit import record_audit_event
+from app.services.platform_secrets import runtime_settings
 from app.services.astra_attachments import current_plan_code
 from app.services.astra_commercial_policy import openai_emergency_budget_available
 
@@ -198,8 +199,8 @@ class MockSafeTextAdapter:
         )
 
 
-def configured_adapters() -> dict[str, AIAdapter]:
-    settings = get_settings()
+def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
+    settings = runtime_settings(db) if db is not None else get_settings()
     adapters: dict[str, AIAdapter] = {"mock_safe_text": MockSafeTextAdapter()}
     if settings.ai_external_providers_enabled and settings.openai_enabled:
         adapters["openai_responses"] = OpenAIResponsesAdapter(
@@ -245,13 +246,13 @@ def configured_adapters() -> dict[str, AIAdapter]:
     return adapters
 
 
-def external_provider_execution_enabled() -> bool:
-    settings = get_settings()
+def external_provider_execution_enabled(db: Session | None = None) -> bool:
+    settings = runtime_settings(db) if db is not None else get_settings()
     return settings.ai_external_providers_enabled and settings.ai_primary_text_provider != "internal"
 
 
-def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
-    settings = get_settings()
+def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
+    settings = settings or get_settings()
     readiness = {
         "openai": settings.ai_external_providers_enabled and settings.openai_enabled and bool(settings.openai_api_key and settings.openai_model),
         "openai_free": settings.ai_external_providers_enabled and settings.openai_enabled and bool(settings.openai_api_key and settings.openai_free_model),
@@ -384,9 +385,9 @@ def _ordered_provider_keys(
 
 
 def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
-    settings = get_settings()
+    settings = runtime_settings(db)
     providers: dict[str, AIProvider] = {}
-    for key, name, adapter, provider_status, external, metadata in _provider_specs():
+    for key, name, adapter, provider_status, external, metadata in _provider_specs(settings):
         item = db.scalar(select(AIProvider).where(AIProvider.provider_key == key))
         if item is None:
             item = AIProvider(
@@ -400,11 +401,28 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             db.add(item)
             db.flush()
         else:
+            current_metadata = dict(item.provider_metadata or {})
+            owner_enabled = current_metadata.get("owner_enabled")
+            owner_fields = {
+                key: value
+                for key, value in current_metadata.items()
+                if key in {
+                    "owner_enabled",
+                    "api_base_url",
+                    "last_test_status",
+                    "last_tested_at",
+                    "last_error",
+                }
+            }
+            merged_metadata = {**current_metadata, **metadata, **owner_fields}
+            if owner_enabled is not None:
+                merged_metadata["owner_enabled"] = bool(owner_enabled)
+                provider_status = "active" if bool(owner_enabled) and metadata.get("configured") else "disabled"
             item.display_name = name
             item.adapter_type = adapter
             item.status = provider_status
             item.external_execution = external
-            item.provider_metadata = metadata
+            item.provider_metadata = merged_metadata
         providers[key] = item
 
     internal_model = _upsert_model(
@@ -622,10 +640,10 @@ def select_route(db: Session, *, tenant_id: str, task_type: str) -> tuple[AIRout
     )
     if provider is None:
         raise AIGatewayError("The routed provider is unavailable")
-    adapters = configured_adapters()
+    adapters = configured_adapters(db)
     if provider.adapter_type not in adapters:
         raise AIGatewayError("The provider adapter is not enabled or configured in this environment")
-    if provider.external_execution and not external_provider_execution_enabled():
+    if provider.external_execution and not external_provider_execution_enabled(db):
         raise AIGatewayError("External provider execution is disabled by configuration")
     return policy, model, provider
 
@@ -635,7 +653,7 @@ def select_route_candidates(
 ) -> list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]]:
     policy, primary_model, primary_provider = select_route(db, tenant_id=tenant_id, task_type=task_type)
     candidates: list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]] = [(policy, primary_model, primary_provider)]
-    adapters = configured_adapters()
+    adapters = configured_adapters(db)
     for model_id in list(policy.fallback_model_ids or []):
         model = db.scalar(select(AIModelCatalog).where(AIModelCatalog.id == model_id, AIModelCatalog.status == "active"))
         if model is None:
@@ -643,7 +661,7 @@ def select_route_candidates(
         provider = db.scalar(select(AIProvider).where(AIProvider.id == model.provider_id, AIProvider.status == "active"))
         if provider is None or provider.adapter_type not in adapters:
             continue
-        if provider.external_execution and not external_provider_execution_enabled():
+        if provider.external_execution and not external_provider_execution_enabled(db):
             continue
         candidates.append((policy, model, provider))
     return candidates
@@ -762,7 +780,7 @@ def _execute_safe_text_analysis_once(
         raise AIGatewayError("Idempotency key already used") from exc
 
     try:
-        result = configured_adapters()[provider.adapter_type].execute(
+        result = configured_adapters(db)[provider.adapter_type].execute(
             input_text=adapter_input,
             instruction=instruction,
             max_output_tokens=output_limit,

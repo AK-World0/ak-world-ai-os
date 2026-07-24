@@ -1,19 +1,30 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
-from app.core.config import get_settings
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
-from app.models import Membership, PlanEntitlement, Role, SubscriptionEvent, SubscriptionPlan, Tenant, TenantSubscription, User
+from app.models import (
+    Membership,
+    PlanEntitlement,
+    Role,
+    SubscriptionEvent,
+    SubscriptionPlan,
+    Tenant,
+    TenantSubscription,
+    User,
+)
 from app.schemas.billing import (
     AdminProviderEventRequest,
     AdminSubscriptionUpdate,
     BillingSummary,
     PayPalCheckoutCreate,
     PayPalCheckoutRead,
+    PayPalSubscriptionActionRead,
+    PayPalSubscriptionCancel,
     PayPalWebhookAck,
     PlanRead,
     PlatformTenantRead,
@@ -22,14 +33,33 @@ from app.schemas.billing import (
     SubscriptionRead,
 )
 from app.services.audit import record_audit_event
+from app.services.commercial_billing import (
+    CommercialBillingError,
+    handle_paypal_transaction_event,
+    parse_datetime,
+    paypal_provider_subscription_id,
+    resolve_paypal_subscription_id,
+    verify_paypal_context,
+)
+from app.services.commercial_security import (
+    CommercialSecurityError,
+    assess_checkout_risk,
+    record_risk_event,
+    request_device_id,
+    request_ip,
+    velocity_check,
+    verify_turnstile,
+)
 from app.services.entitlements import ensure_plan_catalog, get_entitlement_snapshot
 from app.services.paypal_billing import (
     PAYPAL_EVENT_MAP,
+    PAYPAL_TRANSACTION_EVENTS,
     PayPalBillingError,
     PayPalClient,
     paypal_checkout_ready,
     paypal_plan_id,
 )
+from app.services.platform_secrets import runtime_settings
 from app.services.quotas import get_quota_snapshot
 from app.services.subscription_lifecycle import (
     apply_admin_subscription_update,
@@ -39,7 +69,6 @@ from app.services.subscription_lifecycle import (
 
 router = APIRouter(prefix="/workspaces/{workspace}/billing", tags=["billing"])
 public_router = APIRouter(prefix="/billing/webhooks", tags=["billing-webhooks"])
-settings = get_settings()
 
 
 def _require_platform_admin(access: WorkspaceAccess) -> None:
@@ -118,6 +147,7 @@ def serialize_event(item: SubscriptionEvent) -> SubscriptionEventRead:
 
 
 def build_billing_summary(db: DbSession, tenant_id: str) -> BillingSummary:
+    settings = runtime_settings(db)
     plans = ensure_plan_catalog(db)
     snapshot = get_entitlement_snapshot(db, tenant_id)
     row = db.execute(
@@ -127,8 +157,13 @@ def build_billing_summary(db: DbSession, tenant_id: str) -> BillingSummary:
     ).first()
     subscription = serialize_subscription(row[0], row[1]) if row else None
     plan = serialize_plan(db, row[1]) if row else None
-    paypal_configured = bool(settings.paypal_client_id and settings.paypal_client_secret and settings.paypal_webhook_id)
-    paypal_ready = paypal_checkout_ready(settings, list(plans.values()))
+    paypal_configured = bool(
+        settings.paypal_client_id
+        and settings.paypal_client_secret
+        and settings.paypal_webhook_id
+        and settings.paypal_merchant_id
+    )
+    paypal_ready = paypal_checkout_ready(settings, list(plans.values())) and bool(settings.paypal_merchant_id)
     return BillingSummary(
         subscription=subscription,
         plan=plan,
@@ -171,52 +206,179 @@ def billing_summary(
 @router.post("/checkout/paypal", response_model=PayPalCheckoutRead, status_code=status.HTTP_201_CREATED)
 def create_paypal_checkout(
     payload: PayPalCheckoutCreate,
+    request: Request,
     db: DbSession,
     access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
 ) -> PayPalCheckoutRead:
+    settings = runtime_settings(db)
     if not settings.paypal_enabled:
         raise HTTPException(status_code=503, detail="PayPal checkout is disabled by configuration")
+    if not settings.paypal_merchant_id:
+        raise HTTPException(status_code=503, detail="PayPal merchant verification is not configured")
+
+    ip = request_ip(request)
+    device_id = request_device_id(request, payload.device_id)
+    try:
+        verify_turnstile(token=payload.turnstile_token, remote_ip=ip, settings=settings)
+        velocity_results = [
+            velocity_check(
+                bucket="checkout-user-hour",
+                identifier=access.user.id,
+                limit=settings.astra_checkout_user_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+            velocity_check(
+                bucket="checkout-ip-hour",
+                identifier=ip,
+                limit=settings.astra_checkout_ip_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+            velocity_check(
+                bucket="checkout-device-hour",
+                identifier=device_id or "missing",
+                limit=settings.astra_checkout_device_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+        ]
+    except CommercialSecurityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    blocked_velocity = next((item for item in velocity_results if not item.allowed), None)
+    if blocked_velocity:
+        record_risk_event(
+            db,
+            event_type="checkout_velocity_blocked",
+            risk_score=85,
+            reasons=["checkout_velocity_limit"],
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=ip,
+            device_id=device_id,
+            metadata={"retry_after_seconds": blocked_velocity.retry_after_seconds},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many checkout attempts. Please wait before trying again.",
+            headers={"Retry-After": str(blocked_velocity.retry_after_seconds)},
+        )
+
+    risk = assess_checkout_risk(
+        db,
+        user=access.user,
+        ip=ip,
+        device_id=device_id,
+        settings=settings,
+    )
+    if risk.action == "block":
+        record_risk_event(
+            db,
+            event_type="checkout_blocked",
+            risk_score=risk.score,
+            reasons=risk.reasons,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=ip,
+            device_id=device_id,
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This checkout requires account verification or owner review before payment.",
+        )
+
     plans = ensure_plan_catalog(db)
     plan = plans.get(payload.plan_code)
-    if plan is None or plan.status != "active":
-        raise HTTPException(status_code=404, detail="Subscription plan not found")
+    if plan is None or plan.status != "active" or plan.code == "astra_free":
+        raise HTTPException(status_code=404, detail="Paid subscription plan not found")
+    if payload.billing_cycle == "annual" and not plan.paypal_annual_plan_id:
+        raise HTTPException(status_code=409, detail="Annual billing is not enabled for this plan")
     provider_plan_id = paypal_plan_id(plan, payload.billing_cycle)
     if not provider_plan_id:
         raise HTTPException(
             status_code=409,
             detail=f"PayPal {payload.billing_cycle} plan ID is not configured for {plan.name}",
         )
-    base = settings.public_base_url.rstrip("/")
-    workspace_slug = access.membership.tenant.slug
-    try:
-        checkout = PayPalClient(settings).create_subscription(
-            plan_id=provider_plan_id,
-            custom_id=access.membership.tenant_id,
-            return_url=f"{base}/app/{workspace_slug}/billing?paypal=approved",
-            cancel_url=f"{base}/app/{workspace_slug}/billing?paypal=cancelled",
-        )
-    except PayPalBillingError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     subscription = db.scalar(
-        select(TenantSubscription).where(TenantSubscription.tenant_id == access.membership.tenant_id)
+        select(TenantSubscription).where(
+            TenantSubscription.tenant_id == access.membership.tenant_id
+        )
     )
     if subscription is None:
         raise HTTPException(status_code=409, detail="Workspace subscription record is missing")
+
+    base = settings.public_base_url.rstrip("/")
+    workspace_slug = access.membership.tenant.slug
+    return_url = f"{base}/app/{workspace_slug}/billing?paypal=approved"
+    cancel_url = f"{base}/app/{workspace_slug}/billing?paypal=cancelled"
+    client = PayPalClient(settings)
+    try:
+        if (
+            subscription.provider == "paypal"
+            and subscription.provider_subscription_id
+            and subscription.status in {"active", "past_due", "suspended"}
+        ):
+            checkout = client.revise_subscription(
+                subscription_id=subscription.provider_subscription_id,
+                plan_id=provider_plan_id,
+                return_url=return_url,
+                cancel_url=cancel_url,
+            )
+            checkout_action = "revision_created"
+        else:
+            checkout = client.create_subscription(
+                plan_id=provider_plan_id,
+                custom_id=access.membership.tenant_id,
+                return_url=return_url,
+                cancel_url=cancel_url,
+            )
+            checkout_action = "created"
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
     metadata = dict(subscription.subscription_metadata or {})
-    metadata.update({
-        "pending_paypal_plan_code": payload.plan_code,
-        "pending_paypal_billing_cycle": payload.billing_cycle,
-        "pending_paypal_status": checkout.status,
-    })
-    subscription.provider = "paypal_pending"
+    metadata.update(
+        {
+            "pending_paypal_plan_code": payload.plan_code,
+            "pending_paypal_billing_cycle": payload.billing_cycle,
+            "pending_paypal_status": checkout.status,
+            "pending_paypal_checkout_action": checkout_action,
+            "pending_paypal_risk_score": risk.score,
+            "pending_paypal_risk_reasons": risk.reasons,
+            "payment_entitlement_rule": "completed_verified_payment_only",
+        }
+    )
+    # Existing active subscriptions keep current access while a plan revision awaits verified payment.
+    if subscription.status not in {"active", "trialing"}:
+        subscription.status = "pending"
+        subscription.entitlement_verified_at = None
+    subscription.provider = "paypal_pending" if checkout_action == "created" else "paypal"
     subscription.provider_subscription_id = checkout.subscription_id
+    subscription.risk_status = "review_required" if risk.action == "review" else "normal"
     subscription.subscription_metadata = metadata
+    if risk.action == "review":
+        record_risk_event(
+            db,
+            event_type="checkout_manual_review",
+            risk_score=risk.score,
+            reasons=risk.reasons,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=ip,
+            device_id=device_id,
+            metadata={"plan_code": payload.plan_code},
+        )
     record_audit_event(
         db,
         tenant_id=access.membership.tenant_id,
         actor_user_id=access.user.id,
-        action="billing.paypal.checkout_created",
+        action=f"billing.paypal.checkout_{checkout_action}",
         resource_type="tenant_subscription",
         resource_id=subscription.id,
         metadata={
@@ -224,7 +386,9 @@ def create_paypal_checkout(
             "billing_cycle": payload.billing_cycle,
             "provider_subscription_id": checkout.subscription_id,
             "provider_status": checkout.status,
-            "entitlements_changed_before_verification": False,
+            "risk_action": risk.action,
+            "risk_score": risk.score,
+            "entitlements_changed_before_verified_payment": False,
         },
     )
     db.commit()
@@ -234,6 +398,50 @@ def create_paypal_checkout(
         plan_code=payload.plan_code,
         billing_cycle=payload.billing_cycle,
         approval_url=checkout.approval_url,
+    )
+
+
+@router.post("/subscription/paypal/cancel", response_model=PayPalSubscriptionActionRead)
+def cancel_paypal_subscription(
+    payload: PayPalSubscriptionCancel,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalSubscriptionActionRead:
+    settings = runtime_settings(db)
+    subscription = db.scalar(
+        select(TenantSubscription).where(
+            TenantSubscription.tenant_id == access.membership.tenant_id
+        )
+    )
+    if subscription is None or not subscription.provider_subscription_id:
+        raise HTTPException(status_code=404, detail="PayPal subscription not found")
+    try:
+        PayPalClient(settings).cancel_subscription(
+            subscription_id=subscription.provider_subscription_id,
+            reason=payload.reason,
+        )
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # Do not immediately revoke. The verified cancellation webhook is authoritative.
+    subscription.cancel_at_period_end = True
+    metadata = dict(subscription.subscription_metadata or {})
+    metadata["cancellation_requested_at"] = datetime.now(UTC).isoformat()
+    subscription.subscription_metadata = metadata
+    record_audit_event(
+        db,
+        tenant_id=subscription.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.paypal.cancellation_requested",
+        resource_type="tenant_subscription",
+        resource_id=subscription.id,
+        metadata={"entitlements_changed_before_webhook": False},
+    )
+    db.commit()
+    return PayPalSubscriptionActionRead(
+        accepted=True,
+        provider_subscription_id=subscription.provider_subscription_id,
+        status="cancellation_requested",
+        message="Cancellation was submitted. Access changes only after the verified PayPal lifecycle event.",
     )
 
 
@@ -291,30 +499,38 @@ def list_platform_tenants(
             select(User)
             .join(Membership, Membership.user_id == User.id)
             .join(Role, Role.id == Membership.role_id)
-            .where(Membership.tenant_id == tenant.id, Membership.status == "active", Role.code == "owner")
+            .where(
+                Membership.tenant_id == tenant.id,
+                Membership.status == "active",
+                Role.code == "owner",
+            )
             .order_by(Membership.created_at)
         ).first()
         owner = owner_row[0] if owner_row else None
         subscription = sub_row[0] if sub_row else None
         plan = sub_row[1] if sub_row else None
-        rows.append(PlatformTenantRead(
-            id=tenant.id,
-            tenant_number=tenant.tenant_number,
-            slug=tenant.slug,
-            name=tenant.name,
-            tenant_status=tenant.status,
-            owner_email=owner.email if owner else None,
-            owner_name=owner.full_name if owner else None,
-            plan_code=plan.code if plan else None,
-            plan_name=plan.name if plan else None,
-            subscription_status=subscription.status if subscription else "unconfigured",
-            billing_cycle=subscription.billing_cycle if subscription else None,
-            provider=subscription.provider if subscription else None,
-            cancel_at_period_end=subscription.cancel_at_period_end if subscription else False,
-            allowed_module_count=len([key for key in snapshot.allowed_modules if not key.endswith("_api")]),
-            quotas=serialize_quota(db, tenant.id),
-            created_at=tenant.created_at,
-        ))
+        rows.append(
+            PlatformTenantRead(
+                id=tenant.id,
+                tenant_number=tenant.tenant_number,
+                slug=tenant.slug,
+                name=tenant.name,
+                tenant_status=tenant.status,
+                owner_email=owner.email if owner else None,
+                owner_name=owner.full_name if owner else None,
+                plan_code=plan.code if plan else None,
+                plan_name=plan.name if plan else None,
+                subscription_status=subscription.status if subscription else "unconfigured",
+                billing_cycle=subscription.billing_cycle if subscription else None,
+                provider=subscription.provider if subscription else None,
+                cancel_at_period_end=subscription.cancel_at_period_end if subscription else False,
+                allowed_module_count=len(
+                    [key for key in snapshot.allowed_modules if not key.endswith("_api")]
+                ),
+                quotas=serialize_quota(db, tenant.id),
+                created_at=tenant.created_at,
+            )
+        )
     return rows
 
 
@@ -364,7 +580,9 @@ def list_subscription_events(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[SubscriptionEventRead]:
     _require_platform_admin(access)
-    items = db.scalars(select(SubscriptionEvent).order_by(SubscriptionEvent.created_at.desc()).limit(limit)).all()
+    items = db.scalars(
+        select(SubscriptionEvent).order_by(SubscriptionEvent.created_at.desc()).limit(limit)
+    ).all()
     return [serialize_event(item) for item in items]
 
 
@@ -407,8 +625,12 @@ def simulate_verified_provider_event(
 
 @public_router.post("/paypal", response_model=PayPalWebhookAck)
 async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
+    settings = runtime_settings(db)
     if not settings.paypal_enabled:
-        raise HTTPException(status_code=503, detail="PayPal webhook processing is disabled by configuration")
+        raise HTTPException(
+            status_code=503,
+            detail="PayPal webhook processing is disabled by configuration",
+        )
     try:
         payload = await request.json()
     except ValueError as exc:
@@ -417,35 +639,109 @@ async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
         raise HTTPException(status_code=400, detail="Invalid PayPal webhook payload")
     normalized_headers = {key.lower(): value for key, value in request.headers.items()}
     try:
-        verified = PayPalClient(settings).verify_webhook(headers=normalized_headers, event=payload)
+        verified = PayPalClient(settings).verify_webhook(
+            headers=normalized_headers,
+            event=payload,
+        )
     except PayPalBillingError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     if not verified:
-        raise HTTPException(status_code=400, detail="PayPal webhook signature verification failed")
+        raise HTTPException(
+            status_code=400,
+            detail="PayPal webhook signature verification failed",
+        )
 
     provider_event_id = str(payload.get("id") or "").strip()
     provider_event_type = str(payload.get("event_type") or "").strip()
     if not provider_event_id or not provider_event_type:
-        raise HTTPException(status_code=400, detail="PayPal webhook is missing event ID or event type")
-    resource = payload.get("resource") if isinstance(payload.get("resource"), dict) else {}
-    provider_subscription_id = str(
-        resource.get("id")
-        or resource.get("billing_agreement_id")
-        or resource.get("subscription_id")
-        or ""
-    ).strip() or None
-    provider_plan_id = str(resource.get("plan_id") or "").strip() or None
-    plan_code: str | None = None
-    if provider_plan_id:
-        plan = db.scalar(
-            select(SubscriptionPlan).where(
-                or_(
-                    SubscriptionPlan.paypal_monthly_plan_id == provider_plan_id,
-                    SubscriptionPlan.paypal_annual_plan_id == provider_plan_id,
+        raise HTTPException(
+            status_code=400,
+            detail="PayPal webhook is missing event ID or event type",
+        )
+
+    if provider_event_type in PAYPAL_TRANSACTION_EVENTS:
+        try:
+            event, subscription, _transaction = handle_paypal_transaction_event(
+                db,
+                payload=payload,
+                settings=settings,
+            )
+        except CommercialBillingError as exc:
+            provider_subscription_id = resolve_paypal_subscription_id(db, payload)
+            subscription = (
+                db.scalar(
+                    select(TenantSubscription).where(
+                        TenantSubscription.provider_subscription_id == provider_subscription_id
+                    )
+                )
+                if provider_subscription_id
+                else None
+            )
+            event = db.scalar(
+                select(SubscriptionEvent).where(
+                    SubscriptionEvent.provider == "paypal",
+                    SubscriptionEvent.provider_event_id == provider_event_id,
                 )
             )
+            if event is None:
+                event = record_subscription_event(
+                    db,
+                    provider="paypal",
+                    provider_event_id=provider_event_id,
+                    event_type=f"paypal.{provider_event_type}",
+                    payload=payload,
+                    verified=True,
+                    subscription=subscription,
+                    occurred_at=parse_datetime(payload.get("create_time")),
+                )
+            event.processing_status = "risk_blocked"
+            event.processed_at = datetime.now(UTC)
+            if subscription is not None:
+                subscription.status = "suspended"
+                subscription.risk_status = "blocked"
+                subscription.entitlement_verified_at = None
+                record_risk_event(
+                    db,
+                    event_type="paypal_validation_failed",
+                    risk_score=100,
+                    reasons=[str(exc)[:240]],
+                    tenant_id=subscription.tenant_id,
+                    metadata={
+                        "provider_event_id": provider_event_id,
+                        "provider_event_type": provider_event_type,
+                    },
+                )
+            db.commit()
+            return PayPalWebhookAck(
+                accepted=True,
+                verification_status="SUCCESS",
+                provider_event_id=provider_event_id,
+                provider_event_type=provider_event_type,
+                processing_status=event.processing_status,
+            )
+        if subscription is not None:
+            record_audit_event(
+                db,
+                tenant_id=subscription.tenant_id,
+                actor_user_id=None,
+                action="billing.paypal.transaction_webhook_processed",
+                resource_type="subscription_event",
+                resource_id=event.id,
+                metadata={
+                    "provider_event_type": provider_event_type,
+                    "processing_status": event.processing_status,
+                    "signature_verified": True,
+                    "authoritative_subscription_verified": True,
+                },
+            )
+        db.commit()
+        return PayPalWebhookAck(
+            accepted=True,
+            verification_status="SUCCESS",
+            provider_event_id=provider_event_id,
+            provider_event_type=provider_event_type,
+            processing_status=event.processing_status,
         )
-        plan_code = plan.code if plan else None
 
     internal_event_type = PAYPAL_EVENT_MAP.get(provider_event_type)
     if internal_event_type is None:
@@ -456,8 +752,10 @@ async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
             event_type=f"paypal.{provider_event_type}",
             payload=payload,
             verified=True,
+            occurred_at=parse_datetime(payload.get("create_time")),
         )
         event.processing_status = "ignored_verified_event"
+        event.processed_at = datetime.now(UTC)
         db.commit()
         return PayPalWebhookAck(
             accepted=True,
@@ -467,33 +765,55 @@ async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
             processing_status=event.processing_status,
         )
 
+    try:
+        context = verify_paypal_context(db, payload=payload, settings=settings)
+    except CommercialBillingError as exc:
+        event = record_subscription_event(
+            db,
+            provider="paypal",
+            provider_event_id=provider_event_id,
+            event_type=f"paypal.{provider_event_type}",
+            payload=payload,
+            verified=True,
+            occurred_at=parse_datetime(payload.get("create_time")),
+        )
+        event.processing_status = "unmatched_verified_event"
+        event.processed_at = datetime.now(UTC)
+        db.commit()
+        return PayPalWebhookAck(
+            accepted=True,
+            verification_status="SUCCESS",
+            provider_event_id=provider_event_id,
+            provider_event_type=provider_event_type,
+            processing_status=f"{event.processing_status}:{str(exc)[:80]}",
+        )
+
     event, subscription = process_verified_subscription_event(
         db,
         provider="paypal",
         provider_event_id=provider_event_id,
         event_type=internal_event_type,
         payload=payload,
-        provider_subscription_id=provider_subscription_id,
-        plan_code=plan_code,
+        provider_subscription_id=context.provider_subscription_id,
+        plan_code=context.plan.code,
+        occurred_at=parse_datetime(payload.get("create_time")),
     )
     if subscription is not None:
+        subscription.billing_cycle = context.billing_cycle
         metadata = dict(subscription.subscription_metadata or {})
-        metadata.pop("pending_paypal_plan_code", None)
-        metadata.pop("pending_paypal_billing_cycle", None)
-        metadata.pop("pending_paypal_status", None)
+        # Keep pending fields until a completed payment confirms entitlement activation.
+        if internal_event_type in {
+            "subscription.payment_failed",
+            "subscription.suspended",
+            "subscription.cancelled",
+        }:
+            metadata.pop("pending_paypal_status", None)
         subscription.subscription_metadata = metadata
-        if provider_plan_id:
-            if subscription.plan_id and plan_code:
-                subscription.billing_cycle = (
-                    "annual"
-                    if db.scalar(select(SubscriptionPlan.paypal_annual_plan_id).where(SubscriptionPlan.id == subscription.plan_id)) == provider_plan_id
-                    else "monthly"
-                )
         record_audit_event(
             db,
             tenant_id=subscription.tenant_id,
             actor_user_id=None,
-            action="billing.paypal.webhook_processed",
+            action="billing.paypal.lifecycle_webhook_processed",
             resource_type="subscription_event",
             resource_id=event.id,
             metadata={
@@ -501,6 +821,8 @@ async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
                 "internal_event_type": internal_event_type,
                 "processing_status": event.processing_status,
                 "signature_verified": True,
+                "authoritative_subscription_verified": True,
+                "paid_entitlement_activated": internal_event_type == "subscription.payment_completed",
             },
         )
     db.commit()

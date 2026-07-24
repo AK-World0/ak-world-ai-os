@@ -6,8 +6,9 @@ from typing import Any, Mapping
 
 import httpx
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
 from app.models import SubscriptionPlan
+from app.services.platform_secrets import runtime_settings
 
 
 class PayPalBillingError(RuntimeError):
@@ -23,13 +24,22 @@ class PayPalCheckoutResult:
 
 
 PAYPAL_EVENT_MAP: dict[str, str] = {
-    "BILLING.SUBSCRIPTION.CREATED": "subscription.trial_started",
+    "BILLING.SUBSCRIPTION.CREATED": "subscription.pending",
     "BILLING.SUBSCRIPTION.ACTIVATED": "subscription.activated",
     "BILLING.SUBSCRIPTION.SUSPENDED": "subscription.suspended",
     "BILLING.SUBSCRIPTION.CANCELLED": "subscription.cancelled",
     "BILLING.SUBSCRIPTION.EXPIRED": "subscription.cancelled",
     "BILLING.SUBSCRIPTION.PAYMENT.FAILED": "subscription.payment_failed",
     "PAYMENT.SALE.DENIED": "subscription.payment_failed",
+}
+
+PAYPAL_TRANSACTION_EVENTS = {
+    "PAYMENT.SALE.COMPLETED",
+    "PAYMENT.SALE.REFUNDED",
+    "PAYMENT.SALE.REVERSED",
+    "CUSTOMER.DISPUTE.CREATED",
+    "CUSTOMER.DISPUTE.UPDATED",
+    "CUSTOMER.DISPUTE.RESOLVED",
 }
 
 
@@ -63,7 +73,7 @@ def paypal_checkout_ready(settings: Settings, plans: list[SubscriptionPlan] | No
 
 class PayPalClient:
     def __init__(self, settings: Settings | None = None) -> None:
-        self.settings = settings or get_settings()
+        self.settings = settings or runtime_settings()
         self.base_url = paypal_api_base_url(self.settings)
 
     def _access_token(self) -> str:
@@ -112,6 +122,46 @@ class PayPalClient:
             raise PayPalBillingError("PayPal returned an unexpected response shape")
         return payload
 
+    def _get(self, path: str) -> dict[str, Any]:
+        token = self._access_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/json",
+        }
+        with httpx.Client(timeout=20.0) as client:
+            response = client.get(f"{self.base_url}{path}", headers=headers)
+        try:
+            payload = response.json() if response.content else {}
+        except ValueError as exc:
+            raise PayPalBillingError("PayPal returned a non-JSON response") from exc
+        if response.is_error:
+            raise PayPalBillingError(
+                f"PayPal API request failed with HTTP {response.status_code}: {str(payload)[:700]}"
+            )
+        if not isinstance(payload, dict):
+            raise PayPalBillingError("PayPal returned an unexpected response shape")
+        return payload
+
+    def test_connection(self) -> dict[str, Any]:
+        token = self._access_token()
+        return {
+            "ok": bool(token),
+            "environment": self.settings.paypal_environment,
+            "merchant_label": self.settings.paypal_merchant_label,
+        }
+
+    def get_subscription(self, subscription_id: str) -> dict[str, Any]:
+        cleaned = subscription_id.strip()
+        if not cleaned:
+            raise PayPalBillingError("PayPal subscription ID is required")
+        return self._get(f"/v1/billing/subscriptions/{cleaned}")
+
+    def get_webhook(self, webhook_id: str | None = None) -> dict[str, Any]:
+        cleaned = (webhook_id or self.settings.paypal_webhook_id).strip()
+        if not cleaned:
+            raise PayPalBillingError("PayPal webhook ID is required")
+        return self._get(f"/v1/notifications/webhooks/{cleaned}")
+
     def create_subscription(
         self,
         *,
@@ -149,6 +199,55 @@ class PayPalClient:
             status=status,
             approval_url=approval_url,
             raw=payload,
+        )
+
+    def revise_subscription(
+        self,
+        *,
+        subscription_id: str,
+        plan_id: str,
+        return_url: str,
+        cancel_url: str,
+        request_id: str | None = None,
+    ) -> PayPalCheckoutResult:
+        cleaned = subscription_id.strip()
+        if not cleaned:
+            raise PayPalBillingError("PayPal subscription ID is required")
+        payload = self._post(
+            f"/v1/billing/subscriptions/{cleaned}/revise",
+            request_id=request_id or str(uuid.uuid4()),
+            json={
+                "plan_id": plan_id,
+                "application_context": {
+                    "brand_name": "AK World",
+                    "user_action": "SUBSCRIBE_NOW",
+                    "return_url": return_url,
+                    "cancel_url": cancel_url,
+                },
+            },
+        )
+        approval_url = ""
+        for link in payload.get("links") or []:
+            if isinstance(link, dict) and link.get("rel") in {"approve", "payer-action"}:
+                approval_url = str(link.get("href") or "").strip()
+                break
+        if not approval_url:
+            raise PayPalBillingError("PayPal revision response did not contain an approval URL")
+        return PayPalCheckoutResult(
+            subscription_id=cleaned,
+            status=str(payload.get("status") or "APPROVAL_PENDING"),
+            approval_url=approval_url,
+            raw=payload,
+        )
+
+    def cancel_subscription(self, *, subscription_id: str, reason: str) -> None:
+        cleaned = subscription_id.strip()
+        if not cleaned:
+            raise PayPalBillingError("PayPal subscription ID is required")
+        self._post(
+            f"/v1/billing/subscriptions/{cleaned}/cancel",
+            request_id=str(uuid.uuid4()),
+            json={"reason": reason[:128] or "Customer requested cancellation"},
         )
 
     def verify_webhook(self, *, headers: Mapping[str, str], event: dict[str, Any]) -> bool:

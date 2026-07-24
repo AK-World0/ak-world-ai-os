@@ -192,11 +192,39 @@ class Settings(BaseSettings):
     astra_google_authorization_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     astra_google_token_url: str = "https://oauth2.googleapis.com/token"
     astra_google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"
+    astra_password_registration_enabled: bool = False
+    astra_require_google_identity_for_free: bool = True
+    astra_google_account_policy: Literal["gmail_only", "gmail_or_workspace"] = "gmail_or_workspace"
+    astra_turnstile_enabled: bool = False
+    astra_turnstile_site_key: str = ""
+    astra_turnstile_secret_key: str = ""
+    astra_turnstile_verify_url: str = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    astra_turnstile_timeout_seconds: float = Field(default=10.0, ge=2.0, le=30.0)
+    astra_signup_ip_limit_per_day: int = Field(default=3, ge=1, le=100)
+    astra_signup_device_limit_per_day: int = Field(default=2, ge=1, le=100)
+    astra_google_start_ip_limit_per_hour: int = Field(default=10, ge=1, le=1000)
+    astra_login_ip_limit_per_hour: int = Field(default=30, ge=1, le=1000)
+    astra_checkout_user_limit_per_hour: int = Field(default=3, ge=1, le=100)
+    astra_checkout_ip_limit_per_hour: int = Field(default=5, ge=1, le=100)
+    astra_checkout_device_limit_per_hour: int = Field(default=3, ge=1, le=100)
+    astra_payment_risk_block_score: int = Field(default=80, ge=1, le=100)
+    astra_payment_risk_review_score: int = Field(default=45, ge=1, le=99)
+    astra_payment_new_account_review_hours: int = Field(default=24, ge=0, le=720)
+    astra_payment_require_google_identity: bool = True
+    astra_security_hash_pepper: str = ""
     paypal_enabled: bool = False
     paypal_environment: Literal["sandbox", "live"] = "sandbox"
     paypal_client_id: str = ""
     paypal_client_secret: str = ""
     paypal_webhook_id: str = ""
+    paypal_merchant_label: str = "UAE PayPal Business"
+    paypal_merchant_id: str = ""
+    paypal_settlement_currency: str = "USD"
+    paypal_require_exact_amount: bool = True
+    paypal_require_merchant_match: bool = True
+    paypal_astra_pro_monthly_plan_id: str = ""
+    paypal_astra_max_monthly_plan_id: str = ""
+    paypal_astra_business_os_monthly_plan_id: str = ""
     paypal_starter_monthly_plan_id: str = ""
     paypal_starter_annual_plan_id: str = ""
     paypal_growth_monthly_plan_id: str = ""
@@ -353,6 +381,8 @@ class Settings(BaseSettings):
                 raise ValueError("INTEGRATION_SECRET_KEY must be a strong secret in staging and production")
             if self.integration_secret_key == self.jwt_secret:
                 raise ValueError("JWT_SECRET and INTEGRATION_SECRET_KEY must be different")
+            if self.astra_security_hash_pepper and len(self.astra_security_hash_pepper) < 32:
+                raise ValueError("ASTRA_SECURITY_HASH_PEPPER must be at least 32 characters")
             if not self.database_url.startswith(("postgresql://", "postgresql+psycopg://")):
                 raise ValueError("Staging and production require PostgreSQL")
             if not self.redis_url.startswith(("redis://", "rediss://")):
@@ -409,6 +439,16 @@ class Settings(BaseSettings):
             invalid_plans = set(self.astra_realtime_allowed_plan_codes) - {"astra_free", "astra_pro", "astra_max"}
             if invalid_plans:
                 raise ValueError("ASTRA_REALTIME_ALLOWED_PLAN_CODES contains unsupported plan codes")
+        if self.astra_turnstile_enabled and (
+            not self.astra_turnstile_site_key or not self.astra_turnstile_secret_key
+        ):
+            raise ValueError("ASTRA_TURNSTILE_ENABLED requires site and secret keys")
+        if self.astra_require_google_identity_for_free and not self.astra_google_auth_enabled:
+            # Keep staging bootable before OAuth credentials are installed. Registration remains
+            # closed instead of silently falling back to disposable email.
+            pass
+        if self.astra_payment_risk_review_score >= self.astra_payment_risk_block_score:
+            raise ValueError("Payment review score must be lower than payment block score")
         if self.openai_web_search_enabled:
             if not self.openai_enabled or not self.ai_external_providers_enabled:
                 raise ValueError(
