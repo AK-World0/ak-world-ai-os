@@ -93,6 +93,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "website_limit": "Your free website-analysis allowance is complete. Upgrade for additional websites, deeper crawling and premium research.",
             "file_limit": "Your free file-analysis allowance is complete. Upgrade for larger files, more pages and advanced document analysis.",
             "image_limit": "Your free image/poster allowance is complete. Upgrade for more high-quality generations and premium creative models.",
+            "first_nudge": "Enjoying Astra? Premium Power unlocks stronger models, larger projects, advanced tools and complete professional builds while your Free Plan remains available for high-quality everyday work.",
             "soft_nudge": f"You have {remaining} free requests left in this allowance. Premium Power unlocks stronger models, larger projects and advanced agents.",
             "strong_nudge": f"Only {remaining} free requests remain. Upgrade for uninterrupted access and premium Power models.",
             "heavy_blueprint": "This is a substantial project. Astra can complete it with premium models and agents; on Free, I will give you a useful smart blueprint instead of pretending to execute the full build.",
@@ -103,6 +104,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "website_limit": "Aapki free website-analysis allowance complete ho gayi hai. Mazeed websites, deep crawling aur premium research ke liye plan upgrade karein.",
             "file_limit": "Aapki free file-analysis allowance complete ho gayi hai. Bari files, zyada pages aur advanced document analysis ke liye plan upgrade karein.",
             "image_limit": "Aapki free image/poster allowance complete ho gayi hai. Mazeed high-quality generations aur premium creative models ke liye plan upgrade karein.",
+            "first_nudge": "Astra ka experience pasand aa raha hai? Premium Power se stronger models, large projects, advanced tools aur complete professional builds unlock hote hain, jabke Free Plan rozmarra ke high-quality kaam ke liye available rehta hai.",
             "soft_nudge": f"Aapki Free allowance mein {remaining} requests baqi hain. Premium Power se stronger models, large projects aur advanced agents unlock hote hain.",
             "strong_nudge": f"Sirf {remaining} free requests baqi hain. Bina rukawat aur premium Power models ke liye plan upgrade karein.",
             "heavy_blueprint": "Yeh ek heavy project hai. Astra premium models aur agents ke saath isay complete kar sakta hai; Free Plan mein main fake execution ke bajaye iska useful smart blueprint dunga.",
@@ -113,6 +115,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "website_limit": "آپ کی فری ویب سائٹ اینالیسس حد مکمل ہو گئی ہے۔ مزید ویب سائٹس، ڈیپ کرالنگ اور پریمیم ریسرچ کے لیے پلان اپ گریڈ کریں۔",
             "file_limit": "آپ کی فری فائل اینالیسس حد مکمل ہو گئی ہے۔ بڑی فائلوں، زیادہ صفحات اور ایڈوانسڈ ڈاکیومنٹ اینالیسس کے لیے پلان اپ گریڈ کریں۔",
             "image_limit": "آپ کی فری امیج/پوسٹر حد مکمل ہو گئی ہے۔ مزید ہائی کوالٹی جنریشنز اور پریمیم کری ایٹو ماڈلز کے لیے پلان اپ گریڈ کریں۔",
+            "first_nudge": "آسٹرا کا تجربہ پسند آ رہا ہے؟ پریمیم پاور سے طاقتور ماڈلز، بڑے پراجیکٹس، ایڈوانسڈ ٹولز اور مکمل پروفیشنل بلڈز ان لاک ہوتے ہیں، جبکہ فری پلان روزمرہ کے اعلیٰ معیار کے کام کے لیے دستیاب رہتا ہے۔",
             "soft_nudge": f"آپ کی فری حد میں {remaining} ریکویسٹس باقی ہیں۔ پریمیم پاور سے طاقتور ماڈلز، بڑے پراجیکٹس اور ایڈوانسڈ ایجنٹس ملتے ہیں۔",
             "strong_nudge": f"صرف {remaining} فری ریکویسٹس باقی ہیں۔ بلا رکاوٹ استعمال کے لیے پلان اپ گریڈ کریں۔",
             "heavy_blueprint": "یہ ایک ہیوی پراجیکٹ ہے۔ آسٹرا پریمیم ماڈلز اور ایجنٹس کے ساتھ اسے مکمل کر سکتا ہے؛ فری پلان میں میں مکمل بلڈ کا دعویٰ کرنے کے بجائے ایک مفید اسمارٹ بلیوپرنٹ دوں گا۔",
@@ -123,6 +126,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "website_limit": "आपकी फ्री वेबसाइट-विश्लेषण सीमा पूरी हो गई है। अधिक वेबसाइट, डीप क्रॉलिंग और प्रीमियम रिसर्च के लिए प्लान अपग्रेड करें।",
             "file_limit": "आपकी फ्री फाइल-विश्लेषण सीमा पूरी हो गई है। बड़ी फाइल, अधिक पेज और एडवांस्ड डॉक्यूमेंट विश्लेषण के लिए प्लान अपग्रेड करें।",
             "image_limit": "आपकी फ्री इमेज/पोस्टर सीमा पूरी हो गई है। अधिक हाई-क्वालिटी जनरेशन और प्रीमियम क्रिएटिव मॉडल्स के लिए प्लान अपग्रेड करें।",
+            "first_nudge": "Astra का अनुभव पसंद आ रहा है? Premium Power से शक्तिशाली मॉडल, बड़े प्रोजेक्ट, एडवांस्ड टूल और पूर्ण प्रोफेशनल बिल्ड अनलॉक होते हैं, जबकि Free Plan रोज़मर्रा के हाई-क्वालिटी काम के लिए उपलब्ध रहता है।",
             "soft_nudge": f"आपकी Free सीमा में {remaining} अनुरोध बाकी हैं। Premium Power से शक्तिशाली मॉडल, बड़े प्रोजेक्ट और एडवांस्ड एजेंट मिलते हैं।",
             "strong_nudge": f"केवल {remaining} फ्री अनुरोध बाकी हैं। बिना रुकावट के लिए प्लान अपग्रेड करें।",
             "heavy_blueprint": "यह एक भारी प्रोजेक्ट है। Astra प्रीमियम मॉडल्स और एजेंट्स के साथ इसे पूरा कर सकता है; Free Plan में मैं पूरा बिल्ड करने का झूठा दावा करने के बजाय उपयोगी स्मार्ट ब्लूप्रिंट दूँगा।",
@@ -256,6 +260,8 @@ def upgrade_nudge(*, language: str, snapshot: AstraUsageSnapshot) -> str | None:
     if snapshot.plan_code != "astra_free" or remaining is None:
         return None
     used = snapshot.text_used
+    if used == 1:
+        return localized_message(language, "first_nudge", reset_at=snapshot.reset_at, remaining=remaining)
     if used >= settings.astra_free_strong_upgrade_after:
         return localized_message(language, "strong_nudge", reset_at=snapshot.reset_at, remaining=remaining)
     if used >= settings.astra_free_soft_upgrade_after:
@@ -269,7 +275,7 @@ def _openai_cost_rows(db: Session, *, user_id: str | None, since: datetime) -> l
         .join(AIExecution, AIExecution.id == AIUsageLedger.execution_id)
         .join(AIProvider, AIProvider.id == AIUsageLedger.provider_id)
         .where(
-            AIProvider.provider_key == "openai-adapter",
+            AIProvider.provider_key == "openai-free-adapter",
             AIUsageLedger.occurred_at >= since,
             AIExecution.status.in_(("completed", "failed")),
         )

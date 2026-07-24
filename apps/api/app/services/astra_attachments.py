@@ -290,6 +290,22 @@ def _extract_text(media_type: str, data: bytes) -> str:
     return ""
 
 
+def _pdf_page_count(data: bytes) -> int:
+    try:
+        return len(PdfReader(BytesIO(data)).pages)
+    except Exception as exc:
+        raise AstraAttachmentError("The uploaded PDF could not be read safely") from exc
+
+
+def _enforce_free_pdf_page_limit(*, plan_code: str, page_count: int) -> None:
+    limit = get_settings().astra_free_max_pdf_pages
+    if plan_code == "astra_free" and page_count > limit:
+        raise AstraAttachmentError(
+            f"Free Plan supports one small PDF of up to {limit} pages. "
+            "Upgrade for larger PDFs and advanced document analysis."
+        )
+
+
 def _object_key(*, tenant_id: str, user_id: str, attachment_id: str, filename: str) -> str:
     safe = _safe_filename(filename)
     return normalize_key(f"tenants/{tenant_id}/astra-attachments/{user_id}/{attachment_id}/{safe}")
@@ -330,6 +346,10 @@ def create_attachment(
             "Too many temporary attachments are active. Wait for automatic cleanup or remove an unused file."
         )
     max_bytes = policy.image_max_bytes if kind == "image" else policy.document_max_bytes
+    pdf_page_count: int | None = None
+    if normalized_type == "application/pdf":
+        pdf_page_count = _pdf_page_count(data)
+        _enforce_free_pdf_page_limit(plan_code=policy.plan_code, page_count=pdf_page_count)
     if len(data) > max_bytes:
         label = f"{max_bytes / 1_048_576:.1f} MB" if max_bytes >= 1_048_576 else f"{max_bytes // 1024} KB"
         raise AstraAttachmentError(f"{kind.title()} exceeds the {label} {policy.plan_code.replace('astra_', '').title()} plan limit")
@@ -369,7 +389,12 @@ def create_attachment(
         object_key=stored.key,
         status="ready",
         extracted_text=extracted_text,
-        attachment_metadata={"malware_scan_engine": scan.engine, "temporary_binary": True, "extracted_text_characters": len(extracted_text)},
+        attachment_metadata={
+            "malware_scan_engine": scan.engine,
+            "temporary_binary": True,
+            "extracted_text_characters": len(extracted_text),
+            "pdf_page_count": pdf_page_count,
+        },
         expires_at=utc_now() + timedelta(minutes=policy.ttl_minutes),
     )
     db.add(item)

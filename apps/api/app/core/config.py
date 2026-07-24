@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
     ai_max_input_chars: int = Field(default=120000, ge=12000, le=500000)
     ai_external_providers_enabled: bool = False
-    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "openrouter"] = "internal"
+    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "zen", "openrouter"] = "internal"
     ai_agent_provider_execution_enabled: bool = False
     ai_agent_max_total_cost_microusd: int = Field(default=250_000, ge=1, le=100_000_000)
     ai_agent_max_calls_per_run: int = Field(default=3, ge=1, le=3)
@@ -46,10 +46,16 @@ class Settings(BaseSettings):
     openai_enabled: bool = False
     openai_api_key: str = ""
     openai_api_base_url: str = "https://api.openai.com/v1"
+    # Paid/Power model. OPENAI_MODEL remains the backwards-compatible paid model name.
     openai_model: str = ""
     openai_context_window: int = Field(default=0, ge=0)
     openai_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openai_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    # Economical model reserved for the fifth-position Astra Free emergency fallback.
+    openai_free_model: str = ""
+    openai_free_context_window: int = Field(default=0, ge=0)
+    openai_free_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    openai_free_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openai_web_search_enabled: bool = False
     openai_web_search_context_size: Literal["low", "medium", "high"] = "low"
     openai_web_search_max_tool_calls: int = Field(default=2, ge=1, le=5)
@@ -97,6 +103,15 @@ class Settings(BaseSettings):
     groq_context_window: int = Field(default=0, ge=0)
     groq_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     groq_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    zen_enabled: bool = False
+    zen_api_key: str = ""
+    zen_api_base_url: str = "https://opencode.ai/zen/v1"
+    zen_model: str = "deepseek-v4-flash-free"
+    zen_context_window: int = Field(default=0, ge=0)
+    zen_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    zen_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    # Zen free endpoints may retain prompts. Keep them limited to public/non-sensitive coding prompts.
+    zen_free_public_coding_only: bool = True
     openrouter_enabled: bool = False
     openrouter_api_key: str = ""
     openrouter_api_base_url: str = "https://openrouter.ai/api/v1"
@@ -104,7 +119,9 @@ class Settings(BaseSettings):
     openrouter_context_window: int = Field(default=0, ge=0)
     openrouter_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openrouter_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
-    astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "openrouter", "openai"])
+    openrouter_data_collection: Literal["allow", "deny"] = "deny"
+    openrouter_require_zdr: bool = False
+    astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "zen", "openrouter", "openai_free"])
     public_base_url: str = "http://localhost:3000"
     astra_public_base_url: str = "http://localhost:3000"
     astra_bff_secret: str = ""
@@ -118,6 +135,7 @@ class Settings(BaseSettings):
     astra_free_strong_upgrade_after: int = Field(default=13, ge=1, le=99)
     astra_free_daily_website_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_daily_file_analyses: int = Field(default=1, ge=0, le=20)
+    astra_free_max_pdf_pages: int = Field(default=6, ge=1, le=25)
     astra_free_daily_image_generations: int = Field(default=2, ge=0, le=20)
     astra_free_max_output_tokens: int = Field(default=900, ge=300, le=2000)
     astra_free_heavy_blueprint_max_output_tokens: int = Field(default=900, ge=300, le=1600)
@@ -350,6 +368,7 @@ class Settings(BaseSettings):
                 "anthropic": self.anthropic_enabled and bool(self.anthropic_api_key and self.anthropic_model),
                 "google": self.google_ai_enabled and bool(self.google_ai_api_key and self.google_ai_model),
                 "groq": self.groq_enabled and bool(self.groq_api_key and self.groq_model),
+                "zen": self.zen_enabled and bool(self.zen_api_key and self.zen_model),
                 "openrouter": self.openrouter_enabled and bool(self.openrouter_api_key and self.openrouter_model),
             }
             # Paid providers must have explicit rates. Verified free-tier providers may
@@ -359,6 +378,7 @@ class Settings(BaseSettings):
                 "anthropic": self.anthropic_input_cost_microusd_per_1k > 0 and self.anthropic_output_cost_microusd_per_1k > 0,
                 "google": self.google_ai_input_cost_microusd_per_1k >= 0 and self.google_ai_output_cost_microusd_per_1k >= 0,
                 "groq": self.groq_input_cost_microusd_per_1k >= 0 and self.groq_output_cost_microusd_per_1k >= 0,
+                "zen": self.zen_input_cost_microusd_per_1k >= 0 and self.zen_output_cost_microusd_per_1k >= 0,
                 "openrouter": self.openrouter_input_cost_microusd_per_1k >= 0 and self.openrouter_output_cost_microusd_per_1k >= 0,
             }
             if self.ai_primary_text_provider == "internal":
@@ -367,8 +387,8 @@ class Settings(BaseSettings):
                 raise ValueError("Selected AI primary text provider is not fully configured")
             if not provider_pricing_ready.get(self.ai_primary_text_provider, False):
                 raise ValueError("Selected AI primary text provider requires explicit positive input/output pricing rates")
-        if self.openai_enabled and (not self.openai_api_key or not self.openai_model):
-            raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY and OPENAI_MODEL")
+        if self.openai_enabled and (not self.openai_api_key or not self.openai_model or not self.openai_free_model):
+            raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY, OPENAI_MODEL and OPENAI_FREE_MODEL")
         if self.astra_realtime_enabled:
             if not self.openai_enabled or not self.openai_api_key:
                 raise ValueError("ASTRA_REALTIME_ENABLED requires OPENAI_ENABLED and OPENAI_API_KEY")
@@ -412,9 +432,11 @@ class Settings(BaseSettings):
             raise ValueError("GOOGLE_AI_ENABLED requires GOOGLE_AI_API_KEY and GOOGLE_AI_MODEL")
         if self.groq_enabled and (not self.groq_api_key or not self.groq_model):
             raise ValueError("GROQ_ENABLED requires GROQ_API_KEY and GROQ_MODEL")
+        if self.zen_enabled and (not self.zen_api_key or not self.zen_model):
+            raise ValueError("ZEN_ENABLED requires ZEN_API_KEY and ZEN_MODEL")
         if self.openrouter_enabled and (not self.openrouter_api_key or not self.openrouter_model):
             raise ValueError("OPENROUTER_ENABLED requires OPENROUTER_API_KEY and OPENROUTER_MODEL")
-        allowed_free_providers = {"groq", "google", "openrouter", "openai"}
+        allowed_free_providers = {"groq", "google", "zen", "openrouter", "openai_free"}
         if not self.astra_free_provider_order or any(item not in allowed_free_providers for item in self.astra_free_provider_order):
             raise ValueError("ASTRA_FREE_PROVIDER_ORDER contains an unsupported provider")
         if len(set(self.astra_free_provider_order)) != len(self.astra_free_provider_order):

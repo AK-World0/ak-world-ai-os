@@ -15,6 +15,7 @@ def embedding_settings(**overrides) -> Settings:
         "openai_enabled": True,
         "openai_api_key": "test-key",
         "openai_model": "test-text-model",
+        "openai_free_model": "test-text-model",
         "openai_input_cost_microusd_per_1k": 100,
         "openai_output_cost_microusd_per_1k": 100,
         "brain_embeddings_enabled": True,

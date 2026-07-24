@@ -202,7 +202,12 @@ def configured_adapters() -> dict[str, AIAdapter]:
     settings = get_settings()
     adapters: dict[str, AIAdapter] = {"mock_safe_text": MockSafeTextAdapter()}
     if settings.ai_external_providers_enabled and settings.openai_enabled:
-        adapters["openai_responses"] = OpenAIResponsesAdapter(settings)
+        adapters["openai_responses"] = OpenAIResponsesAdapter(
+            settings, model=settings.openai_model, provider_name="OpenAI Power"
+        )
+        adapters["openai_free_responses"] = OpenAIResponsesAdapter(
+            settings, model=settings.openai_free_model, provider_name="OpenAI Free Emergency"
+        )
     if settings.ai_external_providers_enabled and settings.anthropic_enabled:
         adapters["anthropic_messages"] = AnthropicMessagesAdapter(settings)
     if settings.ai_external_providers_enabled and settings.google_ai_enabled:
@@ -212,10 +217,22 @@ def configured_adapters() -> dict[str, AIAdapter]:
             settings, provider_name="Groq", api_base_url=settings.groq_api_base_url,
             api_key=settings.groq_api_key, model=settings.groq_model,
         )
+    if settings.ai_external_providers_enabled and settings.zen_enabled:
+        adapters["zen_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="OpenCode Zen", api_base_url=settings.zen_api_base_url,
+            api_key=settings.zen_api_key, model=settings.zen_model,
+        )
     if settings.ai_external_providers_enabled and settings.openrouter_enabled:
+        openrouter_provider_policy: dict[str, Any] = {
+            "data_collection": settings.openrouter_data_collection,
+            "allow_fallbacks": True,
+        }
+        if settings.openrouter_require_zdr:
+            openrouter_provider_policy["zdr"] = True
         adapters["openrouter_chat_completions"] = OpenAICompatibleChatAdapter(
             settings, provider_name="OpenRouter", api_base_url=settings.openrouter_api_base_url,
             api_key=settings.openrouter_api_key, model=settings.openrouter_model,
+            request_overrides={"provider": openrouter_provider_policy},
         )
     return adapters
 
@@ -229,9 +246,11 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
     settings = get_settings()
     readiness = {
         "openai": settings.ai_external_providers_enabled and settings.openai_enabled and bool(settings.openai_api_key and settings.openai_model),
+        "openai_free": settings.ai_external_providers_enabled and settings.openai_enabled and bool(settings.openai_api_key and settings.openai_free_model),
         "anthropic": settings.ai_external_providers_enabled and settings.anthropic_enabled and bool(settings.anthropic_api_key and settings.anthropic_model),
         "google": settings.ai_external_providers_enabled and settings.google_ai_enabled and bool(settings.google_ai_api_key and settings.google_ai_model),
         "groq": settings.ai_external_providers_enabled and settings.groq_enabled and bool(settings.groq_api_key and settings.groq_model),
+        "zen": settings.ai_external_providers_enabled and settings.zen_enabled and bool(settings.zen_api_key and settings.zen_model),
         "openrouter": settings.ai_external_providers_enabled and settings.openrouter_enabled and bool(settings.openrouter_api_key and settings.openrouter_model),
     }
     return [
@@ -240,8 +259,12 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
             {"purpose": "routing-and-metering-validation", "credentials_required": False, "configured": True},
         ),
         (
-            "openai-adapter", "OpenAI", "openai_responses", "active" if readiness["openai"] else "disabled", True,
-            {"credentials_required": True, "configured": readiness["openai"], "api_family": "responses"},
+            "openai-adapter", "OpenAI Power", "openai_responses", "active" if readiness["openai"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["openai"], "api_family": "responses", "plan_scope": "paid_power"},
+        ),
+        (
+            "openai-free-adapter", "OpenAI Free Emergency", "openai_free_responses", "active" if readiness["openai_free"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["openai_free"], "api_family": "responses", "plan_scope": "free_emergency", "priority": 5},
         ),
         (
             "anthropic-adapter", "Anthropic", "anthropic_messages", "active" if readiness["anthropic"] else "disabled", True,
@@ -254,6 +277,10 @@ def _provider_specs() -> list[tuple[str, str, str, str, bool, dict[str, Any]]]:
         (
             "groq-adapter", "Groq", "groq_chat_completions", "active" if readiness["groq"] else "disabled", True,
             {"credentials_required": True, "configured": readiness["groq"], "api_family": "openai_compatible_chat", "free_pool_candidate": True},
+        ),
+        (
+            "zen-adapter", "OpenCode Zen", "zen_chat_completions", "active" if readiness["zen"] else "disabled", True,
+            {"credentials_required": True, "configured": readiness["zen"], "api_family": "openai_compatible_chat", "free_pool_candidate": True, "public_coding_only": settings.zen_free_public_coding_only, "priority": 3},
         ),
         (
             "openrouter-adapter", "OpenRouter", "openrouter_chat_completions", "active" if readiness["openrouter"] else "disabled", True,
@@ -322,6 +349,25 @@ def _upsert_model(
     return model
 
 
+def _ordered_provider_keys(
+    *,
+    settings: Any,
+    plan_code: str,
+    active_provider_keys: set[str],
+) -> list[str]:
+    if plan_code == "astra_free":
+        ordered = [key for key in settings.astra_free_provider_order if key in active_provider_keys]
+        if not settings.astra_free_openai_emergency_enabled:
+            ordered = [key for key in ordered if key != "openai_free"]
+        return ordered
+    ordered = [settings.ai_primary_text_provider] if settings.ai_primary_text_provider in active_provider_keys else []
+    ordered.extend(
+        key for key in settings.astra_free_provider_order
+        if key in active_provider_keys and key not in ordered
+    )
+    return ordered
+
+
 def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
     settings = get_settings()
     providers: dict[str, AIProvider] = {}
@@ -368,6 +414,10 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             settings.openai_input_cost_microusd_per_1k, settings.openai_output_cost_microusd_per_1k,
         ),
         (
+            "openai_free", "openai-free-adapter", settings.openai_free_model, settings.openai_enabled, settings.openai_free_context_window,
+            settings.openai_free_input_cost_microusd_per_1k, settings.openai_free_output_cost_microusd_per_1k,
+        ),
+        (
             "anthropic", "anthropic-adapter", settings.anthropic_model, settings.anthropic_enabled, settings.anthropic_context_window,
             settings.anthropic_input_cost_microusd_per_1k, settings.anthropic_output_cost_microusd_per_1k,
         ),
@@ -378,6 +428,10 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         (
             "groq", "groq-adapter", settings.groq_model, settings.groq_enabled, settings.groq_context_window,
             settings.groq_input_cost_microusd_per_1k, settings.groq_output_cost_microusd_per_1k,
+        ),
+        (
+            "zen", "zen-adapter", settings.zen_model, settings.zen_enabled, settings.zen_context_window,
+            settings.zen_input_cost_microusd_per_1k, settings.zen_output_cost_microusd_per_1k,
         ),
         (
             "openrouter", "openrouter-adapter", settings.openrouter_model, settings.openrouter_enabled, settings.openrouter_context_window,
@@ -412,16 +466,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         key: model for key, model in provider_models.items()
         if key != "internal" and model.status == "active"
     }
-    if plan_code == "astra_free":
-        ordered_keys = [key for key in settings.astra_free_provider_order if key in active_external_models]
-        if not settings.astra_free_openai_emergency_enabled:
-            ordered_keys = [key for key in ordered_keys if key != "openai"]
-    else:
-        ordered_keys = [settings.ai_primary_text_provider] if settings.ai_primary_text_provider in active_external_models else []
-        ordered_keys.extend(
-            key for key in settings.astra_free_provider_order
-            if key in active_external_models and key not in ordered_keys
-        )
+    ordered_keys = _ordered_provider_keys(
+        settings=settings,
+        plan_code=plan_code,
+        active_provider_keys=set(active_external_models),
+    )
     ordered_models = [active_external_models[key] for key in ordered_keys]
     if not ordered_models:
         ordered_models = [internal_model]
@@ -856,6 +905,19 @@ def _execute_safe_text_analysis_once(
     return execution, model, provider
 
 
+def _zen_free_request_allowed(
+    *,
+    task_type: str,
+    request_metadata: dict[str, Any] | None,
+    context_text: str | None,
+    image_inputs: list[dict[str, str]] | None,
+    tool_config: dict[str, Any] | None,
+) -> bool:
+    mode = str((request_metadata or {}).get("agent_mode") or "smart").lower()
+    public_coding_task = mode == "coding" or task_type == "text.builder_blueprint"
+    return bool(public_coding_task and not context_text and not image_inputs and not tool_config)
+
+
 def execute_safe_text_analysis(
     db: Session,
     *,
@@ -880,11 +942,21 @@ def execute_safe_text_analysis(
     errors: list[str] = []
     for index, candidate in enumerate(candidates):
         _policy, _model, provider = candidate
-        if image_inputs and provider.adapter_type in {"groq_chat_completions", "openrouter_chat_completions", "mock_safe_text"}:
+        if plan_code == "astra_free" and provider.provider_key == "zen-adapter" and get_settings().zen_free_public_coding_only:
+            if not _zen_free_request_allowed(
+                task_type=task_type,
+                request_metadata=request_metadata,
+                context_text=context_text,
+                image_inputs=image_inputs,
+                tool_config=tool_config,
+            ):
+                errors.append(f"{provider.provider_key}: skipped because Zen free is restricted to public non-sensitive coding prompts")
+                continue
+        if image_inputs and provider.adapter_type in {"groq_chat_completions", "zen_chat_completions", "openrouter_chat_completions", "mock_safe_text"}:
             errors.append(f"{provider.provider_key}: image input unsupported")
             continue
         effective_ceiling = request_cost_ceiling_microusd
-        if plan_code == "astra_free" and provider.provider_key == "openai-adapter":
+        if plan_code == "astra_free" and provider.provider_key == "openai-free-adapter":
             allowed, reason = openai_emergency_budget_available(db, user_id=user_id)
             if not allowed:
                 errors.append(f"{provider.provider_key}: {reason}")

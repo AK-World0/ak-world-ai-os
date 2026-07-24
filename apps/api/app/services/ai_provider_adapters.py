@@ -191,8 +191,10 @@ def _openai_web_metadata(payload: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 class OpenAIResponsesAdapter:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, model: str | None = None, provider_name: str = "OpenAI") -> None:
         self.settings = settings
+        self.model = (model or settings.openai_model).strip()
+        self.provider_name = provider_name
 
     def execute(
         self,
@@ -215,7 +217,7 @@ class OpenAIResponsesAdapter:
                 })
             provider_input = [{"role": "user", "content": content}]
         body: dict[str, Any] = {
-            "model": self.settings.openai_model,
+            "model": self.model,
             "input": provider_input,
             "max_output_tokens": max_output_tokens,
         }
@@ -242,7 +244,7 @@ class OpenAIResponsesAdapter:
         if stream_callback is None:
             with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
                 response = client.post(endpoint, headers=headers, json=body)
-            payload = _json_or_error(response, "OpenAI")
+            payload = _json_or_error(response, self.provider_name)
             response_request_id = response.headers.get("x-request-id")
             text = _openai_text(payload)
         else:
@@ -254,7 +256,7 @@ class OpenAIResponsesAdapter:
                     response_request_id = response.headers.get("x-request-id")
                     if response.is_error:
                         response.read()
-                        _json_or_error(response, "OpenAI")
+                        _json_or_error(response, self.provider_name)
                     for line in response.iter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -278,14 +280,14 @@ class OpenAIResponsesAdapter:
                         elif event_type == "error":
                             detail = event.get("error")
                             message = detail.get("message") if isinstance(detail, dict) else detail
-                            raise ProviderAdapterError(f"OpenAI streaming request failed: {str(message or 'unknown error')[:500]}")
+                            raise ProviderAdapterError(f"{self.provider_name} streaming request failed: {str(message or 'unknown error')[:500]}")
             text = "".join(chunks).strip()
             if not payload:
                 payload = {"status": "completed", "output_text": text, "usage": {}}
             elif not _openai_text(payload) and text:
                 payload["output_text"] = text
         if not text:
-            raise ProviderAdapterError("OpenAI returned no text output")
+            raise ProviderAdapterError(f"{self.provider_name} returned no text output")
         usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         web_metadata = _openai_web_metadata(payload, text) if web_search_requested else {
             "web_search_executed": False,
@@ -503,12 +505,14 @@ class OpenAICompatibleChatAdapter:
         api_base_url: str,
         api_key: str,
         model: str,
+        request_overrides: dict[str, Any] | None = None,
     ) -> None:
         self.settings = settings
         self.provider_name = provider_name
         self.api_base_url = api_base_url
         self.api_key = api_key
         self.model = model
+        self.request_overrides = dict(request_overrides or {})
 
     def execute(
         self,
@@ -534,6 +538,7 @@ class OpenAICompatibleChatAdapter:
             "messages": messages,
             "max_tokens": max_output_tokens,
             "stream": stream_callback is not None,
+            **self.request_overrides,
         }
         if stream_callback is not None and self.provider_name == "OpenRouter":
             body["stream_options"] = {"include_usage": True}
@@ -618,6 +623,7 @@ class OpenAICompatibleChatAdapter:
                 "truncated": truncated,
                 "incomplete_reason": "max_output_tokens" if truncated else None,
                 "usage_estimated": not bool(usage),
+                "provider_request_policy": self.request_overrides.get("provider"),
             },
             input_tokens=input_tokens,
             output_tokens=output_tokens,

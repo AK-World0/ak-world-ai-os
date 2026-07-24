@@ -28,6 +28,7 @@ def test_realtime_allowed_plan_codes_reject_unsupported_plan(
     monkeypatch.setenv("OPENAI_ENABLED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "validation-only-key")
     monkeypatch.setenv("OPENAI_MODEL", "validation-only-model")
+    monkeypatch.setenv("OPENAI_FREE_MODEL", "validation-only-free-model")
     monkeypatch.setenv(
         "ASTRA_REALTIME_ALLOWED_PLAN_CODES",
         "astra_free,unsupported_plan",

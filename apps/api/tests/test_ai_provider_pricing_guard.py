@@ -14,6 +14,7 @@ def test_external_primary_provider_requires_explicit_pricing() -> None:
             openai_enabled=True,
             openai_api_key="test-key",
             openai_model="test-model",
+            openai_free_model="test-free-model",
         )
 
 
@@ -24,6 +25,7 @@ def test_external_primary_provider_accepts_positive_pricing() -> None:
         openai_enabled=True,
         openai_api_key="test-key",
         openai_model="test-model",
+        openai_free_model="test-free-model",
         openai_input_cost_microusd_per_1k=5000,
         openai_output_cost_microusd_per_1k=30000,
     )
