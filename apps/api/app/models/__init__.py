@@ -1,3 +1,11 @@
+from app.models.commercial import (
+    ExternalIdentity,
+    FraudRiskEvent,
+    PaymentTransaction,
+    PlatformSecret,
+    PlatformSetting,
+    SettlementTransfer,
+)
 from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
 from app.models.astra import AstraAttachment, AstraGuestUsage, AstraSsoTicket, AstraUserMemory
 from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
@@ -81,6 +89,12 @@ from app.models.core_runtime import (
 )
 
 __all__ = [
+    "ExternalIdentity",
+    "FraudRiskEvent",
+    "PaymentTransaction",
+    "PlatformSecret",
+    "PlatformSetting",
+    "SettlementTransfer",
     "AstraAttachment",
     "AstraGuestUsage",
     "AstraSsoTicket",

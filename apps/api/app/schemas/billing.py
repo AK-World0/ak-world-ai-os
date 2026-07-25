@@ -5,8 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-PlanCode = Literal["starter", "growth", "professional", "business", "enterprise"]
-SubscriptionStatus = Literal["trialing", "active", "past_due", "suspended", "cancelled"]
+PlanCode = Literal["astra_free", "astra_pro", "astra_max", "astra_business_os", "starter", "growth", "professional", "business", "enterprise"]
+SubscriptionStatus = Literal["pending", "trialing", "active", "past_due", "suspended", "cancelled"]
 BillingCycle = Literal["manual", "monthly", "annual"]
 
 class PlanRead(BaseModel):
@@ -114,6 +114,8 @@ class PayPalReadiness(BaseModel):
 class PayPalCheckoutCreate(BaseModel):
     plan_code: PlanCode
     billing_cycle: Literal["monthly", "annual"] = "monthly"
+    device_id: str = Field(min_length=16, max_length=200)
+    turnstile_token: str = Field(default="", max_length=4096)
 
 
 class PayPalCheckoutRead(BaseModel):
@@ -124,9 +126,53 @@ class PayPalCheckoutRead(BaseModel):
     approval_url: str
 
 
+class PayPalSdkConfigRead(BaseModel):
+    enabled: bool
+    environment: Literal["sandbox", "live"]
+    client_id: str
+    currency: str
+    merchant_label: str
+
+
+class PayPalCheckoutPrepareRead(BaseModel):
+    plan_code: PlanCode
+    plan_name: str
+    billing_cycle: Literal["monthly", "annual"]
+    provider_plan_id: str
+    checkout_token: str
+    custom_id: str
+    price_cents: int
+    currency: str
+    environment: Literal["sandbox", "live"]
+
+
+class PayPalCheckoutApprove(BaseModel):
+    provider_subscription_id: str = Field(min_length=3, max_length=180)
+    checkout_token: str = Field(min_length=16, max_length=256)
+
+
+class PayPalCheckoutStatusRead(BaseModel):
+    provider_subscription_id: str
+    subscription_status: str
+    entitlement_verified: bool
+    plan_code: str | None
+    message: str
+
+
 class PayPalWebhookAck(BaseModel):
     accepted: bool
     verification_status: str
     provider_event_id: str | None = None
     provider_event_type: str | None = None
     processing_status: str
+
+
+class PayPalSubscriptionCancel(BaseModel):
+    reason: str = Field(default="Customer requested cancellation", min_length=3, max_length=128)
+
+
+class PayPalSubscriptionActionRead(BaseModel):
+    accepted: bool
+    provider_subscription_id: str
+    status: str
+    message: str

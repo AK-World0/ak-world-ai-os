@@ -1294,3 +1294,198 @@ export interface PromptTemplateRead {
   created_at: string;
   updated_at: string;
 }
+
+export interface CommercialMetricsRead {
+  currency: string;
+  gross_revenue_cents: number;
+  paypal_fees_cents: number;
+  refunds_cents: number;
+  chargebacks_cents: number;
+  net_received_cents: number;
+  settled_to_ak_world_cents: number;
+  outstanding_from_merchant_cents: number;
+  provider_cost_cents: number;
+  gross_profit_cents: number;
+  gross_margin_bps: number;
+  transaction_count: number;
+  subscriptions: Record<string, number>;
+  open_risk_count: number;
+}
+
+export interface CommercialReadinessRead {
+  paypal_enabled: boolean;
+  paypal_environment: string;
+  paypal_credentials_configured: boolean;
+  paypal_merchant_id_configured: boolean;
+  paypal_plan_count: number;
+  paypal_ready: boolean;
+  google_auth_enabled: boolean;
+  google_auth_configured: boolean;
+  turnstile_enabled: boolean;
+  turnstile_configured: boolean;
+  password_registration_enabled: boolean;
+  secret_storage_ready: boolean;
+  webhook_verification_ready: boolean;
+  payment_entitlement_policy: string;
+}
+
+export interface CommercialOverviewRead {
+  metrics: CommercialMetricsRead;
+  readiness: CommercialReadinessRead;
+}
+
+export interface CommercialRuntimeRead {
+  paypal_enabled: boolean;
+  paypal_environment: "sandbox" | "live";
+  paypal_merchant_label: string;
+  paypal_merchant_id_configured: boolean;
+  paypal_settlement_currency: string;
+  google_auth_enabled: boolean;
+  turnstile_enabled: boolean;
+  password_registration_enabled: boolean;
+  require_google_identity_for_free: boolean;
+  require_google_identity_for_payment: boolean;
+}
+
+export interface CommercialPlanControlRead {
+  code: string;
+  name: string;
+  description: string;
+  monthly_price_cents: number | null;
+  annual_price_cents: number | null;
+  ai_credits_monthly: number | null;
+  user_limit: number | null;
+  agent_limit: number | null;
+  integration_limit: number | null;
+  storage_mb: number | null;
+  is_public: boolean;
+  status: string;
+  paypal_environment: "sandbox" | "live";
+  paypal_product_configured: boolean;
+  paypal_monthly_plan_configured: boolean;
+  paypal_annual_plan_configured: boolean;
+  target_all_in_cost_cents: number;
+  target_ai_cost_cents: number;
+  target_margin_bps: number;
+}
+
+export interface CommercialSecretStateRead {
+  scope: string;
+  key: string;
+  configured: boolean;
+  fingerprint: string | null;
+  status: string;
+  last_test_status: string;
+  last_tested_at: string | null;
+  last_error: string;
+  rotation_count: number;
+}
+
+
+export interface CommercialPayPalBootstrapRead {
+  ok: boolean;
+  environment: "sandbox" | "live";
+  webhook_id: string;
+  webhook_url: string;
+  configured_events: number;
+  product_count: number;
+  monthly_plan_count: number;
+  message: string;
+}
+
+export interface CommercialOperationalIssueRead {
+  category: string;
+  severity: "info" | "warning" | "danger";
+  title: string;
+  detail: string;
+}
+
+export interface CommercialSystemHealthRead {
+  status: "healthy" | "attention";
+  database: string;
+  paypal: string;
+  google_auth: string;
+  turnstile: string;
+  providers_total: number;
+  providers_ready: number;
+  providers_failed: number;
+  failed_webhook_events: number;
+  issues: CommercialOperationalIssueRead[];
+}
+
+export interface CommercialProviderControlRead {
+  provider_key: string;
+  display_name: string;
+  adapter_type: string;
+  status: string;
+  owner_enabled: boolean;
+  configured: boolean;
+  external_execution: boolean;
+  model_key: string | null;
+  api_base_url: string | null;
+  context_window: number;
+  max_output_tokens: number;
+  input_cost_microusd_per_1k: number;
+  output_cost_microusd_per_1k: number;
+  last_test_status: string;
+  last_tested_at: string | null;
+  last_error: string;
+  usage_count_30d: number;
+  cost_microusd_30d: number;
+}
+
+export interface CommercialRoutingControlRead {
+  free_provider_order: string[];
+  paid_primary_provider: string;
+}
+
+export interface CommercialPaymentTransactionRead {
+  id: string;
+  tenant_id: string | null;
+  tenant_name: string | null;
+  subscription_id: string | null;
+  provider: string;
+  provider_transaction_id: string;
+  provider_subscription_id: string | null;
+  transaction_type: string;
+  status: string;
+  currency: string;
+  gross_amount_cents: number;
+  fee_amount_cents: number;
+  refund_amount_cents: number;
+  chargeback_amount_cents: number;
+  net_amount_cents: number;
+  risk_status: string;
+  settlement_status: string;
+  occurred_at: string | null;
+  created_at: string;
+}
+
+export interface CommercialSettlementRead {
+  id: string;
+  provider: string;
+  merchant_label: string;
+  currency: string;
+  amount_cents: number;
+  status: string;
+  transfer_reference: string;
+  note: string;
+  transferred_at: string;
+  created_at: string;
+}
+
+export interface CommercialFraudRiskRead {
+  id: string;
+  tenant_id: string | null;
+  user_id: string | null;
+  event_type: string;
+  risk_level: string;
+  risk_score: number;
+  status: string;
+  reasons: string[];
+  email_domain: string | null;
+  payment_transaction_id: string | null;
+  review_note: string;
+  reviewed_at: string | null;
+  created_at: string;
+}

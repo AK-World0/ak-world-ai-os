@@ -11,6 +11,7 @@ from app.api.routes import (
     auth,
     brain,
     command_center,
+    commercial_admin,
     customer_experience,
     core_runtime,
     developer_api,
@@ -36,6 +37,7 @@ api_router.include_router(command_center.router)
 api_router.include_router(approvals.router)
 api_router.include_router(billing.router)
 api_router.include_router(billing.public_router)
+api_router.include_router(commercial_admin.router)
 api_router.include_router(builders.router)
 api_router.include_router(audit.router)
 api_router.include_router(jobs.router)

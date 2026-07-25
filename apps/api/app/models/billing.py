@@ -70,6 +70,8 @@ class TenantSubscription(Base):
     current_period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     current_period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
+    entitlement_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    risk_status: Mapped[str] = mapped_column(String(40), default="normal", index=True)
     subscription_metadata: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)

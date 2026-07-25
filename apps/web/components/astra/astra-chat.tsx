@@ -36,6 +36,76 @@ type AstraPlan = {
   upgrade_available: boolean;
 };
 
+type PayPalSdkConfigRead = {
+  enabled: boolean;
+  environment: "sandbox" | "live";
+  client_id: string;
+  currency: string;
+  merchant_label: string;
+};
+
+type PayPalCheckoutPrepareRead = {
+  plan_code: string;
+  plan_name: string;
+  billing_cycle: "monthly" | "annual";
+  provider_plan_id: string;
+  checkout_token: string;
+  custom_id: string;
+  price_cents: number;
+  currency: string;
+  environment: "sandbox" | "live";
+};
+
+type PayPalCheckoutStatusRead = {
+  provider_subscription_id: string;
+  subscription_status: string;
+  entitlement_verified: boolean;
+  plan_code: string | null;
+  message: string;
+};
+
+type PayPalButtonActions = {
+  subscription: {
+    create: (payload: Record<string, unknown>) => Promise<string>;
+  };
+};
+
+type PayPalButtonsInstance = {
+  isEligible: () => boolean;
+  render: (target: HTMLElement | string) => Promise<void>;
+  close?: () => Promise<void>;
+};
+
+type PayPalNamespace = {
+  FUNDING?: { PAYPAL?: string; CARD?: string };
+  Buttons: (options: {
+    fundingSource?: string;
+    style?: Record<string, string | number | boolean>;
+    createSubscription: (data: unknown, actions: PayPalButtonActions) => Promise<string>;
+    onApprove: (data: { subscriptionID?: string }) => Promise<void> | void;
+    onCancel?: () => void;
+    onError?: (error: unknown) => void;
+  }) => PayPalButtonsInstance;
+};
+
+declare global {
+  interface Window {
+    paypal?: PayPalNamespace;
+  }
+}
+
+type TurnstileApi = {
+  render: (container: HTMLElement, options: {
+    sitekey: string;
+    theme?: "auto" | "light" | "dark";
+    callback: (token: string) => void;
+    "expired-callback": () => void;
+    "error-callback": () => void;
+  }) => string;
+  reset: (widgetId?: string) => void;
+  remove: (widgetId: string) => void;
+};
+
 type AstraConfig = {
   product_name: string;
   guest_free_responses: number;
@@ -48,6 +118,10 @@ type AstraConfig = {
   free_daily_file_analyses: number;
   free_daily_image_generations: number;
   google_sign_in_enabled: boolean;
+  password_registration_enabled: boolean;
+  google_identity_required_for_free: boolean;
+  turnstile_enabled: boolean;
+  turnstile_site_key: string;
   google_drive_enabled: boolean;
   google_drive_client_id: string;
   google_drive_picker_api_key: string;
@@ -235,6 +309,7 @@ const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
 const PENDING_MESSAGE_KEY = "astra-ai-pending-message-v1";
 const UPGRADE_REMINDER_SESSION_KEY = "astra-ai-upgrade-reminder-v1";
+const DEVICE_ID_KEY = "astra-ai-device-id-v1";
 const GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
 const GOOGLE_PICKER_MIME_TYPES = [
   "image/jpeg", "image/png", "image/webp", "application/pdf", "text/plain", "text/markdown", "text/csv", "application/json",
@@ -254,13 +329,31 @@ function loadExternalScript(id: string, source: string): Promise<void> {
     script.async = true;
     script.defer = true;
     script.onload = () => { script.dataset.loaded = "true"; resolve(); };
-    script.onerror = () => reject(new Error("Google Drive picker could not load."));
+    script.onerror = () => {
+      externalScriptLoads.delete(id);
+      if (!current) script.remove();
+      reject(new Error(id.startsWith("paypal-") ? "PayPal checkout could not load." : "External service could not load."));
+    };
     if (!current) document.head.appendChild(script);
   });
   externalScriptLoads.set(id, promise);
   return promise;
 }
 
+
+function getDeviceId(): string {
+  if (typeof window === "undefined") return "";
+  const existing = window.localStorage.getItem(DEVICE_ID_KEY);
+  if (existing) return existing;
+  const created = crypto.randomUUID();
+  window.localStorage.setItem(DEVICE_ID_KEY, created);
+  return created;
+}
+
+function turnstileApi(): TurnstileApi | null {
+  if (typeof window === "undefined") return null;
+  return (window as typeof window & { turnstile?: TurnstileApi }).turnstile ?? null;
+}
 
 function formatBytes(value: number): string {
   if (value < 1024) return `${value} B`;
@@ -545,6 +638,13 @@ export function AstraChat() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [pricingOpen, setPricingOpen] = useState(false);
+  const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
+  const [checkoutPlan, setCheckoutPlan] = useState<AstraPlan | null>(null);
+  const [paypalSdkConfig, setPaypalSdkConfig] = useState<PayPalSdkConfigRead | null>(null);
+  const [paypalPrepared, setPaypalPrepared] = useState<PayPalCheckoutPrepareRead | null>(null);
+  const [checkoutMessage, setCheckoutMessage] = useState("");
+  const [cardCheckoutEligible, setCardCheckoutEligible] = useState<boolean | null>(null);
+  const [securityToken, setSecurityToken] = useState("");
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<AstraProject[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -571,6 +671,10 @@ export function AstraChat() {
   const [stoppingGeneration, setStoppingGeneration] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetRef = useRef<string | null>(null);
+  const paypalWalletRef = useRef<HTMLDivElement | null>(null);
+  const paypalCardRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveVoiceRef = useRef(false);
   const dictationBaseRef = useRef("");
@@ -1639,21 +1743,79 @@ export function AstraChat() {
     stopLiveVoice();
   }, []);
 
+  useEffect(() => {
+    if (!config?.turnstile_enabled || !config.turnstile_site_key || (!authOpen && !pricingOpen)) {
+      setSecurityToken("");
+      return;
+    }
+    let disposed = false;
+    setSecurityToken("");
+    void loadExternalScript(
+      "astra-cloudflare-turnstile",
+      "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit",
+    ).then(() => {
+      if (disposed || !turnstileContainerRef.current) return;
+      const api = turnstileApi();
+      if (!api) {
+        setAuthError("Security challenge could not initialize.");
+        return;
+      }
+      if (turnstileWidgetRef.current) {
+        api.remove(turnstileWidgetRef.current);
+        turnstileWidgetRef.current = null;
+      }
+      turnstileWidgetRef.current = api.render(turnstileContainerRef.current, {
+        sitekey: config.turnstile_site_key,
+        theme: "auto",
+        callback: (token) => setSecurityToken(token),
+        "expired-callback": () => setSecurityToken(""),
+        "error-callback": () => {
+          setSecurityToken("");
+          setAuthError("Security challenge failed. Please retry.");
+        },
+      });
+    }).catch(() => setAuthError("Security challenge could not load."));
+
+    return () => {
+      disposed = true;
+      const api = turnstileApi();
+      if (api && turnstileWidgetRef.current) {
+        api.remove(turnstileWidgetRef.current);
+        turnstileWidgetRef.current = null;
+      }
+    };
+  }, [authOpen, pricingOpen, config?.turnstile_enabled, config?.turnstile_site_key]);
+
+  function resetSecurityChallenge() {
+    setSecurityToken("");
+    turnstileApi()?.reset(turnstileWidgetRef.current ?? undefined);
+  }
+
   async function submitAuth(event: FormEvent) {
     event.preventDefault();
     setAuthBusy(true);
     setAuthError(null);
     try {
+      if (authMode === "register" && config?.turnstile_enabled && !securityToken) {
+        throw new Error("Complete the security check before creating an account.");
+      }
       const endpoint = authMode === "login" ? "/api/session/login" : "/api/session/register";
       const payload = authMode === "login"
         ? { email: authEmail, password: authPassword }
-        : { full_name: authName, email: authEmail, password: authPassword };
+        : {
+            full_name: authName,
+            email: authEmail,
+            password: authPassword,
+            device_id: getDeviceId(),
+            turnstile_token: securityToken,
+          };
       await fetchJson(endpoint, { method: "POST", body: JSON.stringify(payload) });
       setAuthOpen(false);
       setAuthPassword("");
       await refreshIdentity();
     } catch (caught) {
       setAuthError(caught instanceof Error ? caught.message : "Unable to continue.");
+      if (authMode === "register" && config?.turnstile_enabled) resetSecurityChallenge();
     } finally {
       setAuthBusy(false);
     }
@@ -1661,14 +1823,193 @@ export function AstraChat() {
 
   async function continueWithGoogle() {
     if (!config?.google_sign_in_enabled) return;
+    setAuthBusy(true);
+    setAuthError(null);
     try {
+      if (config.turnstile_enabled && !securityToken) {
+        throw new Error("Complete the security check before continuing with Google.");
+      }
       if (composer.trim()) window.localStorage.setItem(PENDING_MESSAGE_KEY, composer.trim());
-      const value = await fetchJson<{ authorization_url: string }>("/api/astra/google/start");
+      const value = await fetchJson<{ authorization_url: string }>("/api/astra/google/start", {
+        method: "POST",
+        body: JSON.stringify({
+          turnstile_token: securityToken,
+          device_id: getDeviceId(),
+        }),
+      });
       window.location.assign(value.authorization_url);
     } catch (caught) {
       setAuthError(caught instanceof Error ? caught.message : "Unable to start Google sign-in.");
+      if (config.turnstile_enabled) resetSecurityChallenge();
+    } finally {
+      setAuthBusy(false);
     }
   }
+
+  const waitForVerifiedPayPalEntitlement = useCallback(async (workspaceSlug: string) => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const statusRow = await fetchJson<PayPalCheckoutStatusRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/billing/checkout/paypal/status`
+      );
+      setCheckoutMessage(statusRow.message);
+      if (statusRow.entitlement_verified) {
+        await refreshIdentity();
+        return true;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    }
+    return false;
+  }, [refreshIdentity]);
+
+  const completePayPalBrowserApproval = useCallback(async (subscriptionID: string) => {
+    if (!account || !paypalPrepared) return;
+    setCheckoutBusy(paypalPrepared.plan_code);
+    setCheckoutMessage("Payment approved. Verifying the secure PayPal payment event...");
+    try {
+      const statusRow = await fetchJson<PayPalCheckoutStatusRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/approved`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            provider_subscription_id: subscriptionID,
+            checkout_token: paypalPrepared.checkout_token,
+          }),
+        },
+      );
+      setCheckoutMessage(statusRow.message);
+      const verified = await waitForVerifiedPayPalEntitlement(account.workspace.slug);
+      if (verified) {
+        setCheckoutMessage("Subscription activated. Your paid plan is ready.");
+        window.setTimeout(() => {
+          setPricingOpen(false);
+          setCheckoutPlan(null);
+          setPaypalPrepared(null);
+          setPaypalSdkConfig(null);
+        }, 1300);
+      } else {
+        setCheckoutMessage("Payment approval was received. Access will activate automatically when PayPal confirms the completed payment.");
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to verify the approved subscription.");
+    } finally {
+      setCheckoutBusy(null);
+    }
+  }, [account, paypalPrepared, waitForVerifiedPayPalEntitlement]);
+
+  async function startPayPalCheckout(plan: AstraPlan) {
+    if (plan.code === "astra_free") return;
+    if (sessionStatus !== "authenticated" || !account) {
+      setPricingOpen(false);
+      requireAuth();
+      return;
+    }
+    if (!plan.upgrade_available) {
+      setError("Secure checkout is temporarily unavailable for this plan. Please try again shortly.");
+      return;
+    }
+    if (config?.turnstile_enabled && !securityToken) {
+      setError("Complete the security check before opening checkout.");
+      return;
+    }
+    setCheckoutBusy(plan.code);
+    setCheckoutPlan(null);
+    setPaypalPrepared(null);
+    setPaypalSdkConfig(null);
+    setCheckoutMessage("Preparing secure subscription checkout...");
+    setCardCheckoutEligible(null);
+    setError(null);
+    try {
+      const sdkConfig = await fetchJson<PayPalSdkConfigRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/sdk-config`
+      );
+      if (!sdkConfig.enabled || !sdkConfig.client_id) {
+        throw new Error("Secure checkout is temporarily unavailable.");
+      }
+      const prepared = await fetchJson<PayPalCheckoutPrepareRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/prepare`,
+        {
+          method: "POST",
+          headers: { "X-Astra-Device-ID": getDeviceId() },
+          body: JSON.stringify({
+            plan_code: plan.code,
+            billing_cycle: "monthly",
+            device_id: getDeviceId(),
+            turnstile_token: securityToken,
+          }),
+        },
+      );
+      setPaypalSdkConfig(sdkConfig);
+      setPaypalPrepared(prepared);
+      setCheckoutPlan(plan);
+      setCheckoutMessage("Choose PayPal or an eligible debit/credit card.");
+      if (config?.turnstile_enabled) resetSecurityChallenge();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to prepare secure checkout.");
+      if (config?.turnstile_enabled) resetSecurityChallenge();
+    } finally {
+      setCheckoutBusy(null);
+    }
+  }
+
+
+  useEffect(() => {
+    if (!pricingOpen || !checkoutPlan || !paypalPrepared || !paypalSdkConfig?.client_id) return;
+    let cancelled = false;
+    const renderButtons = async () => {
+      try {
+        const scriptId = `paypal-subscriptions-${paypalSdkConfig.environment}-${paypalSdkConfig.client_id.slice(-10)}`;
+        const params = new URLSearchParams({
+          "client-id": paypalSdkConfig.client_id,
+          components: "buttons,funding-eligibility",
+          vault: "true",
+          intent: "subscription",
+          currency: paypalSdkConfig.currency,
+          locale: "en_US",
+        });
+        await loadExternalScript(scriptId, `https://www.paypal.com/sdk/js?${params.toString()}`);
+        if (cancelled) return;
+        const paypal = window.paypal;
+        if (!paypal || !paypalWalletRef.current || !paypalCardRef.current) {
+          throw new Error("PayPal checkout could not be loaded.");
+        }
+        paypalWalletRef.current.replaceChildren();
+        paypalCardRef.current.replaceChildren();
+        const shared = {
+          style: { layout: "vertical", shape: "rect", height: 46, label: "subscribe" },
+          createSubscription: (_data: unknown, actions: PayPalButtonActions) => actions.subscription.create({
+            plan_id: paypalPrepared.provider_plan_id,
+            custom_id: paypalPrepared.custom_id,
+          }),
+          onApprove: async (data: { subscriptionID?: string }) => {
+            if (!data.subscriptionID) throw new Error("PayPal did not return a subscription ID.");
+            await completePayPalBrowserApproval(data.subscriptionID);
+          },
+          onCancel: () => setCheckoutMessage("Checkout was cancelled. No subscription was activated."),
+          onError: (checkoutError: unknown) => {
+            setError(checkoutError instanceof Error ? checkoutError.message : "PayPal checkout could not be completed.");
+          },
+        };
+        const walletButton = paypal.Buttons({
+          ...shared,
+          fundingSource: paypal.FUNDING?.PAYPAL ?? "paypal",
+        });
+        if (walletButton.isEligible()) await walletButton.render(paypalWalletRef.current);
+
+        const cardButton = paypal.Buttons({
+          ...shared,
+          fundingSource: paypal.FUNDING?.CARD ?? "card",
+          style: { layout: "vertical", shape: "rect", height: 46, label: "pay" },
+        });
+        const cardEligible = cardButton.isEligible();
+        setCardCheckoutEligible(cardEligible);
+        if (cardEligible) await cardButton.render(paypalCardRef.current);
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Unable to render PayPal checkout.");
+      }
+    };
+    void renderButtons();
+    return () => { cancelled = true; };
+  }, [pricingOpen, checkoutPlan, paypalPrepared, paypalSdkConfig, completePayPalBrowserApproval]);
 
   async function openProjects() {
     if (sessionStatus === "guest" || !account) {
@@ -1935,18 +2276,29 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
-          <p>{authMode === "login" ? "Sign in to keep this chat, save history and continue with your daily Astra allowance." : "Create an account for saved history and high-quality daily Free AI access. Upgrade anytime for uninterrupted Premium Power."}</p>
-          <button type="button" className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`} onClick={() => void continueWithGoogle()} disabled={!config?.google_sign_in_enabled}><svg className={styles.googleMark} viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.06H12v3.9h5.38a4.6 4.6 0 0 1-2 3.02v2.53h3.24c1.9-1.75 2.98-4.33 2.98-7.39Z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.38l-3.24-2.53c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.41 13.93A6 6 0 0 1 6.1 12c0-.67.12-1.32.31-1.93v-2.6H3.07A10 10 0 0 0 2 12c0 1.61.39 3.13 1.07 4.53l3.34-2.6Z"/><path fill="#EA4335" d="M12 5.95c1.47 0 2.79.5 3.83 1.5l2.87-2.88A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.93 5.47l3.34 2.6C7.2 7.71 9.4 5.95 12 5.95Z"/></svg><span className={styles.googleButtonLabel}>{config?.google_sign_in_enabled ? "Continue with Google" : "Google sign-in · setup pending"}</span></button>
-          <div className={styles.divider}><span>or</span></div>
-          <form onSubmit={submitAuth}>
+          <p>{authMode === "login"
+            ? "Sign in to keep this chat and continue your work. New Free accounts use a verified Google identity to reduce temporary-email and duplicate-account abuse."
+            : "Create a verified Astra account. Google identity is recommended for secure Free access."}</p>
+          {config?.turnstile_enabled ? <div className={styles.securityChallenge}><div ref={turnstileContainerRef} /><small>Protected by Cloudflare Turnstile. Challenge tokens are verified once on the server.</small></div> : null}
+          <button
+            type="button"
+            className={`${styles.googleButton} ${config?.google_sign_in_enabled ? "" : styles.googleDisabled}`}
+            onClick={() => void continueWithGoogle()}
+            disabled={!config?.google_sign_in_enabled || authBusy || Boolean(config?.turnstile_enabled && !securityToken)}
+          ><svg className={styles.googleMark} viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.06H12v3.9h5.38a4.6 4.6 0 0 1-2 3.02v2.53h3.24c1.9-1.75 2.98-4.33 2.98-7.39Z"/><path fill="#34A853" d="M12 22c2.7 0 4.96-.9 6.62-2.38l-3.24-2.53c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.6A10 10 0 0 0 12 22Z"/><path fill="#FBBC05" d="M6.41 13.93A6 6 0 0 1 6.1 12c0-.67.12-1.32.31-1.93v-2.6H3.07A10 10 0 0 0 2 12c0 1.61.39 3.13 1.07 4.53l3.34-2.6Z"/><path fill="#EA4335" d="M12 5.95c1.47 0 2.79.5 3.83 1.5l2.87-2.88A9.62 9.62 0 0 0 12 2a10 10 0 0 0-8.93 5.47l3.34 2.6C7.2 7.71 9.4 5.95 12 5.95Z"/></svg><span className={styles.googleButtonLabel}>{authBusy ? "Please wait..." : config?.google_sign_in_enabled ? "Continue with verified Google" : "Google sign-in · setup pending"}</span></button>
+          <div className={styles.divider}><span>existing account</span></div>
+          {(authMode === "login" || config?.password_registration_enabled) ? <form onSubmit={submitAuth}>
             {authMode === "register" ? <label><span>Full name</span><input value={authName} onChange={(event) => setAuthName(event.target.value)} required minLength={2} autoComplete="name" /></label> : null}
             <label><span>Email</span><input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} required autoComplete="email" /></label>
             <label><span>Password</span><input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required minLength={12} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
             {authMode === "register" ? <small className={styles.passwordHint}>Use at least 12 characters.</small> : null}
             {authError ? <div className={styles.authError}>{authError}</div> : null}
-            <button type="submit" className={styles.authSubmit} disabled={authBusy}>{authBusy ? "Please wait..." : authMode === "login" ? "Sign in" : "Create free account"}</button>
-          </form>
-          <button type="button" className={styles.switchAuth} onClick={() => { setAuthError(null); setAuthMode((mode) => mode === "login" ? "register" : "login"); }}>{authMode === "login" ? "New to Astra AI? Create an account" : "Already have an account? Sign in"}</button>
+            <button type="submit" className={styles.authSubmit} disabled={authBusy || Boolean(authMode === "register" && config?.turnstile_enabled && !securityToken)}>{authBusy ? "Please wait..." : authMode === "login" ? "Sign in" : "Create free account"}</button>
+          </form> : null}
+          {config?.password_registration_enabled
+            ? <button type="button" className={styles.switchAuth} onClick={() => { setAuthError(null); setAuthMode((mode) => mode === "login" ? "register" : "login"); }}>{authMode === "login" ? "Create an account with email" : "Already have an account? Sign in"}</button>
+            : <p className={styles.secureSignupNote}>New Free accounts require verified Google. Password registration is disabled to reduce temporary-email and automated account abuse.</p>}
+          {authError && authMode !== "login" ? <div className={styles.authError}>{authError}</div> : null}
         </section>
       </div> : null}
 
@@ -1999,13 +2351,50 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setPricingOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>Plans that grow with you</h2>
-          <p className={styles.pricingLead}>Chat plans use the same governed AK World AI core. Paid Astra pricing remains disabled until final billing values are approved.</p>
-          <div className={styles.planGrid}>{(config?.plans ?? []).map((plan) => <article key={plan.code}>
-            <span className={styles.planIcon}><Sparkle size={30} /></span><h3>{plan.name}</h3><p>{plan.description}</p><strong>{plan.display_price}</strong>
-            <button type="button" disabled={!plan.upgrade_available}>{plan.code === "astra_free" ? "Current free plan" : "Pricing before launch"}</button>
-            <ul><li><CheckCircle size={14} /> {plan.credits_label}</li>{plan.features.map((feature) => <li key={feature}><CheckCircle size={14} /> {feature}</li>)}</ul>
-          </article>)}</div>
-          <div className={styles.businessUpsell}><Buildings size={30} /><div><strong>Need the full company operating system?</strong><p>CRM, workforce, Company Brain, finance, marketing, builders, approvals and AI employees remain available through Business OS company plans.</p></div><button type="button" onClick={() => void openBusinessOs()}>{account?.businessWorkspaces.length ? "Open Business OS" : "Business OS plans"}</button></div>
+          <p className={styles.pricingLead}>Choose a monthly plan and pay securely with PayPal or an eligible international debit/credit card.</p>
+          {config?.turnstile_enabled && sessionStatus === "authenticated" && !paypalPrepared ? <div className={styles.securityChallenge}><div ref={turnstileContainerRef} /><small>Complete the security check once before opening checkout.</small></div> : null}
+          {checkoutPlan && paypalPrepared ? <div className={styles.paypalCheckoutPanel}>
+            <div className={styles.paypalCheckoutHeader}>
+              <div><span>Secure monthly checkout</span><h3>{checkoutPlan.name} · {(paypalPrepared.price_cents / 100).toLocaleString("en-US", { style: "currency", currency: paypalPrepared.currency })}/month</h3></div>
+              <button type="button" onClick={() => { setCheckoutPlan(null); setPaypalPrepared(null); setPaypalSdkConfig(null); setCheckoutMessage(""); }} aria-label="Close checkout"><X size={18} /></button>
+            </div>
+            <p>{checkoutMessage}</p>
+            <div className={styles.paypalButtonGroup}>
+              <div ref={paypalWalletRef} />
+              <div ref={paypalCardRef} />
+            </div>
+            {cardCheckoutEligible === false ? <small>Debit/credit card availability is decided securely by PayPal for each buyer and country. PayPal checkout remains available.</small> : <small>PayPal account is not required when PayPal offers the debit/credit card option to the buyer.</small>}
+            <div className={styles.paypalTrustRow}><span>Verified webhook activation</span><span>Encrypted payment setup</span><span>No card data stored by Astra</span></div>
+          </div> : null}
+          <div className={styles.planGrid}>{(config?.plans ?? []).map((plan) => {
+            const current = account?.workspace.plan_code === plan.code;
+            const free = plan.code === "astra_free";
+            const buttonLabel = free
+              ? current ? "Current free plan" : "Start Free"
+              : current
+                ? "Current plan"
+                : checkoutBusy === plan.code
+                  ? "Preparing secure checkout..."
+                  : sessionStatus !== "authenticated"
+                    ? "Get Started"
+                    : plan.upgrade_available
+                      ? plan.code === "astra_pro"
+                        ? "Upgrade to Pro"
+                        : plan.code === "astra_max"
+                          ? "Upgrade to Max"
+                          : "Start Business OS"
+                      : "Temporarily unavailable";
+            return <article key={plan.code}>
+              <span className={styles.planIcon}><Sparkle size={30} /></span><h3>{plan.name}</h3><p>{plan.description}</p><strong>{plan.display_price}</strong>
+              <button
+                type="button"
+                onClick={() => void startPayPalCheckout(plan)}
+                disabled={(free || current || !plan.upgrade_available || Boolean(checkoutBusy) || Boolean(config?.turnstile_enabled && sessionStatus === "authenticated" && !securityToken)) && sessionStatus === "authenticated"}
+              >{buttonLabel}</button>
+              <ul><li><CheckCircle size={14} /> {plan.credits_label}</li>{plan.features.map((feature) => <li key={feature}><CheckCircle size={14} /> {feature}</li>)}</ul>
+            </article>;
+          })}</div>
+          <div className={styles.businessUpsell}><Buildings size={30} /><div><strong>Need the full company operating system?</strong><p>Business OS includes CRM, workforce, Company Brain, finance, marketing, builders, approvals and governed AI employees.</p></div><button type="button" onClick={() => void openBusinessOs()}>{account?.businessWorkspaces.length ? "Open Business OS" : "Business OS plan"}</button></div>
         </section>
       </div> : null}
     </main>

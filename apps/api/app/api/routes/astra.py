@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from app.core.config import get_settings
 from app.core.dependencies import CurrentUser, DbSession, WorkspaceAccess, require_permission
 from app.core.security import create_access_token, create_short_lived_token, decode_typed_token, hash_password
-from app.models import AIExecution, AIWorkspaceConversation, AIWorkspaceMessage, AstraAttachment, AstraUserMemory, User
+from app.models import AIExecution, AIWorkspaceConversation, AIWorkspaceMessage, AstraAttachment, AstraUserMemory, ExternalIdentity, User
 from app.models.billing import SubscriptionPlan, TenantSubscription
 from app.models.astra import AstraGuestUsage, AstraSsoTicket
 from app.schemas.astra import (
@@ -64,10 +64,21 @@ from app.services.astra_attachments import (
     normalize_attachment_media_type,
 )
 from app.services.astra_commercial_policy import usage_snapshot
+from app.services.commercial_security import (
+    CommercialSecurityError,
+    google_account_allowed,
+    is_disposable_email,
+    record_risk_event,
+    request_device_id,
+    request_ip,
+    velocity_check,
+    verify_turnstile,
+)
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, normalize_astra_identity_response
 from app.services.google_drive_import import GoogleDriveImportError, download_google_drive_file
 from app.services.astra_realtime import AstraRealtimeError, create_realtime_call_answer, create_realtime_client_secret
 from app.services.entitlements import ensure_plan_catalog
+from app.services.platform_secrets import runtime_settings
 from app.services.quotas import QuotaExceededError, ensure_quota_available
 
 router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
@@ -102,52 +113,73 @@ def _auth_response(db: DbSession, user: User) -> AuthResponse:
     )
 
 
+def _display_monthly_price(plan: SubscriptionPlan) -> str:
+    cents = int(plan.monthly_price_cents or 0)
+    if cents <= 0:
+        return "$0"
+    dollars = cents / 100
+    return f"${dollars:,.0f}/month" if dollars.is_integer() else f"${dollars:,.2f}/month"
+
+
 def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
+    config = runtime_settings(db)
     plans = ensure_plan_catalog(db)
-    credits_per = settings.astra_credits_per_standard_response
-    definitions = [
-        (
-            "astra_free",
-            "$0",
-            [
-                "Outstanding everyday AI chat",
-                f"{settings.astra_free_daily_text_requests} requests per rolling 24 hours",
-                "One website and one small file analysis per day",
-                f"Up to {settings.astra_free_daily_image_generations} poster/image generations when the creative provider is connected",
-            ],
-            False,
-        ),
-        (
-            "astra_pro",
-            "Pricing before launch",
-            ["Everything in Free", "Higher usage limits", "AI Tools", "Prompt templates", "Research-ready workflow"],
-            False,
-        ),
-        (
-            "astra_max",
-            "Pricing before launch",
-            ["Everything in Pro", "Highest personal limits", "Company Brain access", "Priority capability access"],
-            False,
-        ),
-    ]
+    feature_map: dict[str, list[str]] = {
+        "astra_free": [
+            "Outstanding everyday AI chat",
+            "Controlled daily Free usage",
+            "One website and one small file analysis per day",
+            f"Up to {config.astra_free_daily_image_generations} poster/image generations when the creative provider is connected",
+        ],
+        "astra_pro": [
+            "Everything in Free",
+            f"{plans['astra_pro'].ai_credits_monthly or 0:,} Astra Credits",
+            "AI Tools",
+            "Prompt templates",
+            "Research-ready workflow",
+        ],
+        "astra_max": [
+            "Everything in Pro",
+            f"{plans['astra_max'].ai_credits_monthly or 0:,} Astra Credits",
+            "Company Brain access",
+            "Priority premium-model access",
+        ],
+        "astra_business_os": [
+            "Full AK World AI Business OS",
+            f"{plans['astra_business_os'].ai_credits_monthly or 0:,} pooled Astra Credits",
+            f"{plans['astra_business_os'].user_limit or 0} users",
+            f"{plans['astra_business_os'].agent_limit or 0} AI agents",
+            f"{plans['astra_business_os'].integration_limit or 0} integrations",
+        ],
+    }
+    billing_ready = bool(
+        config.paypal_enabled
+        and config.paypal_client_id
+        and config.paypal_client_secret
+        and config.paypal_webhook_id
+        and config.paypal_merchant_id
+    )
     result: list[AstraPlanRead] = []
-    for code, display_price, features, upgrade_available in definitions:
+    for code in ("astra_free", "astra_pro", "astra_max", "astra_business_os"):
         plan = plans[code]
-        executions = plan.ai_credits_monthly
-        credits_label = (
-            f"{settings.astra_free_daily_text_requests} free requests / rolling 24 hours"
-            if code == "astra_free"
-            else "Power usage tied to the approved plan and actual provider cost"
-        )
         result.append(
             AstraPlanRead(
                 code=code,
                 name=plan.name,
                 description=plan.description,
-                display_price=display_price,
-                credits_label=credits_label,
-                features=features,
-                upgrade_available=upgrade_available,
+                display_price=_display_monthly_price(plan),
+                credits_label=(
+                    "Free daily allowance"
+                    if code == "astra_free"
+                    else f"{plan.ai_credits_monthly or 0:,} Astra Credits / month"
+                ),
+                features=feature_map[code],
+                upgrade_available=bool(
+                    code != "astra_free"
+                    and billing_ready
+                    and plan.status == "active"
+                    and plan.paypal_monthly_plan_id
+                ),
             )
         )
     return result
@@ -155,25 +187,30 @@ def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
 
 @router.get("/public/config", response_model=AstraPublicConfigRead)
 def public_config(db: DbSession) -> AstraPublicConfigRead:
+    config = runtime_settings(db)
     return AstraPublicConfigRead(
-        guest_free_responses=settings.astra_guest_free_responses,
+        guest_free_responses=config.astra_guest_free_responses,
         registered_free_credits=0,
         credits_per_standard_response=0,
-        free_daily_requests=settings.astra_free_daily_text_requests,
-        free_soft_upgrade_after=settings.astra_free_soft_upgrade_after,
-        free_strong_upgrade_after=settings.astra_free_strong_upgrade_after,
-        free_daily_website_analyses=settings.astra_free_daily_website_analyses,
-        free_daily_file_analyses=settings.astra_free_daily_file_analyses,
-        free_daily_image_generations=settings.astra_free_daily_image_generations,
-        google_sign_in_enabled=settings.astra_google_auth_enabled,
-        google_drive_enabled=settings.astra_google_drive_enabled,
-        google_drive_client_id=settings.astra_google_drive_client_id if settings.astra_google_drive_enabled else "",
-        google_drive_picker_api_key=settings.astra_google_drive_picker_api_key if settings.astra_google_drive_enabled else "",
-        google_drive_app_id=settings.astra_google_drive_app_id if settings.astra_google_drive_enabled else "",
-        realtime_enabled=settings.astra_realtime_enabled,
+        free_daily_requests=config.astra_free_daily_text_requests,
+        free_soft_upgrade_after=config.astra_free_soft_upgrade_after,
+        free_strong_upgrade_after=config.astra_free_strong_upgrade_after,
+        free_daily_website_analyses=config.astra_free_daily_website_analyses,
+        free_daily_file_analyses=config.astra_free_daily_file_analyses,
+        free_daily_image_generations=config.astra_free_daily_image_generations,
+        google_sign_in_enabled=config.astra_google_auth_enabled,
+        password_registration_enabled=config.astra_password_registration_enabled,
+        google_identity_required_for_free=config.astra_require_google_identity_for_free,
+        turnstile_enabled=config.astra_turnstile_enabled,
+        turnstile_site_key=config.astra_turnstile_site_key if config.astra_turnstile_enabled else "",
+        google_drive_enabled=config.astra_google_drive_enabled,
+        google_drive_client_id=config.astra_google_drive_client_id if config.astra_google_drive_enabled else "",
+        google_drive_picker_api_key=config.astra_google_drive_picker_api_key if config.astra_google_drive_enabled else "",
+        google_drive_app_id=config.astra_google_drive_app_id if config.astra_google_drive_enabled else "",
+        realtime_enabled=config.astra_realtime_enabled,
         realtime_model_label="Astra Live",
-        realtime_voice=settings.astra_realtime_voice if settings.astra_realtime_enabled else "",
-        business_os_base_url=settings.astra_business_os_base_url.rstrip("/"),
+        realtime_voice=config.astra_realtime_voice if config.astra_realtime_enabled else "",
+        business_os_base_url=config.astra_business_os_base_url.rstrip("/"),
         plans=_astra_plans(db),
     )
 
@@ -661,7 +698,64 @@ def delete_memory(
 @router.post("/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: AstraRegisterRequest, request: Request, db: DbSession) -> AuthResponse:
     _require_bff(request)
+    config = runtime_settings(db)
+    if not config.astra_password_registration_enabled or config.astra_require_google_identity_for_free:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Free registration requires a verified Google account.",
+        )
+
     normalized_email = payload.email.strip().lower()
+    ip = request_ip(request)
+    device_id = request_device_id(request, payload.device_id)
+    try:
+        verify_turnstile(token=payload.turnstile_token, remote_ip=ip, settings=config)
+        ip_velocity = velocity_check(
+            bucket="password-signup-ip-day",
+            identifier=ip,
+            limit=config.astra_signup_ip_limit_per_day,
+            window_seconds=86400,
+            settings=config,
+        )
+        device_velocity = velocity_check(
+            bucket="password-signup-device-day",
+            identifier=device_id or "missing",
+            limit=config.astra_signup_device_limit_per_day,
+            window_seconds=86400,
+            settings=config,
+        )
+    except CommercialSecurityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if is_disposable_email(normalized_email):
+        record_risk_event(
+            db,
+            event_type="disposable_email_signup_blocked",
+            risk_score=95,
+            reasons=["disposable_email_domain"],
+            email=normalized_email,
+            ip=ip,
+            device_id=device_id,
+        )
+        db.commit()
+        raise HTTPException(status_code=422, detail="Temporary or disposable email addresses are not accepted")
+    blocked = next((item for item in (ip_velocity, device_velocity) if not item.allowed), None)
+    if blocked:
+        record_risk_event(
+            db,
+            event_type="signup_velocity_blocked",
+            risk_score=85,
+            reasons=["signup_velocity_limit"],
+            email=normalized_email,
+            ip=ip,
+            device_id=device_id,
+            metadata={"retry_after_seconds": blocked.retry_after_seconds},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many account creation attempts. Please try again later.",
+            headers={"Retry-After": str(blocked.retry_after_seconds)},
+        )
     if db.scalar(select(User).where(User.email == normalized_email)) is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="An account already exists for this email")
 
@@ -687,7 +781,7 @@ def register(payload: AstraRegisterRequest, request: Request, db: DbSession) -> 
         action="astra.account.registered",
         resource_type="user",
         resource_id=user.id,
-        metadata={"plan_code": "astra_free", "google_auth": False},
+        metadata={"plan_code": "astra_free", "google_auth": False, "turnstile_verified": config.astra_turnstile_enabled},
     )
     db.commit()
     return _auth_response(db, user)
@@ -710,48 +804,84 @@ def ensure_personal_workspace(current_user: CurrentUser, db: DbSession) -> AuthR
 
 
 @router.get("/auth/google/start", response_model=AstraGoogleStartRead)
-def google_start(request: Request) -> AstraGoogleStartRead:
+def google_start(
+    request: Request,
+    db: DbSession,
+    turnstile_token: str = "",
+    device_id: str = "",
+) -> AstraGoogleStartRead:
     _require_bff(request)
-    if not settings.astra_google_auth_enabled:
+    config = runtime_settings(db)
+    if not config.astra_google_auth_enabled:
         raise HTTPException(status_code=503, detail="Google sign-in is not configured yet")
+    ip = request_ip(request)
+    resolved_device = request_device_id(request, device_id)
+    try:
+        verify_turnstile(token=turnstile_token, remote_ip=ip, settings=config)
+        velocity = velocity_check(
+            bucket="google-start-ip-hour",
+            identifier=ip,
+            limit=config.astra_google_start_ip_limit_per_hour,
+            window_seconds=3600,
+            settings=config,
+        )
+    except CommercialSecurityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if not velocity.allowed:
+        record_risk_event(
+            db,
+            event_type="google_signin_velocity_blocked",
+            risk_score=80,
+            reasons=["google_start_velocity_limit"],
+            ip=ip,
+            device_id=resolved_device,
+            metadata={"retry_after_seconds": velocity.retry_after_seconds},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-in attempts. Please wait before trying again.",
+            headers={"Retry-After": str(velocity.retry_after_seconds)},
+        )
     state = create_short_lived_token(
         user_id="astra-oauth",
         session_version=0,
         token_type="astra_oauth_state",
         expires_seconds=600,
-        extra_claims={"return_to": "/"},
+        extra_claims={"return_to": "/", "device_present": bool(resolved_device)},
     )
     query = urlencode(
         {
-            "client_id": settings.astra_google_client_id,
-            "redirect_uri": settings.astra_google_redirect_uri,
+            "client_id": config.astra_google_client_id,
+            "redirect_uri": config.astra_google_redirect_uri,
             "response_type": "code",
             "scope": "openid email profile",
             "state": state,
             "prompt": "select_account",
         }
     )
-    return AstraGoogleStartRead(authorization_url=f"{settings.astra_google_authorization_url}?{query}")
+    return AstraGoogleStartRead(authorization_url=f"{config.astra_google_authorization_url}?{query}")
 
 
 @router.get("/auth/google/callback", response_model=AuthResponse)
 def google_callback(code: str, state: str, request: Request, db: DbSession) -> AuthResponse:
     _require_bff(request)
-    if not settings.astra_google_auth_enabled:
+    config = runtime_settings(db)
+    if not config.astra_google_auth_enabled:
         raise HTTPException(status_code=503, detail="Google sign-in is not configured yet")
     try:
-        decode_typed_token(state, expected_type="astra_oauth_state")
+        state_claims = decode_typed_token(state, expected_type="astra_oauth_state")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Google sign-in state is invalid or expired") from exc
 
     try:
         response = httpx.post(
-            settings.astra_google_token_url,
+            config.astra_google_token_url,
             data={
                 "code": code,
-                "client_id": settings.astra_google_client_id,
-                "client_secret": settings.astra_google_client_secret,
-                "redirect_uri": settings.astra_google_redirect_uri,
+                "client_id": config.astra_google_client_id,
+                "client_secret": config.astra_google_client_secret,
+                "redirect_uri": config.astra_google_redirect_uri,
                 "grant_type": "authorization_code",
             },
             timeout=20.0,
@@ -761,13 +891,13 @@ def google_callback(code: str, state: str, request: Request, db: DbSession) -> A
         id_token = str(token_payload.get("id_token") or "")
         if not id_token:
             raise ValueError("Google token response did not include an ID token")
-        jwks_client = jwt.PyJWKClient(settings.astra_google_jwks_url)
+        jwks_client = jwt.PyJWKClient(config.astra_google_jwks_url)
         signing_key = jwks_client.get_signing_key_from_jwt(id_token)
         claims = jwt.decode(
             id_token,
             signing_key.key,
             algorithms=["RS256"],
-            audience=settings.astra_google_client_id,
+            audience=config.astra_google_client_id,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail="Google sign-in could not be verified") from exc
@@ -776,26 +906,109 @@ def google_callback(code: str, state: str, request: Request, db: DbSession) -> A
         raise HTTPException(status_code=401, detail="Google sign-in issuer is invalid")
     if claims.get("email_verified") is not True:
         raise HTTPException(status_code=401, detail="Google account email is not verified")
+    subject = str(claims.get("sub") or "").strip()
     normalized_email = str(claims.get("email") or "").strip().lower()
-    if not normalized_email:
-        raise HTTPException(status_code=401, detail="Google account did not provide an email")
+    hosted_domain = str(claims.get("hd") or "").strip().lower() or None
+    if not subject or not normalized_email:
+        raise HTTPException(status_code=401, detail="Google account identity is incomplete")
+    if is_disposable_email(normalized_email) or not google_account_allowed(
+        email=normalized_email,
+        hosted_domain=hosted_domain,
+        policy=config.astra_google_account_policy,
+    ):
+        record_risk_event(
+            db,
+            event_type="google_account_policy_blocked",
+            risk_score=95,
+            reasons=["unsupported_or_disposable_google_domain"],
+            email=normalized_email,
+            ip=request_ip(request),
+            metadata={"hosted_domain_present": bool(hosted_domain)},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=403,
+            detail="Use a verified Gmail or approved Google Workspace business account.",
+        )
     full_name = str(claims.get("name") or normalized_email.split("@", 1)[0]).strip()[:160]
 
-    user = db.scalar(select(User).where(User.email == normalized_email))
-    created = False
-    if user is None:
-        user = User(
-            email=normalized_email,
-            full_name=full_name or "Astra User",
-            password_hash=random_unusable_password_hash(),
-            is_active=True,
-            is_platform_admin=False,
+    identity = db.scalar(
+        select(ExternalIdentity).where(
+            ExternalIdentity.provider == "google",
+            ExternalIdentity.subject == subject,
         )
-        db.add(user)
+    )
+    created = False
+    if identity is not None:
+        user = db.get(User, identity.user_id)
+        if user is None or not user.is_active:
+            raise HTTPException(status_code=403, detail="This account is inactive")
+        conflict = db.scalar(
+            select(User).where(User.email == normalized_email, User.id != user.id)
+        )
+        if conflict is not None:
+            raise HTTPException(status_code=409, detail="This Google email is already linked to another account")
+        user.email = normalized_email
+        user.full_name = full_name or user.full_name
+    else:
+        user = db.scalar(select(User).where(User.email == normalized_email))
+        if user is None:
+            user = User(
+                email=normalized_email,
+                full_name=full_name or "Astra User",
+                password_hash=random_unusable_password_hash(),
+                is_active=True,
+                is_platform_admin=False,
+            )
+            db.add(user)
+            db.flush()
+            created = True
+        elif not user.is_active:
+            raise HTTPException(status_code=403, detail="This account is inactive")
+        existing_google = db.scalar(
+            select(ExternalIdentity).where(
+                ExternalIdentity.user_id == user.id,
+                ExternalIdentity.provider == "google",
+            )
+        )
+        if existing_google is not None and existing_google.subject != subject:
+            record_risk_event(
+                db,
+                event_type="google_identity_collision",
+                risk_score=100,
+                reasons=["user_already_linked_to_different_google_subject"],
+                user_id=user.id,
+                email=normalized_email,
+                ip=request_ip(request),
+            )
+            db.commit()
+            raise HTTPException(status_code=409, detail="This account is already linked to another Google identity")
+        identity = existing_google or ExternalIdentity(
+            user_id=user.id,
+            provider="google",
+            subject=subject,
+            email=normalized_email,
+            email_verified=True,
+            hosted_domain=hosted_domain,
+            identity_metadata={"raw_id_token_persisted": False},
+        )
+        db.add(identity)
+
+    identity.email = normalized_email
+    identity.email_verified = True
+    identity.hosted_domain = hosted_domain
+    identity.last_login_at = datetime.now(UTC)
+    identity.identity_metadata = {
+        **dict(identity.identity_metadata or {}),
+        "issuer": str(claims.get("iss") or ""),
+        "google_workspace": bool(hosted_domain),
+        "raw_id_token_persisted": False,
+    }
+    try:
         db.flush()
-        created = True
-    elif not user.is_active:
-        raise HTTPException(status_code=403, detail="This account is inactive")
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Google identity is already linked to another account") from exc
 
     membership = ensure_astra_personal_workspace(db, user)
     record_audit_event(
@@ -805,7 +1018,14 @@ def google_callback(code: str, state: str, request: Request, db: DbSession) -> A
         action="astra.auth.google",
         resource_type="user",
         resource_id=user.id,
-        metadata={"account_created": created, "scopes": ["openid", "email", "profile"]},
+        metadata={
+            "account_created": created,
+            "scopes": ["openid", "email", "profile"],
+            "google_subject_persisted": True,
+            "raw_token_persisted": False,
+            "hosted_domain": hosted_domain or "gmail.com",
+            "oauth_state_device_present": bool(state_claims.get("device_present")),
+        },
     )
     db.commit()
     return _auth_response(db, user)

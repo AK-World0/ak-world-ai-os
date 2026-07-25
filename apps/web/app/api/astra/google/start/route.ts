@@ -1,12 +1,16 @@
 import { NextResponse } from "next/server";
+import { hasTrustedMutationOrigin } from "../../../../../lib/auth/origin";
 import { AK_API_BASE_URL, astraBackendHeaders, readBackendPayload } from "../../../../../lib/astra-server";
 
 const ASTRA_OAUTH_STATE_COOKIE = "astra_oauth_state";
 
-export async function GET() {
+async function startGoogle(request: Request, turnstileToken = "", deviceId = "") {
   try {
-    const response = await fetch(`${AK_API_BASE_URL}/api/v1/astra/auth/google/start`, {
-      headers: astraBackendHeaders(),
+    const url = new URL(`${AK_API_BASE_URL}/api/v1/astra/auth/google/start`);
+    if (turnstileToken) url.searchParams.set("turnstile_token", turnstileToken);
+    if (deviceId) url.searchParams.set("device_id", deviceId);
+    const response = await fetch(url, {
+      headers: astraBackendHeaders(deviceId ? { "X-Astra-Device-ID": deviceId } : undefined),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000)
     });
@@ -30,4 +34,30 @@ export async function GET() {
   } catch {
     return NextResponse.json({ detail: "Google sign-in service is unavailable" }, { status: 503 });
   }
+}
+
+export async function POST(request: Request) {
+  if (!hasTrustedMutationOrigin(request)) {
+    return NextResponse.json({ detail: "Cross-origin sign-in request rejected" }, { status: 403 });
+  }
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = await request.json() as Record<string, unknown>;
+  } catch {
+    // Empty body is permitted while Turnstile is disabled.
+  }
+  return startGoogle(
+    request,
+    typeof payload.turnstile_token === "string" ? payload.turnstile_token : "",
+    typeof payload.device_id === "string" ? payload.device_id : ""
+  );
+}
+
+export async function GET(request: Request) {
+  const url = new URL(request.url);
+  return startGoogle(
+    request,
+    url.searchParams.get("turnstile_token") ?? "",
+    url.searchParams.get("device_id") ?? ""
+  );
 }

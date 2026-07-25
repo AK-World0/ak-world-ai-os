@@ -6,34 +6,54 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
+from app.services.platform_secrets import runtime_settings
 from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscription
 
 
 PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
     "astra_free": {
         "name": "Free",
-        "description": "Astra AI personal chat with a controlled monthly free-credit allowance.",
+        "description": "Astra AI personal chat with controlled daily requests and safe tool previews.",
         "sort_order": 1,
         "is_public": False,
         "product_family": "astra_chat",
-        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 20, "storage_mb": 0},
+        "monthly_price_cents": 0,
+        "annual_price_cents": 0,
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 0, "storage_mb": 0},
+        "commercial": {"target_all_in_cost_cents": 0, "target_ai_cost_cents": 0, "target_margin_bps": 10000},
     },
     "astra_pro": {
         "name": "Pro",
-        "description": "Higher Astra AI limits for research, writing, coding and organized projects.",
+        "description": "Premium Astra AI for research, writing, coding, files, tools and organized projects.",
         "sort_order": 2,
         "is_public": False,
         "product_family": "astra_chat",
-        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 1000, "storage_mb": 512},
+        "monthly_price_cents": 1900,
+        "annual_price_cents": 19000,
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 5000, "storage_mb": 1024},
+        "commercial": {"target_all_in_cost_cents": 475, "target_ai_cost_cents": 250, "target_margin_bps": 7500},
     },
     "astra_max": {
         "name": "Max",
-        "description": "Highest Astra AI personal limits and priority access for intensive work.",
+        "description": "Highest Astra AI personal limits, Company Brain and priority premium-model access.",
         "sort_order": 3,
         "is_public": False,
         "product_family": "astra_chat",
-        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 5000, "storage_mb": 2048},
+        "monthly_price_cents": 5900,
+        "annual_price_cents": 59000,
+        "limits": {"users": 1, "agents": 0, "integrations": 0, "ai_credits_monthly": 25000, "storage_mb": 5120},
+        "commercial": {"target_all_in_cost_cents": 1475, "target_ai_cost_cents": 1250, "target_margin_bps": 7500},
+    },
+    "astra_business_os": {
+        "name": "Business OS",
+        "description": "Full AK World AI Business Operating System access for a growing team.",
+        "sort_order": 4,
+        "is_public": False,
+        "product_family": "astra_business_os",
+        "monthly_price_cents": 24900,
+        "annual_price_cents": 249000,
+        "limits": {"users": 5, "agents": 5, "integrations": 10, "ai_credits_monthly": 100000, "storage_mb": 10240},
+        "commercial": {"target_all_in_cost_cents": 6225, "target_ai_cost_cents": 5000, "target_margin_bps": 7500},
     },
     "starter": {
         "name": "Starter",
@@ -216,10 +236,13 @@ ASTRA_MAX_MODULES = ASTRA_PRO_MODULES | {
     "brain_api",
 }
 
+ASTRA_BUSINESS_OS_MODULES = VISIBLE_MODULES | BACKEND_MODULES
+
 PLAN_MODULES: dict[str, set[str]] = {
     "astra_free": ASTRA_FREE_MODULES,
     "astra_pro": ASTRA_PRO_MODULES,
     "astra_max": ASTRA_MAX_MODULES,
+    "astra_business_os": ASTRA_BUSINESS_OS_MODULES,
     "starter": STARTER_MODULES,
     "growth": GROWTH_MODULES,
     "professional": PROFESSIONAL_MODULES,
@@ -228,7 +251,7 @@ PLAN_MODULES: dict[str, set[str]] = {
 }
 
 ACTIVE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
-SUBSCRIPTION_LIFECYCLE_STATUSES = {"trialing", "active", "past_due", "suspended", "cancelled"}
+SUBSCRIPTION_LIFECYCLE_STATUSES = {"pending", "trialing", "active", "past_due", "suspended", "cancelled"}
 RESTRICTED_FALLBACK_MODULES = {"home", "billing", "governance"}
 
 
@@ -242,8 +265,11 @@ class EntitlementSnapshot:
 
 
 def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
-    settings = get_settings()
+    settings = runtime_settings(db)
     paypal_plan_ids = {
+        "astra_pro": (settings.paypal_astra_pro_monthly_plan_id, None),
+        "astra_max": (settings.paypal_astra_max_monthly_plan_id, None),
+        "astra_business_os": (settings.paypal_astra_business_os_monthly_plan_id, None),
         "starter": (settings.paypal_starter_monthly_plan_id, settings.paypal_starter_annual_plan_id),
         "growth": (settings.paypal_growth_monthly_plan_id, settings.paypal_growth_annual_plan_id),
         "professional": (settings.paypal_professional_monthly_plan_id, settings.paypal_professional_annual_plan_id),
@@ -260,32 +286,49 @@ def ensure_plan_catalog(db: Session) -> dict[str, SubscriptionPlan]:
                 description=definition["description"],
                 status="active",
                 sort_order=definition["sort_order"],
+                monthly_price_cents=definition.get("monthly_price_cents"),
+                annual_price_cents=definition.get("annual_price_cents"),
                 is_public=bool(definition.get("is_public", True)),
                 plan_metadata={
-                    "pricing_status": "configure_before_launch",
+                    "pricing_status": "launch_ready" if definition.get("monthly_price_cents") is not None else "configure_before_launch",
                     "product_family": str(definition.get("product_family", "business_os")),
+                    **dict(definition.get("commercial") or {}),
                 },
             )
             db.add(plan)
             db.flush()
         else:
+            current_metadata = dict(plan.plan_metadata or {})
+            owner_locked = bool(current_metadata.get("owner_pricing_locked"))
             plan.name = definition["name"]
             plan.description = definition["description"]
             plan.sort_order = definition["sort_order"]
-            plan.status = "active"
-            plan.is_public = bool(definition.get("is_public", True))
+            if not owner_locked:
+                plan.status = "active"
+                plan.is_public = bool(definition.get("is_public", True))
             plan.plan_metadata = {
-                **dict(plan.plan_metadata or {}),
-                "pricing_status": str((plan.plan_metadata or {}).get("pricing_status", "configure_before_launch")),
+                **dict(definition.get("commercial") or {}),
+                **current_metadata,
+                "pricing_status": (
+                    str(current_metadata.get("pricing_status", "configure_before_launch"))
+                    if owner_locked
+                    else "launch_ready"
+                    if definition.get("monthly_price_cents") is not None
+                    else str(current_metadata.get("pricing_status", "configure_before_launch"))
+                ),
                 "product_family": str(definition.get("product_family", "business_os")),
             }
 
+        owner_locked = bool((plan.plan_metadata or {}).get("owner_pricing_locked"))
         limits = definition["limits"]
-        plan.user_limit = limits["users"]
-        plan.agent_limit = limits["agents"]
-        plan.integration_limit = limits["integrations"]
-        plan.ai_credits_monthly = limits["ai_credits_monthly"]
-        plan.storage_mb = limits["storage_mb"]
+        if not owner_locked:
+            plan.monthly_price_cents = definition.get("monthly_price_cents", plan.monthly_price_cents)
+            plan.annual_price_cents = definition.get("annual_price_cents", plan.annual_price_cents)
+            plan.user_limit = limits["users"]
+            plan.agent_limit = limits["agents"]
+            plan.integration_limit = limits["integrations"]
+            plan.ai_credits_monthly = limits["ai_credits_monthly"]
+            plan.storage_mb = limits["storage_mb"]
         monthly_plan_id, annual_plan_id = paypal_plan_ids.get(code, (None, None))
         if monthly_plan_id:
             plan.paypal_monthly_plan_id = monthly_plan_id
@@ -408,7 +451,15 @@ def get_entitlement_snapshot(db: Session, tenant_id: str) -> EntitlementSnapshot
             )
         ).all()
     }
-    if subscription.status not in ACTIVE_SUBSCRIPTION_STATUSES:
+    verified_paypal_entitlement = (
+        subscription.provider != "paypal"
+        or subscription.entitlement_verified_at is not None
+    )
+    if (
+        subscription.status not in ACTIVE_SUBSCRIPTION_STATUSES
+        or not verified_paypal_entitlement
+        or subscription.risk_status in {"blocked", "review", "suspended"}
+    ):
         modules = set(RESTRICTED_FALLBACK_MODULES)
 
     limits = {
