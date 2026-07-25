@@ -2099,7 +2099,7 @@ export function AstraChat() {
 
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
-  const showDetailedProgress = sessionStatus === "authenticated" && account?.workspace.plan_code !== "astra_free";
+  const showDetailedProgress = false; // Internal execution events stay private; users see one professional status.
 
   return (
     <main className={styles.shell}>
@@ -2175,6 +2175,14 @@ export function AstraChat() {
         <div className={`${styles.chatArea} ${messages.length ? styles.chatAreaActive : ""}`}>
           {!messages.length ? (
             <div className={styles.welcome}>
+              <section className={styles.welcomeBrandCard} aria-label="About Astra AI">
+                <span className={styles.welcomeBrandMark}><Sparkle size={20} weight="fill" /></span>
+                <div>
+                  <strong>Welcome to Astra AI</strong>
+                  <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
+                  <small>How can I help you today?</small>
+                </div>
+              </section>
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
                 <textarea ref={composerRef} rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
@@ -2233,7 +2241,7 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <strong>Astra AI</strong>
-                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Astra is preparing your answer…</b></div></div>
                     {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
@@ -2272,7 +2280,7 @@ export function AstraChat() {
       </aside> : null}
 
       {authOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setAuthOpen(false); }}>
-        <section className={styles.authModal} role="dialog" aria-modal="true" aria-label="Astra AI sign in">
+        <section className={styles.authModal} role="dialog" aria-modal="true" aria-label="Astra AI sign in or create account">
           <button type="button" className={styles.modalClose} onClick={() => setAuthOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>{authMode === "login" ? "Continue your conversation" : "Create your Astra AI account"}</h2>
@@ -2291,9 +2299,9 @@ export function AstraChat() {
             {authMode === "register" ? <label><span>Full name</span><input value={authName} onChange={(event) => setAuthName(event.target.value)} required minLength={2} autoComplete="name" /></label> : null}
             <label><span>Email</span><input type="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} required autoComplete="email" /></label>
             <label><span>Password</span><input type="password" value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} required minLength={12} autoComplete={authMode === "login" ? "current-password" : "new-password"} /></label>
-            {authMode === "register" ? <small className={styles.passwordHint}>Use at least 12 characters.</small> : null}
+            {authMode === "register" ? <small className={styles.passwordHint}>Use at least 12 characters. Email/password accounts can use the Free plan; paid checkout keeps verified Google identity protection.</small> : null}
             {authError ? <div className={styles.authError}>{authError}</div> : null}
-            <button type="submit" className={styles.authSubmit} disabled={authBusy || Boolean(authMode === "register" && config?.turnstile_enabled && !securityToken)}>{authBusy ? "Please wait..." : authMode === "login" ? "Sign in" : "Create free account"}</button>
+            <button type="submit" className={styles.authSubmit} disabled={authBusy || Boolean(authMode === "register" && config?.turnstile_enabled && !securityToken)}>{authBusy ? "Please wait..." : authMode === "login" ? "Sign in" : "Create account"}</button>
           </form> : null}
           {config?.password_registration_enabled
             ? <button type="button" className={styles.switchAuth} onClick={() => { setAuthError(null); setAuthMode((mode) => mode === "login" ? "register" : "login"); }}>{authMode === "login" ? "Create an account with email" : "Already have an account? Sign in"}</button>

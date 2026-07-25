@@ -33,21 +33,45 @@ _PROVIDER_SELF_CLAIM = re.compile(
 )
 
 
+_CREATOR_QUESTION = re.compile(
+    r"(?:who\s+(?:created|made|built|developed)\s+you|"
+    r"(?:created|made|built|developed)\s+by|"
+    r"aap\s+ko\s+kis\s+ne\s+banaya|"
+    r"tumhein\s+kis\s+ne\s+banaya|"
+    r"आपको\s+किसने\s+बनाया|"
+    r"آپ\s+کو\s+کس\s+نے\s+بنایا)",
+    re.IGNORECASE,
+)
+
+
+def _creator_answer(prompt: str) -> str:
+    if re.search(r"[\u0900-\u097f]", prompt):
+        return "Astra AI को AK World Company ने founders Muhammad Imran और Hira Tahir की leadership में AK World development और business team के साथ विकसित किया है।"
+    if re.search(r"[\u0600-\u06ff]", prompt):
+        return "Astra AI کو AK World Company نے founders Muhammad Imran اور Hira Tahir کی قیادت میں AK World development اور business team کے ساتھ تیار کیا ہے۔"
+    lowered = prompt.lower()
+    if re.search(r"\b(?:aap|ap|tum|kis|banaya)\b", lowered):
+        return "Astra AI ko AK World Company ne founders Muhammad Imran aur Hira Tahir ki leadership mein AK World development aur business team ke saath develop kiya hai."
+    return "Astra AI was developed by AK World Company under the leadership of founders Muhammad Imran and Hira Tahir, together with the AK World development and business team."
+
+
 def _identity_answer(prompt: str) -> str:
     if re.search(r"[\u0900-\u097f]", prompt):
-        return "मैं Astra AI हूँ — Astra AI प्लेटफ़ॉर्म का बुद्धिमान सहायक।"
+        return "मैं Astra AI हूँ — AK World Company की intelligent World Service Assistant। मुझे founders Muhammad Imran और Hira Tahir ने AK World team के साथ विकसित किया है।"
     if re.search(r"[\u0600-\u06ff]", prompt):
-        return "میں Astra AI ہوں — Astra AI پلیٹ فارم کا ذہین معاون۔"
+        return "میں Astra AI ہوں — AK World Company کی intelligent World Service Assistant۔ مجھے founders Muhammad Imran اور Hira Tahir نے AK World team کے ساتھ تیار کیا ہے۔"
     lowered = prompt.lower()
     if re.search(r"\b(?:aap|ap|tum|kaun|kon|ho)\b", lowered):
-        return "Main Astra AI hoon — Astra AI platform ka intelligent assistant."
-    return "I’m Astra AI — the intelligent assistant inside the Astra AI platform."
+        return "Main Astra AI hoon — AK World Company ka intelligent World Service Assistant. Mujhe founders Muhammad Imran aur Hira Tahir ne AK World team ke saath develop kiya hai."
+    return "I’m Astra AI — the intelligent World Service Assistant from AK World Company. Developed by founders Muhammad Imran and Hira Tahir with the AK World team, I help individuals and businesses research, create, automate work, and operate smarter with AI."
 
 
 def normalize_astra_identity_response(prompt: str, answer: str) -> str:
     cleaned = (answer or "").strip()
     if not cleaned:
         return cleaned
+    if _CREATOR_QUESTION.search(prompt):
+        return _creator_answer(prompt)
     cleaned = _LEADING_ASTRA_LABEL.sub("", cleaned, count=1).lstrip()
     if _IDENTITY_QUESTION.search(prompt) and (
         _PROVIDER_SELF_CLAIM.search(cleaned)
