@@ -2172,17 +2172,18 @@ export function AstraChat() {
           </div>
         </header>
 
+        <section className={styles.welcomeBrandCard} aria-label="About Astra AI">
+          <span className={styles.welcomeBrandMark}><Sparkle size={18} weight="fill" /></span>
+          <div>
+            <strong>Welcome to Astra AI</strong>
+            <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
+            <small>How can I help you today?</small>
+          </div>
+        </section>
+
         <div className={`${styles.chatArea} ${messages.length ? styles.chatAreaActive : ""}`}>
           {!messages.length ? (
             <div className={styles.welcome}>
-              <section className={styles.welcomeBrandCard} aria-label="About Astra AI">
-                <span className={styles.welcomeBrandMark}><Sparkle size={20} weight="fill" /></span>
-                <div>
-                  <strong>Welcome to Astra AI</strong>
-                  <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
-                  <small>How can I help you today?</small>
-                </div>
-              </section>
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
                 <textarea ref={composerRef} rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />

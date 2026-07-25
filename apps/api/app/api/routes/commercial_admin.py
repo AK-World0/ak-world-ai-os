@@ -564,11 +564,9 @@ def update_runtime(
                 status_code=409,
                 detail="Google identity verification and Turnstile must be enabled before PayPal billing",
             )
-        if payload.password_registration_enabled:
-            raise HTTPException(
-                status_code=409,
-                detail="Password registration must remain disabled while protected Free signup is enforced",
-            )
+        # Manual email/password registration remains protected by Turnstile.
+        # Paid checkout still requires verified Google identity through the
+        # dedicated payment-identity guard below.
         if not payload.require_google_identity_for_payment:
             raise HTTPException(
                 status_code=409,
