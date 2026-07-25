@@ -2479,3 +2479,70 @@
     font-size: 15px;
   }
 }
+
+
+/* AK World Company — compact Astra welcome identity */
+.welcomeBrandCard {
+  width: min(760px, 100%);
+  margin: 0 auto 16px;
+  padding: 14px 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid var(--astra-border);
+  border-radius: 18px;
+  background: linear-gradient(135deg, var(--astra-card), var(--astra-panel));
+  box-shadow: 0 12px 32px rgba(38, 35, 31, 0.07);
+  text-align: left;
+}
+
+.welcomeBrandMark {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--astra-accent);
+  background: var(--astra-accent-soft);
+}
+
+.welcomeBrandCard strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--astra-text);
+  font-size: 15px;
+}
+
+.welcomeBrandCard p {
+  margin: 0;
+  color: var(--astra-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.welcomeBrandCard p b {
+  color: var(--astra-text);
+  font-weight: 700;
+}
+
+.welcomeBrandCard small {
+  display: block;
+  margin-top: 7px;
+  color: var(--astra-accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .welcomeBrandCard {
+    padding: 12px;
+    border-radius: 16px;
+  }
+
+  .welcomeBrandMark {
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+  }
+}
