@@ -2387,3 +2387,95 @@
   font-size: 11px;
   line-height: 1.55;
 }
+
+.paypalCheckoutPanel {
+  margin: 18px 0;
+  border: 1px solid rgba(32, 107, 82, 0.24);
+  border-radius: 18px;
+  background: linear-gradient(180deg, rgba(248, 255, 252, 0.98), rgba(255, 255, 255, 0.98));
+  padding: 18px;
+  box-shadow: 0 14px 40px rgba(41, 71, 60, 0.1);
+}
+
+.paypalCheckoutHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.paypalCheckoutHeader span {
+  color: #39705e;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.paypalCheckoutHeader h3 {
+  margin: 4px 0 0;
+  color: #242a27;
+  font-size: 18px;
+}
+
+.paypalCheckoutHeader button {
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: rgba(236, 244, 240, 0.9);
+  color: #53635d;
+}
+
+.paypalCheckoutPanel > p {
+  margin: 10px 0 14px;
+  color: #5d6964;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.paypalButtonGroup {
+  display: grid;
+  gap: 10px;
+  max-width: 520px;
+  margin: 0 auto;
+}
+
+.paypalCheckoutPanel > small {
+  display: block;
+  margin: 12px auto 0;
+  max-width: 620px;
+  color: #6d756f;
+  font-size: 10.5px;
+  line-height: 1.55;
+  text-align: center;
+}
+
+.paypalTrustRow {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.paypalTrustRow span {
+  border-radius: 999px;
+  background: #edf6f1;
+  padding: 6px 10px;
+  color: #436859;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .paypalCheckoutPanel {
+    padding: 14px;
+  }
+
+  .paypalCheckoutHeader h3 {
+    font-size: 15px;
+  }
+}

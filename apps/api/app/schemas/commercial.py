@@ -218,6 +218,8 @@ class PlanControlRead(BaseModel):
     storage_mb: int | None
     is_public: bool
     status: str
+    paypal_environment: Literal["sandbox", "live"]
+    paypal_product_configured: bool
     paypal_monthly_plan_configured: bool
     paypal_annual_plan_configured: bool
     target_all_in_cost_cents: int
@@ -241,8 +243,40 @@ class PlanControlUpdate(BaseModel):
 
 
 class PayPalPlanIdsUpdate(BaseModel):
+    product_id: str = Field(default="", max_length=180)
     monthly_plan_id: str = Field(default="", max_length=180)
     annual_plan_id: str = Field(default="", max_length=180)
+
+
+class PayPalBootstrapRead(BaseModel):
+    ok: bool
+    environment: Literal["sandbox", "live"]
+    webhook_id: str
+    webhook_url: str
+    configured_events: int
+    product_count: int
+    monthly_plan_count: int
+    message: str
+
+
+class OperationalIssueRead(BaseModel):
+    category: str
+    severity: Literal["info", "warning", "danger"]
+    title: str
+    detail: str
+
+
+class CommercialSystemHealthRead(BaseModel):
+    status: Literal["healthy", "attention"]
+    database: str
+    paypal: str
+    google_auth: str
+    turnstile: str
+    providers_total: int
+    providers_ready: int
+    providers_failed: int
+    failed_webhook_events: int
+    issues: list[OperationalIssueRead]
 
 
 class ProviderTestRead(BaseModel):

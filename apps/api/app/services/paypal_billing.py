@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 import httpx
 
@@ -42,6 +42,22 @@ PAYPAL_TRANSACTION_EVENTS = {
     "CUSTOMER.DISPUTE.RESOLVED",
 }
 
+PAYPAL_REQUIRED_WEBHOOK_EVENTS = {
+    "BILLING.SUBSCRIPTION.CREATED",
+    "BILLING.SUBSCRIPTION.ACTIVATED",
+    "BILLING.SUBSCRIPTION.SUSPENDED",
+    "BILLING.SUBSCRIPTION.CANCELLED",
+    "BILLING.SUBSCRIPTION.EXPIRED",
+    "BILLING.SUBSCRIPTION.PAYMENT.FAILED",
+    "PAYMENT.SALE.COMPLETED",
+    "PAYMENT.SALE.DENIED",
+    "PAYMENT.SALE.REFUNDED",
+    "PAYMENT.SALE.REVERSED",
+    "CUSTOMER.DISPUTE.CREATED",
+    "CUSTOMER.DISPUTE.UPDATED",
+    "CUSTOMER.DISPUTE.RESOLVED",
+}
+
 
 def paypal_api_base_url(settings: Settings) -> str:
     if settings.paypal_environment == "live":
@@ -49,12 +65,49 @@ def paypal_api_base_url(settings: Settings) -> str:
     return "https://api-m.sandbox.paypal.com"
 
 
-def paypal_plan_id(plan: SubscriptionPlan, billing_cycle: str) -> str | None:
+def paypal_plan_field(plan_code: str, billing_cycle: str) -> str:
+    if plan_code == "astra_business_os":
+        prefix = "paypal_astra_business_os"
+    else:
+        prefix = f"paypal_{plan_code}"
+    return f"{prefix}_{billing_cycle}_plan_id"
+
+
+def paypal_product_field(plan_code: str) -> str:
+    if plan_code == "astra_business_os":
+        return "paypal_astra_business_os_product_id"
+    return f"paypal_{plan_code}_product_id"
+
+
+def paypal_plan_id(
+    plan: SubscriptionPlan,
+    billing_cycle: str,
+    settings: Settings | None = None,
+) -> str | None:
+    if settings is not None:
+        configured = str(
+            getattr(settings, paypal_plan_field(plan.code, billing_cycle), "") or ""
+        ).strip()
+        if configured:
+            return configured
     if billing_cycle == "annual":
         return plan.paypal_annual_plan_id
     if billing_cycle == "monthly":
         return plan.paypal_monthly_plan_id
     return None
+
+
+def paypal_product_id(
+    plan: SubscriptionPlan,
+    settings: Settings | None = None,
+) -> str | None:
+    if settings is not None:
+        configured = str(
+            getattr(settings, paypal_product_field(plan.code), "") or ""
+        ).strip()
+        if configured:
+            return configured
+    return plan.paypal_product_id
 
 
 def paypal_checkout_ready(settings: Settings, plans: list[SubscriptionPlan] | None = None) -> bool:
@@ -63,12 +116,22 @@ def paypal_checkout_ready(settings: Settings, plans: list[SubscriptionPlan] | No
         and settings.paypal_client_id
         and settings.paypal_client_secret
         and settings.paypal_webhook_id
+        and settings.paypal_merchant_id
     )
     if not credentials_ready:
         return False
     if plans is None:
         return True
-    return any(plan.paypal_monthly_plan_id or plan.paypal_annual_plan_id for plan in plans)
+    launch_codes = {"astra_pro", "astra_max", "astra_business_os"}
+    launch_plans = [
+        plan for plan in plans
+        if plan.code in launch_codes and plan.status == "active"
+    ]
+    return len(launch_plans) == len(launch_codes) and all(
+        paypal_product_id(plan, settings)
+        and paypal_plan_id(plan, "monthly", settings)
+        for plan in launch_plans
+    )
 
 
 class PayPalClient:
@@ -141,6 +204,144 @@ class PayPalClient:
         if not isinstance(payload, dict):
             raise PayPalBillingError("PayPal returned an unexpected response shape")
         return payload
+
+    def _patch(self, path: str, *, json: list[dict[str, Any]]) -> dict[str, Any]:
+        token = self._access_token()
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        with httpx.Client(timeout=20.0) as client:
+            response = client.patch(f"{self.base_url}{path}", headers=headers, json=json)
+        try:
+            payload = response.json() if response.content else {}
+        except ValueError as exc:
+            raise PayPalBillingError("PayPal returned a non-JSON response") from exc
+        if response.is_error:
+            raise PayPalBillingError(
+                f"PayPal API request failed with HTTP {response.status_code}: {str(payload)[:700]}"
+            )
+        if not isinstance(payload, dict):
+            raise PayPalBillingError("PayPal returned an unexpected response shape")
+        return payload
+
+    def list_webhooks(self) -> list[dict[str, Any]]:
+        payload = self._get("/v1/notifications/webhooks")
+        return [row for row in payload.get("webhooks") or [] if isinstance(row, dict)]
+
+    def ensure_webhook(
+        self,
+        *,
+        url: str,
+        events: Iterable[str] = PAYPAL_REQUIRED_WEBHOOK_EVENTS,
+    ) -> dict[str, Any]:
+        normalized_url = url.rstrip("/")
+        required = sorted({str(name).strip() for name in events if str(name).strip()})
+        webhook = next(
+            (row for row in self.list_webhooks() if str(row.get("url") or "").rstrip("/") == normalized_url),
+            None,
+        )
+        if webhook is None:
+            webhook = self._post(
+                "/v1/notifications/webhooks",
+                request_id=str(uuid.uuid4()),
+                json={
+                    "url": normalized_url,
+                    "event_types": [{"name": name} for name in required],
+                },
+            )
+        webhook_id = str(webhook.get("id") or "").strip()
+        if not webhook_id:
+            raise PayPalBillingError("PayPal webhook response did not contain an ID")
+        authoritative = self.get_webhook(webhook_id)
+        patches: list[dict[str, Any]] = []
+        observed_url = str(authoritative.get("url") or "").rstrip("/")
+        configured = {
+            str(item.get("name") or "").strip()
+            for item in authoritative.get("event_types") or []
+            if isinstance(item, dict)
+        }
+        if observed_url != normalized_url:
+            patches.append({"op": "replace", "path": "/url", "value": normalized_url})
+        if configured != set(required):
+            patches.append({
+                "op": "replace",
+                "path": "/event_types",
+                "value": [{"name": name} for name in required],
+            })
+        if patches:
+            self._patch(f"/v1/notifications/webhooks/{webhook_id}", json=patches)
+        return self.get_webhook(webhook_id)
+
+    def list_products(self) -> list[dict[str, Any]]:
+        payload = self._get("/v1/catalogs/products?page_size=20&page=1&total_required=true")
+        return [row for row in payload.get("products") or [] if isinstance(row, dict)]
+
+    def create_product(self, *, name: str, description: str, request_id: str) -> dict[str, Any]:
+        return self._post(
+            "/v1/catalogs/products",
+            request_id=request_id,
+            json={
+                "name": name,
+                "description": description,
+                "type": "SERVICE",
+                "category": "SOFTWARE",
+            },
+        )
+
+    def list_plans(self, *, product_id: str | None = None) -> list[dict[str, Any]]:
+        suffix = "?page_size=20&page=1&total_required=true"
+        if product_id:
+            suffix += f"&product_id={product_id}"
+        payload = self._get(f"/v1/billing/plans{suffix}")
+        return [row for row in payload.get("plans") or [] if isinstance(row, dict)]
+
+    def get_plan(self, plan_id: str) -> dict[str, Any]:
+        cleaned = plan_id.strip()
+        if not cleaned:
+            raise PayPalBillingError("PayPal plan ID is required")
+        return self._get(f"/v1/billing/plans/{cleaned}")
+
+    def create_monthly_plan(
+        self,
+        *,
+        product_id: str,
+        name: str,
+        description: str,
+        price_cents: int,
+        currency: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        return self._post(
+            "/v1/billing/plans",
+            request_id=request_id,
+            json={
+                "product_id": product_id,
+                "name": name,
+                "description": description,
+                "status": "ACTIVE",
+                "billing_cycles": [
+                    {
+                        "frequency": {"interval_unit": "MONTH", "interval_count": 1},
+                        "tenure_type": "REGULAR",
+                        "sequence": 1,
+                        "total_cycles": 0,
+                        "pricing_scheme": {
+                            "fixed_price": {
+                                "value": f"{price_cents / 100:.2f}",
+                                "currency_code": currency.upper(),
+                            }
+                        },
+                    }
+                ],
+                "payment_preferences": {
+                    "auto_bill_outstanding": True,
+                    "setup_fee_failure_action": "CANCEL",
+                    "payment_failure_threshold": 1,
+                },
+            },
+        )
 
     def test_connection(self) -> dict[str, Any]:
         token = self._access_token()

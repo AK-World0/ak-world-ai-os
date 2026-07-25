@@ -1360,6 +1360,8 @@ export interface CommercialPlanControlRead {
   storage_mb: number | null;
   is_public: boolean;
   status: string;
+  paypal_environment: "sandbox" | "live";
+  paypal_product_configured: boolean;
   paypal_monthly_plan_configured: boolean;
   paypal_annual_plan_configured: boolean;
   target_all_in_cost_cents: number;
@@ -1377,6 +1379,38 @@ export interface CommercialSecretStateRead {
   last_tested_at: string | null;
   last_error: string;
   rotation_count: number;
+}
+
+
+export interface CommercialPayPalBootstrapRead {
+  ok: boolean;
+  environment: "sandbox" | "live";
+  webhook_id: string;
+  webhook_url: string;
+  configured_events: number;
+  product_count: number;
+  monthly_plan_count: number;
+  message: string;
+}
+
+export interface CommercialOperationalIssueRead {
+  category: string;
+  severity: "info" | "warning" | "danger";
+  title: string;
+  detail: string;
+}
+
+export interface CommercialSystemHealthRead {
+  status: "healthy" | "attention";
+  database: string;
+  paypal: string;
+  google_auth: string;
+  turnstile: string;
+  providers_total: number;
+  providers_ready: number;
+  providers_failed: number;
+  failed_webhook_events: number;
+  issues: CommercialOperationalIssueRead[];
 }
 
 export interface CommercialProviderControlRead {

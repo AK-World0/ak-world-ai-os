@@ -106,3 +106,60 @@ def test_manual_risk_approval_cannot_bypass_refund_or_dispute_evidence() -> None
     ).read_text(encoding="utf-8")
     assert "refund, reversal or dispute evidence" in route
     assert 'PaymentTransaction.transaction_type.in_(["refund", "reversal", "dispute"])' in route
+
+
+def test_owner_dashboard_can_manage_environment_isolated_paypal_and_health() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    page = (
+        repo_root
+        / "apps/web/app/(workspace)/app/[workspace]/platform-admin/page.tsx"
+    ).read_text(encoding="utf-8")
+    route = (repo_root / "apps/api/app/api/routes/commercial_admin.py").read_text(
+        encoding="utf-8"
+    )
+    secrets = (repo_root / "apps/api/app/services/platform_secrets.py").read_text(
+        encoding="utf-8"
+    )
+    for required in (
+        "PayPal Setup & Repair",
+        "System Health",
+        "Disabled / archived",
+        "/paypal/${environment}/bootstrap",
+        "failed PayPal webhooks",
+    ):
+        assert required in page
+    assert '@router.post("/paypal/{environment}/bootstrap"' in route
+    assert '@router.get("/health"' in route
+    assert 'paypal:sandbox' in secrets
+    assert 'paypal:live' in secrets
+    assert 'paypal.plan_ids.sandbox' in secrets or 'paypal_plan_setting_key' in secrets
+
+
+def test_public_checkout_renders_paypal_and_eligible_card_without_trusting_browser_approval() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    chat = (repo_root / "apps/web/components/astra/astra-chat.tsx").read_text(
+        encoding="utf-8"
+    )
+    billing = (repo_root / "apps/api/app/api/routes/billing.py").read_text(
+        encoding="utf-8"
+    )
+    verification = (
+        repo_root / "apps/api/app/services/commercial_billing.py"
+    ).read_text(encoding="utf-8")
+    for required in (
+        "vault",
+        "intent",
+        "subscription",
+        "paypal.FUNDING?.CARD",
+        "Upgrade to Pro",
+        "Upgrade to Max",
+        "Start Business OS",
+        "/checkout/paypal/prepare",
+        "/checkout/paypal/approved",
+        "/checkout/paypal/status",
+    ):
+        assert required in chat
+    assert "PayPal Sandbox setup pending" not in chat
+    assert "entitlements_changed_before_verified_payment" in billing
+    assert "completed_verified_payment_only" in billing
+    assert "PayPal subscription product does not match" in verification

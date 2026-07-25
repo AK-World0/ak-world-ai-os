@@ -20,7 +20,12 @@ from app.models import (
 )
 from app.services.commercial_security import record_risk_event, secure_hash
 from app.services.entitlements import ensure_plan_catalog
-from app.services.paypal_billing import PayPalBillingError, PayPalClient
+from app.services.paypal_billing import (
+    PayPalBillingError,
+    PayPalClient,
+    paypal_plan_id,
+    paypal_product_id,
+)
 from app.services.platform_secrets import runtime_settings
 from app.services.subscription_lifecycle import process_verified_subscription_event, record_subscription_event
 
@@ -200,19 +205,29 @@ def paypal_payer_id(payload: dict[str, Any], authoritative: dict[str, Any] | Non
     return ""
 
 
-def plan_from_paypal_id(db: Session, provider_plan_id: str) -> tuple[SubscriptionPlan, str] | None:
+def plan_from_paypal_id(
+    db: Session,
+    provider_plan_id: str,
+    *,
+    settings: Settings | None = None,
+) -> tuple[SubscriptionPlan, str] | None:
     if not provider_plan_id:
         return None
-    plan = db.scalar(
-        select(SubscriptionPlan).where(
-            (SubscriptionPlan.paypal_monthly_plan_id == provider_plan_id)
-            | (SubscriptionPlan.paypal_annual_plan_id == provider_plan_id)
-        )
-    )
-    if plan is None:
-        return None
-    cycle = "annual" if plan.paypal_annual_plan_id == provider_plan_id else "monthly"
-    return plan, cycle
+    config = settings or runtime_settings(db)
+    plans = ensure_plan_catalog(db)
+    for plan in plans.values():
+        for cycle in ("monthly", "annual"):
+            if paypal_plan_id(plan, cycle, config) == provider_plan_id:
+                return plan, cycle
+    return None
+
+
+def checkout_custom_reference(custom_id: str) -> tuple[str, str | None]:
+    cleaned = custom_id.strip()
+    if ":" not in cleaned:
+        return cleaned, None
+    tenant_id, token = cleaned.split(":", 1)
+    return tenant_id.strip(), token.strip() or None
 
 
 def expected_price_cents(plan: SubscriptionPlan, billing_cycle: str) -> int | None:
@@ -234,14 +249,6 @@ def verify_paypal_context(
     if not provider_subscription_id:
         raise CommercialBillingError("PayPal event is missing a subscription identifier")
 
-    subscription = db.scalar(
-        select(TenantSubscription).where(
-            TenantSubscription.provider_subscription_id == provider_subscription_id
-        )
-    )
-    if subscription is None:
-        raise CommercialBillingError("PayPal subscription does not match a pending workspace subscription")
-
     try:
         authoritative = PayPalClient(config).get_subscription(provider_subscription_id)
     except PayPalBillingError as exc:
@@ -252,26 +259,86 @@ def verify_paypal_context(
         raise CommercialBillingError("PayPal authoritative subscription ID mismatch")
 
     provider_plan_id = str(authoritative.get("plan_id") or "").strip()
-    mapped = plan_from_paypal_id(db, provider_plan_id)
+    mapped = plan_from_paypal_id(db, provider_plan_id, settings=config)
     if mapped is None:
         raise CommercialBillingError("PayPal subscription uses an unrecognized product plan")
     plan, billing_cycle = mapped
 
+    expected_product_id = str(paypal_product_id(plan, config) or "").strip()
+    if not expected_product_id:
+        raise CommercialBillingError("PayPal product mapping is missing for the selected plan")
+    try:
+        authoritative_plan = PayPalClient(config).get_plan(provider_plan_id)
+    except PayPalBillingError as exc:
+        raise CommercialBillingError(str(exc)) from exc
+    observed_product_id = str(authoritative_plan.get("product_id") or "").strip()
+    if observed_product_id != expected_product_id:
+        raise CommercialBillingError("PayPal subscription product does not match the approved plan mapping")
+
     custom_id = str(authoritative.get("custom_id") or "").strip()
-    if custom_id != subscription.tenant_id:
-        raise CommercialBillingError("PayPal subscription customer reference does not match the workspace")
+    tenant_reference, checkout_token = checkout_custom_reference(custom_id)
+
+    subscription = db.scalar(
+        select(TenantSubscription).where(
+            TenantSubscription.provider_subscription_id == provider_subscription_id
+        )
+    )
+    if subscription is None and tenant_reference:
+        candidate = db.scalar(
+            select(TenantSubscription).where(
+                TenantSubscription.tenant_id == tenant_reference
+            )
+        )
+        if candidate is not None:
+            pending = dict(candidate.subscription_metadata or {})
+            expected_hash = str(
+                pending.get("pending_paypal_checkout_token_hash") or ""
+            ).strip()
+            expires_at = parse_datetime(
+                pending.get("pending_paypal_checkout_expires_at")
+            )
+            expected_plan_id = str(
+                pending.get("pending_paypal_provider_plan_id") or ""
+            ).strip()
+            token_valid = bool(
+                checkout_token
+                and expected_hash
+                and secure_hash(checkout_token, settings=config) == expected_hash
+            )
+            not_expired = bool(expires_at and expires_at >= utc_now())
+            plan_valid = not expected_plan_id or expected_plan_id == provider_plan_id
+            if token_valid and not_expired and plan_valid:
+                candidate.provider_subscription_id = provider_subscription_id
+                candidate.provider = "paypal_pending"
+                db.flush()
+                subscription = candidate
+
+    if subscription is None:
+        raise CommercialBillingError(
+            "PayPal subscription does not match a protected pending workspace checkout"
+        )
+
+    if tenant_reference != subscription.tenant_id:
+        raise CommercialBillingError(
+            "PayPal subscription customer reference does not match the workspace"
+        )
 
     pending = dict(subscription.subscription_metadata or {})
     expected_code = str(pending.get("pending_paypal_plan_code") or "").strip()
     expected_cycle = str(pending.get("pending_paypal_billing_cycle") or "").strip()
+    expected_plan_id = str(pending.get("pending_paypal_provider_plan_id") or "").strip()
     if expected_code and expected_code != plan.code:
         raise CommercialBillingError("PayPal subscription plan does not match the requested plan")
     if expected_cycle and expected_cycle != billing_cycle:
         raise CommercialBillingError("PayPal subscription billing cycle does not match the request")
+    if expected_plan_id and expected_plan_id != provider_plan_id:
+        raise CommercialBillingError("PayPal subscription provider plan does not match the protected checkout")
 
     status = str(authoritative.get("status") or "").upper().strip()
     if status not in {"ACTIVE", "APPROVAL_PENDING", "APPROVED", "SUSPENDED", "CANCELLED", "EXPIRED"}:
-        raise CommercialBillingError(f"PayPal returned an unsupported subscription status: {status or 'missing'}")
+        raise CommercialBillingError(
+            f"PayPal returned an unsupported subscription status: {status or 'missing'}"
+        )
 
     return VerifiedPayPalContext(
         subscription=subscription,

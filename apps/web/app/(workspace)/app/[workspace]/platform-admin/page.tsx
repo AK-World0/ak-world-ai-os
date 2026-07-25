@@ -13,6 +13,8 @@ import type {
   CommercialProviderControlRead,
   CommercialRoutingControlRead,
   CommercialRuntimeRead,
+  CommercialSystemHealthRead,
+  CommercialPayPalBootstrapRead,
   CommercialSecretStateRead,
   CommercialSettlementRead,
   PlatformTenantRead,
@@ -20,7 +22,7 @@ import type {
   SubscriptionPlanRead
 } from "../../../../../lib/api-types";
 
-type Tab = "overview" | "billing" | "providers" | "security" | "customers";
+type Tab = "overview" | "billing" | "providers" | "security" | "customers" | "health";
 type SecretDrafts = Record<string, string>;
 
 const tenantStatuses = ["trialing", "active", "past_due", "suspended", "cancelled"] as const;
@@ -62,7 +64,8 @@ function SectionTabs({ tab, onChange }: { tab: Tab; onChange: (value: Tab) => vo
     ["billing", "Plans & Billing"],
     ["providers", "AI Providers"],
     ["security", "Security & Fraud"],
-    ["customers", "Customers"]
+    ["customers", "Customers"],
+    ["health", "System Health"]
   ];
   return <div className="flex flex-wrap gap-2">
     {tabs.map(([value, label]) => <Button
@@ -96,12 +99,13 @@ export default function PlatformAdminPage() {
   const [risks, setRisks] = useState<CommercialFraudRiskRead[]>([]);
   const [tenants, setTenants] = useState<PlatformTenantRead[]>([]);
   const [events, setEvents] = useState<SubscriptionEventRead[]>([]);
+  const [health, setHealth] = useState<CommercialSystemHealthRead | null>(null);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [secretDrafts, setSecretDrafts] = useState<SecretDrafts>({});
-  const [paypalPlanDrafts, setPaypalPlanDrafts] = useState<Record<string, { monthly: string; annual: string }>>({});
+  const [paypalPlanDrafts, setPaypalPlanDrafts] = useState<Record<string, { product: string; monthly: string; annual: string }>>({});
   const [settlementAmount, setSettlementAmount] = useState("");
   const [settlementReference, setSettlementReference] = useState("");
   const [settlementNote, setSettlementNote] = useState("");
@@ -122,7 +126,8 @@ export default function PlatformAdminPage() {
         settlementRows,
         riskRows,
         tenantRows,
-        eventRows
+        eventRows,
+        healthRow
       ] = await Promise.all([
         apiFetch<CommercialOverviewRead>(`${commercialBase}/overview`),
         apiFetch<CommercialRuntimeRead>(`${commercialBase}/runtime`),
@@ -135,7 +140,8 @@ export default function PlatformAdminPage() {
         apiFetch<CommercialSettlementRead[]>(`${commercialBase}/settlements`),
         apiFetch<CommercialFraudRiskRead[]>(`${commercialBase}/risks?limit=100`),
         apiFetch<PlatformTenantRead[]>(`${billingBase}/admin/tenants`),
-        apiFetch<SubscriptionEventRead[]>(`${billingBase}/admin/events?limit=50`)
+        apiFetch<SubscriptionEventRead[]>(`${billingBase}/admin/events?limit=50`),
+        apiFetch<CommercialSystemHealthRead>(`${commercialBase}/health`)
       ]);
       setOverview(overviewRow);
       setRuntime(runtimeRow);
@@ -149,6 +155,7 @@ export default function PlatformAdminPage() {
       setRisks(riskRows);
       setTenants(tenantRows);
       setEvents(eventRows);
+      setHealth(healthRow);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load the owner control center.");
     } finally {
@@ -209,13 +216,29 @@ export default function PlatformAdminPage() {
   }
 
   async function savePayPalPlan(plan: CommercialPlanControlRead) {
-    const draft = paypalPlanDrafts[plan.code] ?? { monthly: "", annual: "" };
+    const draft = paypalPlanDrafts[plan.code] ?? { product: "", monthly: "", annual: "" };
     await perform(`paypal-plan:${plan.code}`, async () => {
       await apiFetch(`${commercialBase}/plans/${encodeURIComponent(plan.code)}/paypal`, {
         method: "PUT",
-        body: JSON.stringify({ monthly_plan_id: draft.monthly, annual_plan_id: draft.annual })
+        body: JSON.stringify({ product_id: draft.product, monthly_plan_id: draft.monthly, annual_plan_id: draft.annual })
       });
     }, `${plan.name} PayPal plan IDs saved securely.`);
+  }
+
+  async function bootstrapPayPal() {
+    if (!runtime) return;
+    const environment = runtime.paypal_environment;
+    const confirmed = window.confirm(
+      `Set up and repair PayPal ${environment}: verify OAuth, normalize the webhook, and create/reuse all three monthly products and plans?`
+    );
+    if (!confirmed) return;
+    await perform(`paypal-bootstrap:${environment}`, async () => {
+      const result = await apiFetch<CommercialPayPalBootstrapRead>(
+        `${commercialBase}/paypal/${environment}/bootstrap`,
+        { method: "POST" }
+      );
+      setMessage(result.message);
+    }, `PayPal ${environment} webhook, products and monthly plans are ready.`);
   }
 
   async function saveProvider(provider: CommercialProviderControlRead) {
@@ -346,7 +369,7 @@ export default function PlatformAdminPage() {
       <div className="flex flex-wrap gap-2">
         <Badge tone="brand">Owner Control Center</Badge>
         <Badge tone={overview?.readiness.paypal_ready ? "success" : "warning"}>
-          PayPal {overview?.readiness.paypal_ready ? "ready" : "setup pending"}
+          PayPal {overview?.readiness.paypal_environment ?? "sandbox"} {overview?.readiness.paypal_ready ? "ready" : "attention"}
         </Badge>
         <Badge tone={overview?.readiness.google_auth_configured ? "success" : "warning"}>
           Google {overview?.readiness.google_auth_configured ? "configured" : "pending"}
@@ -431,7 +454,11 @@ export default function PlatformAdminPage() {
 
     {tab === "billing" ? <>
       <Card>
-        <CardHeader title="Astra launch plans" description="The API enforces the 4× price-to-all-in-cost boundary required for a $3 profit target per $1 cost." />
+        <CardHeader
+          title={`Astra launch plans · ${runtime?.paypal_environment ?? "sandbox"}`}
+          description="Manage pricing and environment-specific PayPal product/plan mappings. Setup & Repair safely creates or reuses the webhook and all three monthly plans."
+          action={<Button size="sm" onClick={() => void bootstrapPayPal()} disabled={!runtime || acting === `paypal-bootstrap:${runtime?.paypal_environment}`}>PayPal Setup & Repair</Button>}
+        />
         <div className="divide-y divide-[var(--border-subtle)]">
           {commercialPlans.map((plan) => <div key={plan.code} className="p-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -460,10 +487,11 @@ export default function PlatformAdminPage() {
               <span className="text-xs text-[var(--text-secondary)]">Minimum approved monthly price: {money(plan.target_all_in_cost_cents * 4)}</span>
             </div>
             {plan.code !== "astra_free" ? <div className="mt-5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-muted)] p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-semibold">PayPal plan mapping</p><p className="text-xs text-[var(--text-secondary)]">IDs are write-only in the owner UI; current state: monthly {plan.paypal_monthly_plan_configured ? "configured" : "missing"}.</p></div><Button size="sm" variant="secondary" onClick={() => void savePayPalPlan(plan)} disabled={acting === `paypal-plan:${plan.code}`}>Save PayPal IDs</Button></div>
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                <input className={inputClass} placeholder="Monthly PayPal Plan ID" value={paypalPlanDrafts[plan.code]?.monthly ?? ""} onChange={(e) => setPaypalPlanDrafts((current) => ({ ...current, [plan.code]: { monthly: e.target.value, annual: current[plan.code]?.annual ?? "" } }))} />
-                <input className={inputClass} placeholder="Annual PayPal Plan ID (optional)" value={paypalPlanDrafts[plan.code]?.annual ?? ""} onChange={(e) => setPaypalPlanDrafts((current) => ({ ...current, [plan.code]: { monthly: current[plan.code]?.monthly ?? "", annual: e.target.value } }))} />
+              <div className="flex flex-wrap items-center justify-between gap-2"><div><p className="text-sm font-semibold">PayPal {plan.paypal_environment} mapping</p><p className="text-xs text-[var(--text-secondary)]">Write-only IDs · product {plan.paypal_product_configured ? "configured" : "missing"} · monthly {plan.paypal_monthly_plan_configured ? "configured" : "missing"}.</p></div><Button size="sm" variant="secondary" onClick={() => void savePayPalPlan(plan)} disabled={acting === `paypal-plan:${plan.code}`}>Save PayPal IDs</Button></div>
+              <div className="mt-3 grid gap-3 md:grid-cols-3">
+                <input className={inputClass} placeholder="PayPal Product ID" value={paypalPlanDrafts[plan.code]?.product ?? ""} onChange={(e) => setPaypalPlanDrafts((current) => ({ ...current, [plan.code]: { product: e.target.value, monthly: current[plan.code]?.monthly ?? "", annual: current[plan.code]?.annual ?? "" } }))} />
+                <input className={inputClass} placeholder="Monthly PayPal Plan ID" value={paypalPlanDrafts[plan.code]?.monthly ?? ""} onChange={(e) => setPaypalPlanDrafts((current) => ({ ...current, [plan.code]: { product: current[plan.code]?.product ?? "", monthly: e.target.value, annual: current[plan.code]?.annual ?? "" } }))} />
+                <input className={inputClass} placeholder="Annual PayPal Plan ID (optional)" value={paypalPlanDrafts[plan.code]?.annual ?? ""} onChange={(e) => setPaypalPlanDrafts((current) => ({ ...current, [plan.code]: { product: current[plan.code]?.product ?? "", monthly: current[plan.code]?.monthly ?? "", annual: e.target.value } }))} />
               </div>
             </div> : null}
           </div>)}
@@ -499,7 +527,7 @@ export default function PlatformAdminPage() {
           <CardHeader title={provider.display_name} description={`${provider.adapter_type} · ${provider.usage_count_30d} calls / 30 days · $${(provider.cost_microusd_30d / 1_000_000).toFixed(4)} cost`} action={<div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void testProvider(provider)} disabled={acting === `provider-test:${provider.provider_key}`}>Test</Button><Button size="sm" onClick={() => void saveProvider(provider)} disabled={acting === `provider:${provider.provider_key}`}>Save</Button></div>} />
           <div className="space-y-4 p-5">
             <div className="flex flex-wrap gap-2"><Badge tone={provider.configured ? "success" : "warning"}>{provider.configured ? "Configured" : "Missing credentials"}</Badge><Badge tone={statusTone(provider.last_test_status)}>{provider.last_test_status}</Badge><Badge>{provider.status}</Badge></div>
-            <label className="flex items-center gap-2 text-sm"><input className={checkboxClass} type="checkbox" checked={provider.owner_enabled} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, owner_enabled: e.target.checked } : row))} /> Owner enabled</label>
+            <label className="flex items-center gap-2 text-sm"><input className={checkboxClass} type="checkbox" checked={provider.owner_enabled} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, owner_enabled: e.target.checked } : row))} /> {provider.owner_enabled ? "Enabled" : "Disabled / archived"}</label>
             <div className="grid gap-3 md:grid-cols-2">
               <label className="space-y-2"><span className="text-xs font-semibold">Model</span><input className={inputClass} value={provider.model_key ?? ""} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, model_key: e.target.value } : row))} /></label>
               <label className="space-y-2"><span className="text-xs font-semibold">API base URL</span><input className={inputClass} value={provider.api_base_url ?? ""} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, api_base_url: e.target.value } : row))} /></label>
@@ -549,6 +577,37 @@ export default function PlatformAdminPage() {
       </Card>
     </> : null}
 
+    {tab === "health" ? <>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard label="Overall" value={health?.status ?? "unknown"} note="Owner-facing operational summary" />
+        <MetricCard label="PayPal" value={health?.paypal ?? "unknown"} note={runtime ? `${runtime.paypal_environment} environment` : undefined} />
+        <MetricCard label="AI providers ready" value={`${health?.providers_ready ?? 0}/${health?.providers_total ?? 0}`} note={`${health?.providers_failed ?? 0} failed tests`} />
+        <MetricCard label="Failed PayPal webhooks" value={String(health?.failed_webhook_events ?? 0)} note="Review failed PayPal webhooks before customer activation" />
+      </div>
+      <Card>
+        <CardHeader title="Operational issues" description="Actionable billing, identity, security and provider problems. Routine fixes stay inside this dashboard." action={<Button size="sm" variant="secondary" onClick={() => void load()}>Refresh health</Button>} />
+        <div className="divide-y divide-[var(--border-subtle)]">
+          {health?.issues.length ? health.issues.map((item, index) => <div key={`${item.category}-${index}`} className="p-5">
+            <div className="flex flex-wrap items-center gap-2"><Badge tone={statusTone(item.severity)}>{item.severity}</Badge><Badge>{item.category}</Badge><strong className="text-sm">{item.title}</strong></div>
+            <p className="mt-2 text-sm text-[var(--text-secondary)]">{item.detail}</p>
+          </div>) : <Notice tone="success" title="All monitored commercial systems are healthy">No dashboard-managed issue currently needs owner action.</Notice>}
+        </div>
+      </Card>
+      <Card>
+        <CardHeader title="What can be fixed here" description="Safe operational controls without terminal access." />
+        <div className="grid gap-3 p-5 md:grid-cols-2 xl:grid-cols-3">
+          {[
+            "Replace and test supported provider credentials",
+            "Enable, disable or archive providers and edit routing",
+            "Configure Sandbox and Live PayPal separately",
+            "Create/repair PayPal webhooks, products and plans",
+            "Review transactions, settlements, refunds and disputes",
+            "Manage customers, subscriptions and fraud reviews"
+          ].map((item) => <div key={item} className="rounded-md border border-[var(--border-subtle)] p-3 text-sm">{item}</div>)}
+        </div>
+      </Card>
+    </> : null}
+
     {tab === "customers" ? <>
       <div className="grid gap-4 md:grid-cols-4">
         <MetricCard label="Client tenants" value={String(clientCount)} />
@@ -567,8 +626,8 @@ export default function PlatformAdminPage() {
     </> : null}
 
     <Notice tone="info" title="Launch boundary">
-      Keep PayPal in Sandbox until credentials, merchant ID, plan mappings, Google Sign-In, Turnstile and webhook tests all show Ready.
-      Live access is granted only from verified completed-payment events; checkout return pages never grant entitlements.
+      Sandbox and Live credentials, webhooks and plan IDs are isolated. Switch to Live only after the complete Sandbox acceptance test and one controlled Live transaction.
+      Paid access is granted only from verified completed-payment events; browser approval and return pages never grant entitlements.
     </Notice>
   </div>;
 }

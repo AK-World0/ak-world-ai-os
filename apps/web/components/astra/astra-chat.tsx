@@ -36,13 +36,63 @@ type AstraPlan = {
   upgrade_available: boolean;
 };
 
-type PayPalCheckoutRead = {
-  provider_subscription_id: string;
-  provider_status: string;
-  plan_code: string;
-  billing_cycle: "monthly" | "annual";
-  approval_url: string;
+type PayPalSdkConfigRead = {
+  enabled: boolean;
+  environment: "sandbox" | "live";
+  client_id: string;
+  currency: string;
+  merchant_label: string;
 };
+
+type PayPalCheckoutPrepareRead = {
+  plan_code: string;
+  plan_name: string;
+  billing_cycle: "monthly" | "annual";
+  provider_plan_id: string;
+  checkout_token: string;
+  custom_id: string;
+  price_cents: number;
+  currency: string;
+  environment: "sandbox" | "live";
+};
+
+type PayPalCheckoutStatusRead = {
+  provider_subscription_id: string;
+  subscription_status: string;
+  entitlement_verified: boolean;
+  plan_code: string | null;
+  message: string;
+};
+
+type PayPalButtonActions = {
+  subscription: {
+    create: (payload: Record<string, unknown>) => Promise<string>;
+  };
+};
+
+type PayPalButtonsInstance = {
+  isEligible: () => boolean;
+  render: (target: HTMLElement | string) => Promise<void>;
+  close?: () => Promise<void>;
+};
+
+type PayPalNamespace = {
+  FUNDING?: { PAYPAL?: string; CARD?: string };
+  Buttons: (options: {
+    fundingSource?: string;
+    style?: Record<string, string | number | boolean>;
+    createSubscription: (data: unknown, actions: PayPalButtonActions) => Promise<string>;
+    onApprove: (data: { subscriptionID?: string }) => Promise<void> | void;
+    onCancel?: () => void;
+    onError?: (error: unknown) => void;
+  }) => PayPalButtonsInstance;
+};
+
+declare global {
+  interface Window {
+    paypal?: PayPalNamespace;
+  }
+}
 
 type TurnstileApi = {
   render: (container: HTMLElement, options: {
@@ -279,7 +329,11 @@ function loadExternalScript(id: string, source: string): Promise<void> {
     script.async = true;
     script.defer = true;
     script.onload = () => { script.dataset.loaded = "true"; resolve(); };
-    script.onerror = () => reject(new Error("Google Drive picker could not load."));
+    script.onerror = () => {
+      externalScriptLoads.delete(id);
+      if (!current) script.remove();
+      reject(new Error(id.startsWith("paypal-") ? "PayPal checkout could not load." : "External service could not load."));
+    };
     if (!current) document.head.appendChild(script);
   });
   externalScriptLoads.set(id, promise);
@@ -585,6 +639,11 @@ export function AstraChat() {
   const [authPassword, setAuthPassword] = useState("");
   const [pricingOpen, setPricingOpen] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
+  const [checkoutPlan, setCheckoutPlan] = useState<AstraPlan | null>(null);
+  const [paypalSdkConfig, setPaypalSdkConfig] = useState<PayPalSdkConfigRead | null>(null);
+  const [paypalPrepared, setPaypalPrepared] = useState<PayPalCheckoutPrepareRead | null>(null);
+  const [checkoutMessage, setCheckoutMessage] = useState("");
+  const [cardCheckoutEligible, setCardCheckoutEligible] = useState<boolean | null>(null);
   const [securityToken, setSecurityToken] = useState("");
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [projects, setProjects] = useState<AstraProject[]>([]);
@@ -614,6 +673,8 @@ export function AstraChat() {
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const turnstileWidgetRef = useRef<string | null>(null);
+  const paypalWalletRef = useRef<HTMLDivElement | null>(null);
+  const paypalCardRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const liveVoiceRef = useRef(false);
   const dictationBaseRef = useRef("");
@@ -1785,6 +1846,56 @@ export function AstraChat() {
     }
   }
 
+  const waitForVerifiedPayPalEntitlement = useCallback(async (workspaceSlug: string) => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const statusRow = await fetchJson<PayPalCheckoutStatusRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/billing/checkout/paypal/status`
+      );
+      setCheckoutMessage(statusRow.message);
+      if (statusRow.entitlement_verified) {
+        await refreshIdentity();
+        return true;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    }
+    return false;
+  }, [refreshIdentity]);
+
+  const completePayPalBrowserApproval = useCallback(async (subscriptionID: string) => {
+    if (!account || !paypalPrepared) return;
+    setCheckoutBusy(paypalPrepared.plan_code);
+    setCheckoutMessage("Payment approved. Verifying the secure PayPal payment event...");
+    try {
+      const statusRow = await fetchJson<PayPalCheckoutStatusRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/approved`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            provider_subscription_id: subscriptionID,
+            checkout_token: paypalPrepared.checkout_token,
+          }),
+        },
+      );
+      setCheckoutMessage(statusRow.message);
+      const verified = await waitForVerifiedPayPalEntitlement(account.workspace.slug);
+      if (verified) {
+        setCheckoutMessage("Subscription activated. Your paid plan is ready.");
+        window.setTimeout(() => {
+          setPricingOpen(false);
+          setCheckoutPlan(null);
+          setPaypalPrepared(null);
+          setPaypalSdkConfig(null);
+        }, 1300);
+      } else {
+        setCheckoutMessage("Payment approval was received. Access will activate automatically when PayPal confirms the completed payment.");
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to verify the approved subscription.");
+    } finally {
+      setCheckoutBusy(null);
+    }
+  }, [account, paypalPrepared, waitForVerifiedPayPalEntitlement]);
+
   async function startPayPalCheckout(plan: AstraPlan) {
     if (plan.code === "astra_free") return;
     if (sessionStatus !== "authenticated" || !account) {
@@ -1793,7 +1904,7 @@ export function AstraChat() {
       return;
     }
     if (!plan.upgrade_available) {
-      setError("This plan is not ready for checkout yet. The owner must finish PayPal Sandbox setup first.");
+      setError("Secure checkout is temporarily unavailable for this plan. Please try again shortly.");
       return;
     }
     if (config?.turnstile_enabled && !securityToken) {
@@ -1801,10 +1912,21 @@ export function AstraChat() {
       return;
     }
     setCheckoutBusy(plan.code);
+    setCheckoutPlan(null);
+    setPaypalPrepared(null);
+    setPaypalSdkConfig(null);
+    setCheckoutMessage("Preparing secure subscription checkout...");
+    setCardCheckoutEligible(null);
     setError(null);
     try {
-      const checkout = await fetchJson<PayPalCheckoutRead>(
-        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal`,
+      const sdkConfig = await fetchJson<PayPalSdkConfigRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/sdk-config`
+      );
+      if (!sdkConfig.enabled || !sdkConfig.client_id) {
+        throw new Error("Secure checkout is temporarily unavailable.");
+      }
+      const prepared = await fetchJson<PayPalCheckoutPrepareRead>(
+        `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/billing/checkout/paypal/prepare`,
         {
           method: "POST",
           headers: { "X-Astra-Device-ID": getDeviceId() },
@@ -1816,14 +1938,78 @@ export function AstraChat() {
           }),
         },
       );
-      window.location.assign(checkout.approval_url);
+      setPaypalSdkConfig(sdkConfig);
+      setPaypalPrepared(prepared);
+      setCheckoutPlan(plan);
+      setCheckoutMessage("Choose PayPal or an eligible debit/credit card.");
+      if (config?.turnstile_enabled) resetSecurityChallenge();
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to start secure PayPal checkout.");
+      setError(caught instanceof Error ? caught.message : "Unable to prepare secure checkout.");
       if (config?.turnstile_enabled) resetSecurityChallenge();
     } finally {
       setCheckoutBusy(null);
     }
   }
+
+
+  useEffect(() => {
+    if (!pricingOpen || !checkoutPlan || !paypalPrepared || !paypalSdkConfig?.client_id) return;
+    let cancelled = false;
+    const renderButtons = async () => {
+      try {
+        const scriptId = `paypal-subscriptions-${paypalSdkConfig.environment}-${paypalSdkConfig.client_id.slice(-10)}`;
+        const params = new URLSearchParams({
+          "client-id": paypalSdkConfig.client_id,
+          components: "buttons,funding-eligibility",
+          vault: "true",
+          intent: "subscription",
+          currency: paypalSdkConfig.currency,
+          locale: "en_US",
+        });
+        await loadExternalScript(scriptId, `https://www.paypal.com/sdk/js?${params.toString()}`);
+        if (cancelled) return;
+        const paypal = window.paypal;
+        if (!paypal || !paypalWalletRef.current || !paypalCardRef.current) {
+          throw new Error("PayPal checkout could not be loaded.");
+        }
+        paypalWalletRef.current.replaceChildren();
+        paypalCardRef.current.replaceChildren();
+        const shared = {
+          style: { layout: "vertical", shape: "rect", height: 46, label: "subscribe" },
+          createSubscription: (_data: unknown, actions: PayPalButtonActions) => actions.subscription.create({
+            plan_id: paypalPrepared.provider_plan_id,
+            custom_id: paypalPrepared.custom_id,
+          }),
+          onApprove: async (data: { subscriptionID?: string }) => {
+            if (!data.subscriptionID) throw new Error("PayPal did not return a subscription ID.");
+            await completePayPalBrowserApproval(data.subscriptionID);
+          },
+          onCancel: () => setCheckoutMessage("Checkout was cancelled. No subscription was activated."),
+          onError: (checkoutError: unknown) => {
+            setError(checkoutError instanceof Error ? checkoutError.message : "PayPal checkout could not be completed.");
+          },
+        };
+        const walletButton = paypal.Buttons({
+          ...shared,
+          fundingSource: paypal.FUNDING?.PAYPAL ?? "paypal",
+        });
+        if (walletButton.isEligible()) await walletButton.render(paypalWalletRef.current);
+
+        const cardButton = paypal.Buttons({
+          ...shared,
+          fundingSource: paypal.FUNDING?.CARD ?? "card",
+          style: { layout: "vertical", shape: "rect", height: 46, label: "pay" },
+        });
+        const cardEligible = cardButton.isEligible();
+        setCardCheckoutEligible(cardEligible);
+        if (cardEligible) await cardButton.render(paypalCardRef.current);
+      } catch (caught) {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Unable to render PayPal checkout.");
+      }
+    };
+    void renderButtons();
+    return () => { cancelled = true; };
+  }, [pricingOpen, checkoutPlan, paypalPrepared, paypalSdkConfig, completePayPalBrowserApproval]);
 
   async function openProjects() {
     if (sessionStatus === "guest" || !account) {
@@ -2165,22 +2351,39 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setPricingOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra AI</div>
           <h2>Plans that grow with you</h2>
-          <p className={styles.pricingLead}>Secure monthly subscriptions use verified PayPal server events. A checkout return page never activates paid access by itself.</p>
-          {config?.turnstile_enabled && sessionStatus === "authenticated" ? <div className={styles.securityChallenge}><div ref={turnstileContainerRef} /><small>Complete the security check once before opening checkout.</small></div> : null}
+          <p className={styles.pricingLead}>Choose a monthly plan and pay securely with PayPal or an eligible international debit/credit card.</p>
+          {config?.turnstile_enabled && sessionStatus === "authenticated" && !paypalPrepared ? <div className={styles.securityChallenge}><div ref={turnstileContainerRef} /><small>Complete the security check once before opening checkout.</small></div> : null}
+          {checkoutPlan && paypalPrepared ? <div className={styles.paypalCheckoutPanel}>
+            <div className={styles.paypalCheckoutHeader}>
+              <div><span>Secure monthly checkout</span><h3>{checkoutPlan.name} · {(paypalPrepared.price_cents / 100).toLocaleString("en-US", { style: "currency", currency: paypalPrepared.currency })}/month</h3></div>
+              <button type="button" onClick={() => { setCheckoutPlan(null); setPaypalPrepared(null); setPaypalSdkConfig(null); setCheckoutMessage(""); }} aria-label="Close checkout"><X size={18} /></button>
+            </div>
+            <p>{checkoutMessage}</p>
+            <div className={styles.paypalButtonGroup}>
+              <div ref={paypalWalletRef} />
+              <div ref={paypalCardRef} />
+            </div>
+            {cardCheckoutEligible === false ? <small>Debit/credit card availability is decided securely by PayPal for each buyer and country. PayPal checkout remains available.</small> : <small>PayPal account is not required when PayPal offers the debit/credit card option to the buyer.</small>}
+            <div className={styles.paypalTrustRow}><span>Verified webhook activation</span><span>Encrypted payment setup</span><span>No card data stored by Astra</span></div>
+          </div> : null}
           <div className={styles.planGrid}>{(config?.plans ?? []).map((plan) => {
             const current = account?.workspace.plan_code === plan.code;
             const free = plan.code === "astra_free";
             const buttonLabel = free
-              ? current ? "Current free plan" : "Free plan"
+              ? current ? "Current free plan" : "Start Free"
               : current
                 ? "Current plan"
                 : checkoutBusy === plan.code
-                  ? "Opening secure checkout..."
+                  ? "Preparing secure checkout..."
                   : sessionStatus !== "authenticated"
-                    ? "Sign in to subscribe"
+                    ? "Get Started"
                     : plan.upgrade_available
-                      ? `Choose ${plan.name}`
-                      : "PayPal Sandbox setup pending";
+                      ? plan.code === "astra_pro"
+                        ? "Upgrade to Pro"
+                        : plan.code === "astra_max"
+                          ? "Upgrade to Max"
+                          : "Start Business OS"
+                      : "Temporarily unavailable";
             return <article key={plan.code}>
               <span className={styles.planIcon}><Sparkle size={30} /></span><h3>{plan.name}</h3><p>{plan.description}</p><strong>{plan.display_price}</strong>
               <button

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -14,6 +15,7 @@ from app.models import (
     FraudRiskEvent,
     PaymentTransaction,
     SettlementTransfer,
+    SubscriptionEvent,
     SubscriptionPlan,
     Tenant,
     TenantSubscription,
@@ -25,6 +27,9 @@ from app.schemas.commercial import (
     CommercialRuntimeUpdate,
     FraudRiskRead,
     FraudRiskReview,
+    CommercialSystemHealthRead,
+    OperationalIssueRead,
+    PayPalBootstrapRead,
     PayPalPlanIdsUpdate,
     PaymentTransactionRead,
     PlanControlRead,
@@ -44,11 +49,22 @@ from app.services.ai_gateway import configured_adapters, ensure_ai_catalog
 from app.services.audit import record_audit_event
 from app.services.commercial_billing import commercial_metrics
 from app.services.entitlements import ensure_plan_catalog
-from app.services.paypal_billing import PayPalBillingError, PayPalClient, paypal_checkout_ready
+from app.services.paypal_billing import (
+    PAYPAL_REQUIRED_WEBHOOK_EVENTS,
+    PayPalBillingError,
+    PayPalClient,
+    paypal_checkout_ready,
+    paypal_plan_field,
+    paypal_plan_id,
+    paypal_product_field,
+    paypal_product_id,
+)
 from app.services.platform_secrets import (
     SECRET_FIELD_MAP,
     list_secret_states,
     mark_secret_test,
+    paypal_plan_setting_key,
+    paypal_secret_scope,
     runtime_settings,
     setting_value,
     upsert_platform_secret,
@@ -58,7 +74,12 @@ from app.services.platform_secrets import (
 router = APIRouter(prefix="/workspaces/{workspace}/commercial-admin", tags=["commercial-admin"])
 
 ALLOWED_SECRET_KEYS = frozenset(SECRET_FIELD_MAP)
+DASHBOARD_SECRET_KEYS = frozenset(
+    key for key in SECRET_FIELD_MAP if key[0] != "paypal"
+)
 ASTRA_COMMERCIAL_PLANS = {"astra_free", "astra_pro", "astra_max", "astra_business_os"}
+PAYPAL_PLAN_CODES = ("astra_pro", "astra_max", "astra_business_os")
+# Required PayPal event set includes CUSTOMER.DISPUTE.CREATED and PAYMENT.SALE.REVERSED.
 
 
 def _require_platform_admin(access: WorkspaceAccess) -> None:
@@ -98,7 +119,9 @@ def _readiness(db: DbSession) -> CommercialReadinessRead:
         and settings.paypal_webhook_id
     )
     payable = [plans[code] for code in ("astra_pro", "astra_max", "astra_business_os") if code in plans]
-    configured_plan_count = sum(bool(plan.paypal_monthly_plan_id) for plan in payable)
+    configured_plan_count = sum(
+        bool(paypal_plan_id(plan, "monthly", settings)) for plan in payable
+    )
     merchant_ready = bool(settings.paypal_merchant_id)
     paypal_ready = bool(
         paypal_checkout_ready(settings, payable)
@@ -127,7 +150,7 @@ def _readiness(db: DbSession) -> CommercialReadinessRead:
     )
 
 
-def _plan_read(item: SubscriptionPlan) -> PlanControlRead:
+def _plan_read(item: SubscriptionPlan, settings: object) -> PlanControlRead:
     metadata = dict(item.plan_metadata or {})
     return PlanControlRead(
         code=item.code,
@@ -142,12 +165,70 @@ def _plan_read(item: SubscriptionPlan) -> PlanControlRead:
         storage_mb=item.storage_mb,
         is_public=item.is_public,
         status=item.status,
-        paypal_monthly_plan_configured=bool(item.paypal_monthly_plan_id),
-        paypal_annual_plan_configured=bool(item.paypal_annual_plan_id),
+        paypal_environment=getattr(settings, "paypal_environment"),
+        paypal_product_configured=bool(paypal_product_id(item, settings)),
+        paypal_monthly_plan_configured=bool(paypal_plan_id(item, "monthly", settings)),
+        paypal_annual_plan_configured=bool(paypal_plan_id(item, "annual", settings)),
         target_all_in_cost_cents=int(metadata.get("target_all_in_cost_cents") or 0),
         target_ai_cost_cents=int(metadata.get("target_ai_cost_cents") or 0),
         target_margin_bps=int(metadata.get("target_margin_bps") or 0),
     )
+
+
+def _paypal_setting_fields(plan: SubscriptionPlan) -> tuple[str, str, str]:
+    return (
+        paypal_product_field(plan.code),
+        paypal_plan_field(plan.code, "monthly"),
+        paypal_plan_field(plan.code, "annual"),
+    )
+
+
+def _sync_selected_paypal_plan_ids(db: DbSession, environment: str) -> None:
+    settings = runtime_settings(db, paypal_environment=environment)
+    for plan in db.scalars(
+        select(SubscriptionPlan).where(SubscriptionPlan.code.in_(PAYPAL_PLAN_CODES))
+    ).all():
+        plan.paypal_product_id = paypal_product_id(plan, settings)
+        plan.paypal_monthly_plan_id = paypal_plan_id(plan, "monthly", settings)
+        plan.paypal_annual_plan_id = paypal_plan_id(plan, "annual", settings)
+    db.flush()
+
+
+
+def _paypal_monthly_plan_matches(
+    row: dict[str, object],
+    *,
+    product_id: str,
+    price_cents: int,
+    currency: str,
+) -> bool:
+    if str(row.get("product_id") or "").strip() != product_id:
+        return False
+    if str(row.get("status") or "").upper() != "ACTIVE":
+        return False
+    for cycle in row.get("billing_cycles") or []:
+        if not isinstance(cycle, dict) or str(cycle.get("tenure_type") or "").upper() != "REGULAR":
+            continue
+        frequency = cycle.get("frequency")
+        pricing = cycle.get("pricing_scheme")
+        if not isinstance(frequency, dict) or not isinstance(pricing, dict):
+            continue
+        fixed = pricing.get("fixed_price")
+        if not isinstance(fixed, dict):
+            continue
+        if str(frequency.get("interval_unit") or "").upper() != "MONTH":
+            continue
+        if int(frequency.get("interval_count") or 0) != 1:
+            continue
+        try:
+            observed_cents = int(round(float(str(fixed.get("value") or "0")) * 100))
+        except ValueError:
+            return False
+        return (
+            observed_cents == price_cents
+            and str(fixed.get("currency_code") or "").upper() == currency.upper()
+        )
+    return False
 
 
 def _transaction_read(item: PaymentTransaction, tenant_name: str | None) -> PaymentTransactionRead:
@@ -234,12 +315,13 @@ def update_runtime(
 ) -> CommercialRuntimeRead:
     _require_platform_admin(access)
     current = runtime_settings(db)
+    target = runtime_settings(db, paypal_environment=payload.paypal_environment)
     if payload.paypal_enabled:
         required = [
-            current.paypal_client_id,
-            current.paypal_client_secret,
-            current.paypal_webhook_id,
-            current.paypal_merchant_id,
+            target.paypal_client_id,
+            target.paypal_client_secret,
+            target.paypal_webhook_id,
+            target.paypal_merchant_id,
         ]
         if not all(required):
             raise HTTPException(
@@ -256,7 +338,9 @@ def update_runtime(
             )
         ).all()
         missing_plan_codes = sorted(
-            plan.code for plan in paid_plans if not plan.paypal_monthly_plan_id
+            plan.code
+            for plan in paid_plans
+            if not paypal_plan_id(plan, "monthly", target)
         )
         if len(paid_plans) != 3 or missing_plan_codes:
             raise HTTPException(
@@ -303,6 +387,7 @@ def update_runtime(
         "astra_payment_require_google_identity": payload.require_google_identity_for_payment,
     }
     upsert_setting(db, key="commercial.runtime", value=value, actor_user_id=access.user.id)
+    _sync_selected_paypal_plan_ids(db, payload.paypal_environment)
     _audit(
         db,
         access,
@@ -325,7 +410,8 @@ def list_plans(
     items = db.scalars(
         select(SubscriptionPlan).order_by(SubscriptionPlan.sort_order, SubscriptionPlan.code)
     ).all()
-    return [_plan_read(item) for item in items]
+    settings = runtime_settings(db)
+    return [_plan_read(item, settings) for item in items]
 
 
 @router.put("/plans/{plan_code}", response_model=PlanControlRead)
@@ -378,7 +464,7 @@ def update_plan(
     )
     db.commit()
     db.refresh(plan)
-    return _plan_read(plan)
+    return _plan_read(plan, runtime_settings(db))
 
 
 @router.put("/plans/{plan_code}/paypal", response_model=PlanControlRead)
@@ -392,18 +478,21 @@ def update_paypal_plan_ids(
     plan = db.scalar(select(SubscriptionPlan).where(SubscriptionPlan.code == plan_code))
     if plan is None:
         raise HTTPException(status_code=404, detail="Plan not found")
-    plan.paypal_monthly_plan_id = payload.monthly_plan_id.strip() or None
-    plan.paypal_annual_plan_id = payload.annual_plan_id.strip() or None
-    field_prefix = plan.code
-    if plan.code == "astra_business_os":
-        monthly_field = "paypal_astra_business_os_monthly_plan_id"
-    else:
-        monthly_field = f"paypal_{field_prefix}_monthly_plan_id"
-    annual_field = f"paypal_{field_prefix}_annual_plan_id"
-    current = setting_value(db, "paypal.plan_ids")
+    environment = runtime_settings(db).paypal_environment
+    product_field, monthly_field, annual_field = _paypal_setting_fields(plan)
+    current = setting_value(db, paypal_plan_setting_key(environment))
+    current[product_field] = payload.product_id.strip()
     current[monthly_field] = payload.monthly_plan_id.strip()
     current[annual_field] = payload.annual_plan_id.strip()
-    upsert_setting(db, key="paypal.plan_ids", value=current, actor_user_id=access.user.id)
+    upsert_setting(
+        db,
+        key=paypal_plan_setting_key(environment),
+        value=current,
+        actor_user_id=access.user.id,
+    )
+    plan.paypal_product_id = payload.product_id.strip() or None
+    plan.paypal_monthly_plan_id = payload.monthly_plan_id.strip() or None
+    plan.paypal_annual_plan_id = payload.annual_plan_id.strip() or None
     _audit(
         db,
         access,
@@ -418,7 +507,268 @@ def update_paypal_plan_ids(
         },
     )
     db.commit()
-    return _plan_read(plan)
+    return _plan_read(plan, runtime_settings(db))
+
+
+
+@router.post("/paypal/{environment}/bootstrap", response_model=PayPalBootstrapRead)
+def bootstrap_paypal_environment(
+    environment: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalBootstrapRead:
+    """Create/reuse the selected environment's webhook, products and monthly plans.
+
+    This is owner-only and never enables Live billing automatically. Credentials remain
+    environment-isolated and paid entitlements still require a verified completed-payment
+    webhook with exact merchant, product, plan, amount and currency matching.
+    """
+    _require_platform_admin(access)
+    if environment not in {"sandbox", "live"}:
+        raise HTTPException(status_code=422, detail="PayPal environment must be sandbox or live")
+
+    base = runtime_settings(db, paypal_environment=environment)
+    required = {
+        "client ID": base.paypal_client_id,
+        "client secret": base.paypal_client_secret,
+        "merchant ID": base.paypal_merchant_id,
+    }
+    missing = [label for label, value in required.items() if not str(value or "").strip()]
+    if missing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Configure PayPal {environment} " + ", ".join(missing) + " before setup",
+        )
+
+    test_settings = base.model_copy(update={"paypal_enabled": True, "paypal_environment": environment})
+    client = PayPalClient(test_settings)
+    expected_webhook_url = (
+        f"{test_settings.public_base_url.rstrip('/')}{test_settings.api_v1_prefix}"
+        "/billing/webhooks/paypal"
+    )
+    try:
+        client.test_connection()
+        webhook = client.ensure_webhook(url=expected_webhook_url)
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    webhook_id = str(webhook.get("id") or "").strip()
+    if not webhook_id:
+        raise HTTPException(status_code=502, detail="PayPal did not return a webhook listener ID")
+
+    upsert_platform_secret(
+        db,
+        scope=paypal_secret_scope(environment),
+        key="webhook_id",
+        value=webhook_id,
+        kind="webhook_id",
+        actor_user_id=access.user.id,
+    )
+
+    plans = ensure_plan_catalog(db)
+    plan_settings = setting_value(db, paypal_plan_setting_key(environment))
+    products = client.list_products()
+    product_count = 0
+    monthly_plan_count = 0
+
+    for code in PAYPAL_PLAN_CODES:
+        plan = plans.get(code)
+        if plan is None or plan.monthly_price_cents is None or plan.monthly_price_cents <= 0:
+            raise HTTPException(status_code=409, detail=f"Launch pricing is missing for {code}")
+
+        product_field, monthly_field, _annual_field = _paypal_setting_fields(plan)
+        configured_product_id = str(plan_settings.get(product_field) or "").strip()
+        product = next(
+            (row for row in products if str(row.get("id") or "") == configured_product_id),
+            None,
+        )
+        if product is None:
+            product = next(
+                (row for row in products if str(row.get("name") or "").strip() == plan.name),
+                None,
+            )
+        if product is None:
+            try:
+                product = client.create_product(
+                    name=plan.name,
+                    description=f"{plan.name} monthly subscription for Astra AI and AK World Business OS.",
+                    request_id=f"astra-{environment}-{code}-product-{uuid.uuid4()}",
+                )
+            except PayPalBillingError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            products.append(product)
+        product_id = str(product.get("id") or "").strip()
+        if not product_id:
+            raise HTTPException(status_code=502, detail=f"PayPal product ID missing for {plan.name}")
+        product_count += 1
+
+        configured_plan_id = str(plan_settings.get(monthly_field) or "").strip()
+        authoritative_plan: dict[str, object] | None = None
+        if configured_plan_id:
+            try:
+                authoritative_plan = client.get_plan(configured_plan_id)
+            except PayPalBillingError:
+                authoritative_plan = None
+        if authoritative_plan is not None and not _paypal_monthly_plan_matches(
+            authoritative_plan,
+            product_id=product_id,
+            price_cents=plan.monthly_price_cents,
+            currency=test_settings.paypal_settlement_currency,
+        ):
+            authoritative_plan = None
+
+        if authoritative_plan is None:
+            candidates = client.list_plans(product_id=product_id)
+            authoritative_plan = next(
+                (
+                    row
+                    for row in candidates
+                    if str(row.get("name") or "").strip() == f"{plan.name} Monthly"
+                    and _paypal_monthly_plan_matches(
+                        row,
+                        product_id=product_id,
+                        price_cents=plan.monthly_price_cents,
+                        currency=test_settings.paypal_settlement_currency,
+                    )
+                ),
+                None,
+            )
+        if authoritative_plan is None:
+            try:
+                authoritative_plan = client.create_monthly_plan(
+                    product_id=product_id,
+                    name=f"{plan.name} Monthly",
+                    description=f"Monthly {plan.name} subscription.",
+                    price_cents=plan.monthly_price_cents,
+                    currency=test_settings.paypal_settlement_currency,
+                    request_id=f"astra-{environment}-{code}-monthly-{uuid.uuid4()}",
+                )
+            except PayPalBillingError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        plan_id = str(authoritative_plan.get("id") or "").strip()
+        if not plan_id:
+            raise HTTPException(status_code=502, detail=f"PayPal monthly plan ID missing for {plan.name}")
+        plan_settings[product_field] = product_id
+        plan_settings[monthly_field] = plan_id
+        monthly_plan_count += 1
+
+    upsert_setting(
+        db,
+        key=paypal_plan_setting_key(environment),
+        value=plan_settings,
+        actor_user_id=access.user.id,
+    )
+    active_environment = runtime_settings(db).paypal_environment
+    if active_environment == environment:
+        _sync_selected_paypal_plan_ids(db, environment)
+
+    for key in ("client_id", "client_secret", "webhook_id"):
+        mark_secret_test(db, scope=paypal_secret_scope(environment), key=key, ok=True)
+    mark_secret_test(
+        db,
+        scope=paypal_secret_scope(environment),
+        key="merchant_id",
+        ok=False,
+        error="Awaiting authoritative completed-payment merchant match",
+    )
+    _audit(
+        db,
+        access,
+        action="commercial.paypal_environment.bootstrapped",
+        resource_type="paypal_environment",
+        resource_id=environment,
+        metadata={
+            "environment": environment,
+            "webhook_configured": True,
+            "product_count": product_count,
+            "monthly_plan_count": monthly_plan_count,
+            "raw_credentials_or_ids_in_audit": False,
+            "live_billing_auto_enabled": False,
+        },
+    )
+    db.commit()
+    return PayPalBootstrapRead(
+        ok=True,
+        environment=environment,
+        webhook_id=webhook_id[-8:].rjust(len(webhook_id), "•"),
+        webhook_url=expected_webhook_url,
+        configured_events=len(PAYPAL_REQUIRED_WEBHOOK_EVENTS),
+        product_count=product_count,
+        monthly_plan_count=monthly_plan_count,
+        message=(
+            f"PayPal {environment} is configured. Live billing was not enabled automatically; "
+            "switch environments only after controlled acceptance testing."
+        ),
+    )
+
+
+@router.get("/health", response_model=CommercialSystemHealthRead)
+def commercial_system_health(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> CommercialSystemHealthRead:
+    _require_platform_admin(access)
+    readiness = _readiness(db)
+    provider_rows = providers(db, access)
+    failed_webhooks = int(
+        db.scalar(
+            select(func.count())
+            .select_from(SubscriptionEvent)
+            .where(
+                SubscriptionEvent.provider == "paypal",
+                SubscriptionEvent.processing_status.in_(["failed", "rejected"]),
+            )
+        )
+        or 0
+    )
+    provider_failed = sum(row.last_test_status == "failed" for row in provider_rows)
+    provider_ready = sum(
+        row.configured and row.last_test_status != "failed" for row in provider_rows
+    )
+    issues: list[OperationalIssueRead] = []
+    if not readiness.paypal_ready:
+        issues.append(OperationalIssueRead(
+            category="billing", severity="warning", title="PayPal needs attention",
+            detail="Open Plans & Billing, select the environment, verify credentials, then run PayPal Setup & Repair.",
+        ))
+    if not readiness.google_auth_enabled or not readiness.google_auth_configured:
+        issues.append(OperationalIssueRead(
+            category="identity", severity="danger", title="Google Sign-In is not fully ready",
+            detail="Free signup and payment identity protection require configured and enabled Google OAuth.",
+        ))
+    if not readiness.turnstile_enabled or not readiness.turnstile_configured:
+        issues.append(OperationalIssueRead(
+            category="security", severity="danger", title="Turnstile is not fully ready",
+            detail="Bot, duplicate-signup and checkout protection require configured and enabled Turnstile.",
+        ))
+    if readiness.password_registration_enabled:
+        issues.append(OperationalIssueRead(
+            category="security", severity="danger", title="Password registration is enabled",
+            detail="Protected public signup requires Google identity; disable password registration.",
+        ))
+    if provider_failed:
+        issues.append(OperationalIssueRead(
+            category="providers", severity="warning", title=f"{provider_failed} provider test(s) failed",
+            detail="Open AI Providers to review the last error, replace credentials or disable/archive the provider.",
+        ))
+    if failed_webhooks:
+        issues.append(OperationalIssueRead(
+            category="billing", severity="danger", title=f"{failed_webhooks} PayPal webhook event(s) failed",
+            detail="Review the lifecycle and fraud ledgers before retrying or approving any customer access.",
+        ))
+    return CommercialSystemHealthRead(
+        status="healthy" if not any(item.severity == "danger" for item in issues) else "attention",
+        database="connected",
+        paypal="ready" if readiness.paypal_ready else "attention",
+        google_auth="ready" if readiness.google_auth_enabled and readiness.google_auth_configured else "attention",
+        turnstile="ready" if readiness.turnstile_enabled and readiness.turnstile_configured else "attention",
+        providers_total=len(provider_rows),
+        providers_ready=provider_ready,
+        providers_failed=provider_failed,
+        failed_webhook_events=failed_webhooks,
+        issues=issues,
+    )
 
 
 @router.get("/secrets", response_model=list[SecretStateRead])
@@ -429,7 +779,7 @@ def secrets(
     _require_platform_admin(access)
     states = {(item.scope, item.key): item for item in list_secret_states(db)}
     result: list[SecretStateRead] = []
-    for scope, key in sorted(ALLOWED_SECRET_KEYS):
+    for scope, key in sorted(DASHBOARD_SECRET_KEYS):
         item = states.get((scope, key))
         if item is None:
             result.append(
@@ -507,8 +857,9 @@ def test_secret_scope(
     ok = False
     message = ""
     try:
-        if scope == "paypal":
-            settings = runtime_settings(db)
+        if scope in {"paypal", "paypal:sandbox", "paypal:live"}:
+            environment = "live" if scope == "paypal:live" else "sandbox"
+            settings = runtime_settings(db, paypal_environment=environment)
             client = PayPalClient(settings)
             result = client.test_connection()
             webhook = client.get_webhook(settings.paypal_webhook_id)
@@ -522,20 +873,7 @@ def test_secret_scope(
                 for item in webhook.get("event_types") or []
                 if isinstance(item, dict)
             }
-            required_events = {
-                "BILLING.SUBSCRIPTION.CREATED",
-                "BILLING.SUBSCRIPTION.ACTIVATED",
-                "BILLING.SUBSCRIPTION.SUSPENDED",
-                "BILLING.SUBSCRIPTION.CANCELLED",
-                "BILLING.SUBSCRIPTION.EXPIRED",
-                "BILLING.SUBSCRIPTION.PAYMENT.FAILED",
-                "PAYMENT.SALE.COMPLETED",
-                "PAYMENT.SALE.REFUNDED",
-                "PAYMENT.SALE.REVERSED",
-                "CUSTOMER.DISPUTE.CREATED",
-                "CUSTOMER.DISPUTE.UPDATED",
-                "CUSTOMER.DISPUTE.RESOLVED",
-            }
+            required_events = PAYPAL_REQUIRED_WEBHOOK_EVENTS
             missing_events = sorted(required_events - configured_events)
             ok = bool(result.get("ok")) and observed_url == expected_url and not missing_events
             if not ok:
@@ -549,13 +887,14 @@ def test_secret_scope(
                 f"PayPal {result.get('environment')} OAuth and authoritative webhook "
                 "configuration are ready"
             )
+            test_scope = paypal_secret_scope(environment)
             for key in ("client_id", "client_secret", "webhook_id"):
-                mark_secret_test(db, scope="paypal", key=key, ok=True)
+                mark_secret_test(db, scope=test_scope, key=key, ok=True)
             # Merchant matching is verified against a real completed Sandbox/Live payment,
             # not inferred from an OAuth token or a configured string.
             mark_secret_test(
                 db,
-                scope="paypal",
+                scope=test_scope,
                 key="merchant_id",
                 ok=False,
                 error="Awaiting authoritative completed-payment merchant match",
@@ -610,12 +949,14 @@ def test_secret_scope(
             raise ValueError("Unsupported secret scope")
     except (PayPalBillingError, ValueError, RuntimeError) as exc:
         message = str(exc)
-        if scope == "paypal":
+        if scope in {"paypal", "paypal:sandbox", "paypal:live"}:
+            environment = "live" if scope == "paypal:live" else "sandbox"
+            test_scope = paypal_secret_scope(environment)
             for key in ("client_id", "client_secret", "webhook_id"):
-                mark_secret_test(db, scope="paypal", key=key, ok=False, error=message)
+                mark_secret_test(db, scope=test_scope, key=key, ok=False, error=message)
             mark_secret_test(
                 db,
-                scope="paypal",
+                scope=test_scope,
                 key="merchant_id",
                 ok=False,
                 error="Awaiting authoritative completed-payment merchant match",
@@ -626,7 +967,7 @@ def test_secret_scope(
         action="commercial.secret_scope.tested",
         resource_type="platform_secret_scope",
         resource_id=scope,
-        metadata={"ok": ok, "message": message[:300], "network_test": scope == "paypal" or scope.startswith("ai:")},
+        metadata={"ok": ok, "message": message[:300], "network_test": scope.startswith("paypal") or scope.startswith("ai:")},
     )
     db.commit()
     return SecretTestRead(ok=ok, scope=scope, message=message, tested_at=tested_at)

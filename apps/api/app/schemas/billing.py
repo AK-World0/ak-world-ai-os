@@ -126,6 +126,39 @@ class PayPalCheckoutRead(BaseModel):
     approval_url: str
 
 
+class PayPalSdkConfigRead(BaseModel):
+    enabled: bool
+    environment: Literal["sandbox", "live"]
+    client_id: str
+    currency: str
+    merchant_label: str
+
+
+class PayPalCheckoutPrepareRead(BaseModel):
+    plan_code: PlanCode
+    plan_name: str
+    billing_cycle: Literal["monthly", "annual"]
+    provider_plan_id: str
+    checkout_token: str
+    custom_id: str
+    price_cents: int
+    currency: str
+    environment: Literal["sandbox", "live"]
+
+
+class PayPalCheckoutApprove(BaseModel):
+    provider_subscription_id: str = Field(min_length=3, max_length=180)
+    checkout_token: str = Field(min_length=16, max_length=256)
+
+
+class PayPalCheckoutStatusRead(BaseModel):
+    provider_subscription_id: str
+    subscription_status: str
+    entitlement_verified: bool
+    plan_code: str | None
+    message: str
+
+
 class PayPalWebhookAck(BaseModel):
     accepted: bool
     verification_status: str

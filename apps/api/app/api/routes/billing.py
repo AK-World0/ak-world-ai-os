@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import select
@@ -21,8 +22,12 @@ from app.schemas.billing import (
     AdminProviderEventRequest,
     AdminSubscriptionUpdate,
     BillingSummary,
+    PayPalCheckoutApprove,
     PayPalCheckoutCreate,
+    PayPalCheckoutPrepareRead,
     PayPalCheckoutRead,
+    PayPalCheckoutStatusRead,
+    PayPalSdkConfigRead,
     PayPalSubscriptionActionRead,
     PayPalSubscriptionCancel,
     PayPalWebhookAck,
@@ -47,6 +52,7 @@ from app.services.commercial_security import (
     record_risk_event,
     request_device_id,
     request_ip,
+    secure_hash,
     velocity_check,
     verify_turnstile,
 )
@@ -203,6 +209,305 @@ def billing_summary(
     return build_billing_summary(db, access.membership.tenant_id)
 
 
+@router.get("/checkout/paypal/sdk-config", response_model=PayPalSdkConfigRead)
+def paypal_sdk_config(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalSdkConfigRead:
+    del access
+    settings = runtime_settings(db)
+    return PayPalSdkConfigRead(
+        enabled=bool(
+            settings.paypal_enabled
+            and settings.paypal_client_id
+            and settings.paypal_client_secret
+            and settings.paypal_webhook_id
+            and settings.paypal_merchant_id
+        ),
+        environment=settings.paypal_environment,
+        client_id=settings.paypal_client_id if settings.paypal_enabled else "",
+        currency=settings.paypal_settlement_currency,
+        merchant_label=settings.paypal_merchant_label,
+    )
+
+
+def _protected_checkout_context(
+    *,
+    payload: PayPalCheckoutCreate,
+    request: Request,
+    db: DbSession,
+    access: WorkspaceAccess,
+) -> tuple[object, SubscriptionPlan, TenantSubscription, str, str, object]:
+    settings = runtime_settings(db)
+    if not settings.paypal_enabled:
+        raise HTTPException(status_code=503, detail="Secure subscription checkout is temporarily unavailable")
+    if not settings.paypal_merchant_id:
+        raise HTTPException(status_code=503, detail="Payment merchant verification is not configured")
+
+    ip = request_ip(request)
+    device_id = request_device_id(request, payload.device_id)
+    try:
+        verify_turnstile(token=payload.turnstile_token, remote_ip=ip, settings=settings)
+        velocity_results = [
+            velocity_check(
+                bucket="checkout-user-hour",
+                identifier=access.user.id,
+                limit=settings.astra_checkout_user_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+            velocity_check(
+                bucket="checkout-ip-hour",
+                identifier=ip,
+                limit=settings.astra_checkout_ip_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+            velocity_check(
+                bucket="checkout-device-hour",
+                identifier=device_id or "missing",
+                limit=settings.astra_checkout_device_limit_per_hour,
+                window_seconds=3600,
+                settings=settings,
+            ),
+        ]
+    except CommercialSecurityError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    blocked_velocity = next((item for item in velocity_results if not item.allowed), None)
+    if blocked_velocity:
+        record_risk_event(
+            db,
+            event_type="checkout_velocity_blocked",
+            risk_score=85,
+            reasons=["checkout_velocity_limit"],
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=ip,
+            device_id=device_id,
+            metadata={"retry_after_seconds": blocked_velocity.retry_after_seconds},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many checkout attempts. Please wait before trying again.",
+            headers={"Retry-After": str(blocked_velocity.retry_after_seconds)},
+        )
+
+    risk = assess_checkout_risk(
+        db,
+        user=access.user,
+        ip=ip,
+        device_id=device_id,
+        settings=settings,
+    )
+    if risk.action == "block":
+        record_risk_event(
+            db,
+            event_type="checkout_blocked",
+            risk_score=risk.score,
+            reasons=risk.reasons,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=ip,
+            device_id=device_id,
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This checkout requires account verification or owner review before payment.",
+        )
+
+    plans = ensure_plan_catalog(db)
+    plan = plans.get(payload.plan_code)
+    if plan is None or plan.status != "active" or plan.code == "astra_free":
+        raise HTTPException(status_code=404, detail="Paid subscription plan not found")
+    provider_plan_id = paypal_plan_id(plan, payload.billing_cycle, settings)
+    if not provider_plan_id:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Secure {payload.billing_cycle} checkout is not configured for {plan.name}",
+        )
+    subscription = db.scalar(
+        select(TenantSubscription).where(
+            TenantSubscription.tenant_id == access.membership.tenant_id
+        )
+    )
+    if subscription is None:
+        raise HTTPException(status_code=409, detail="Workspace subscription record is missing")
+    return settings, plan, subscription, provider_plan_id, device_id, risk
+
+
+@router.post(
+    "/checkout/paypal/prepare",
+    response_model=PayPalCheckoutPrepareRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def prepare_paypal_sdk_checkout(
+    payload: PayPalCheckoutCreate,
+    request: Request,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalCheckoutPrepareRead:
+    settings, plan, subscription, provider_plan_id, device_id, risk = _protected_checkout_context(
+        payload=payload, request=request, db=db, access=access
+    )
+    checkout_token = secrets.token_urlsafe(24)
+    expires_at = datetime.now(UTC) + timedelta(minutes=20)
+    metadata = dict(subscription.subscription_metadata or {})
+    metadata.update(
+        {
+            "pending_paypal_plan_code": payload.plan_code,
+            "pending_paypal_billing_cycle": payload.billing_cycle,
+            "pending_paypal_provider_plan_id": provider_plan_id,
+            "pending_paypal_checkout_token_hash": secure_hash(checkout_token, settings=settings),
+            "pending_paypal_checkout_expires_at": expires_at.isoformat(),
+            "pending_paypal_checkout_action": "js_sdk_prepared",
+            "pending_paypal_risk_score": risk.score,
+            "pending_paypal_risk_reasons": risk.reasons,
+            "pending_paypal_device_hash": secure_hash(device_id or "missing", settings=settings),
+            "payment_entitlement_rule": "completed_verified_payment_only",
+        }
+    )
+    if subscription.status not in {"active", "trialing"}:
+        subscription.status = "pending"
+        subscription.entitlement_verified_at = None
+    subscription.provider = "paypal_pending"
+    subscription.risk_status = "review_required" if risk.action == "review" else "normal"
+    subscription.subscription_metadata = metadata
+    if risk.action == "review":
+        record_risk_event(
+            db,
+            event_type="checkout_manual_review",
+            risk_score=risk.score,
+            reasons=risk.reasons,
+            tenant_id=access.membership.tenant_id,
+            user_id=access.user.id,
+            email=access.user.email,
+            ip=request_ip(request),
+            device_id=device_id,
+            metadata={"plan_code": payload.plan_code},
+        )
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.paypal.js_sdk_checkout_prepared",
+        resource_type="tenant_subscription",
+        resource_id=subscription.id,
+        metadata={
+            "plan_code": payload.plan_code,
+            "billing_cycle": payload.billing_cycle,
+            "environment": settings.paypal_environment,
+            "risk_action": risk.action,
+            "entitlements_changed_before_verified_payment": False,
+        },
+    )
+    db.commit()
+    price_cents = plan.annual_price_cents if payload.billing_cycle == "annual" else plan.monthly_price_cents
+    return PayPalCheckoutPrepareRead(
+        plan_code=plan.code,
+        plan_name=plan.name,
+        billing_cycle=payload.billing_cycle,
+        provider_plan_id=provider_plan_id,
+        checkout_token=checkout_token,
+        custom_id=f"{subscription.tenant_id}:{checkout_token}",
+        price_cents=int(price_cents or 0),
+        currency=settings.paypal_settlement_currency,
+        environment=settings.paypal_environment,
+    )
+
+
+@router.post("/checkout/paypal/approved", response_model=PayPalCheckoutStatusRead)
+def attach_approved_paypal_subscription(
+    payload: PayPalCheckoutApprove,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalCheckoutStatusRead:
+    settings = runtime_settings(db)
+    subscription = db.scalar(
+        select(TenantSubscription).where(
+            TenantSubscription.tenant_id == access.membership.tenant_id
+        )
+    )
+    if subscription is None:
+        raise HTTPException(status_code=404, detail="Workspace subscription record is missing")
+    metadata = dict(subscription.subscription_metadata or {})
+    expected_hash = str(metadata.get("pending_paypal_checkout_token_hash") or "")
+    expires_at = parse_datetime(metadata.get("pending_paypal_checkout_expires_at"))
+    if not expected_hash or secure_hash(payload.checkout_token, settings=settings) != expected_hash:
+        raise HTTPException(status_code=403, detail="Checkout verification token is invalid")
+    if expires_at is None or expires_at < datetime.now(UTC):
+        raise HTTPException(status_code=410, detail="Checkout verification token has expired")
+    try:
+        authoritative = PayPalClient(settings).get_subscription(payload.provider_subscription_id)
+    except PayPalBillingError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    custom_id = str(authoritative.get("custom_id") or "").strip()
+    if custom_id != f"{subscription.tenant_id}:{payload.checkout_token}":
+        raise HTTPException(status_code=403, detail="PayPal customer reference does not match this workspace")
+    provider_plan_id = str(authoritative.get("plan_id") or "").strip()
+    if provider_plan_id != str(metadata.get("pending_paypal_provider_plan_id") or ""):
+        raise HTTPException(status_code=409, detail="PayPal plan does not match the protected checkout")
+    provider_status = str(authoritative.get("status") or "UNKNOWN").upper()
+    if provider_status not in {"APPROVAL_PENDING", "APPROVED", "ACTIVE"}:
+        raise HTTPException(status_code=409, detail=f"Unexpected PayPal subscription status: {provider_status}")
+    subscription.provider = "paypal_pending"
+    subscription.provider_subscription_id = payload.provider_subscription_id.strip()
+    metadata["pending_paypal_status"] = provider_status
+    metadata["pending_paypal_approved_at"] = datetime.now(UTC).isoformat()
+    subscription.subscription_metadata = metadata
+    record_audit_event(
+        db,
+        tenant_id=subscription.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.paypal.browser_approval_received",
+        resource_type="tenant_subscription",
+        resource_id=subscription.id,
+        metadata={
+            "provider_subscription_id": subscription.provider_subscription_id,
+            "provider_status": provider_status,
+            "entitlements_changed_before_verified_payment": False,
+        },
+    )
+    db.commit()
+    return PayPalCheckoutStatusRead(
+        provider_subscription_id=subscription.provider_subscription_id,
+        subscription_status=subscription.status,
+        entitlement_verified=subscription.entitlement_verified_at is not None,
+        plan_code=str(metadata.get("pending_paypal_plan_code") or "") or None,
+        message="Payment approval received. Paid access activates only after the verified PayPal payment webhook.",
+    )
+
+
+@router.get("/checkout/paypal/status", response_model=PayPalCheckoutStatusRead)
+def paypal_checkout_status(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> PayPalCheckoutStatusRead:
+    subscription = db.scalar(
+        select(TenantSubscription).where(
+            TenantSubscription.tenant_id == access.membership.tenant_id
+        )
+    )
+    if subscription is None:
+        raise HTTPException(status_code=404, detail="Workspace subscription record is missing")
+    metadata = dict(subscription.subscription_metadata or {})
+    verified = subscription.entitlement_verified_at is not None and subscription.status == "active"
+    return PayPalCheckoutStatusRead(
+        provider_subscription_id=subscription.provider_subscription_id or "",
+        subscription_status=subscription.status,
+        entitlement_verified=verified,
+        plan_code=str(metadata.get("pending_paypal_plan_code") or "") or None,
+        message=(
+            "Subscription active and verified."
+            if verified
+            else "Waiting for the verified PayPal payment webhook."
+        ),
+    )
+
+
 @router.post("/checkout/paypal", response_model=PayPalCheckoutRead, status_code=status.HTTP_201_CREATED)
 def create_paypal_checkout(
     payload: PayPalCheckoutCreate,
@@ -297,7 +602,7 @@ def create_paypal_checkout(
         raise HTTPException(status_code=404, detail="Paid subscription plan not found")
     if payload.billing_cycle == "annual" and not plan.paypal_annual_plan_id:
         raise HTTPException(status_code=409, detail="Annual billing is not enabled for this plan")
-    provider_plan_id = paypal_plan_id(plan, payload.billing_cycle)
+    provider_plan_id = paypal_plan_id(plan, payload.billing_cycle, settings)
     if not provider_plan_id:
         raise HTTPException(
             status_code=409,

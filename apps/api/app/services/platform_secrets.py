@@ -13,6 +13,22 @@ from app.models import AIModelCatalog, AIProvider, PlatformSecret, PlatformSetti
 from app.services.integration_security import decrypt_secret, encrypt_secret
 
 
+PAYPAL_SECRET_FIELDS: dict[str, str] = {
+    "client_id": "paypal_client_id",
+    "client_secret": "paypal_client_secret",
+    "webhook_id": "paypal_webhook_id",
+    "merchant_id": "paypal_merchant_id",
+}
+
+
+def paypal_secret_scope(environment: str) -> str:
+    return "paypal:live" if environment == "live" else "paypal:sandbox"
+
+
+def paypal_plan_setting_key(environment: str) -> str:
+    return f"paypal.plan_ids.{environment if environment == 'live' else 'sandbox'}"
+
+
 SECRET_FIELD_MAP: dict[tuple[str, str], str] = {
     ("ai:openai", "api_key"): "openai_api_key",
     ("ai:anthropic", "api_key"): "anthropic_api_key",
@@ -21,10 +37,19 @@ SECRET_FIELD_MAP: dict[tuple[str, str], str] = {
     ("ai:cloudflare", "api_token"): "cloudflare_api_token",
     ("ai:cloudflare", "account_id"): "cloudflare_account_id",
     ("ai:openrouter", "api_key"): "openrouter_api_key",
+    # Legacy PayPal scope remains readable for the existing Sandbox installation.
     ("paypal", "client_id"): "paypal_client_id",
     ("paypal", "client_secret"): "paypal_client_secret",
     ("paypal", "webhook_id"): "paypal_webhook_id",
     ("paypal", "merchant_id"): "paypal_merchant_id",
+    ("paypal:sandbox", "client_id"): "paypal_client_id",
+    ("paypal:sandbox", "client_secret"): "paypal_client_secret",
+    ("paypal:sandbox", "webhook_id"): "paypal_webhook_id",
+    ("paypal:sandbox", "merchant_id"): "paypal_merchant_id",
+    ("paypal:live", "client_id"): "paypal_client_id",
+    ("paypal:live", "client_secret"): "paypal_client_secret",
+    ("paypal:live", "webhook_id"): "paypal_webhook_id",
+    ("paypal:live", "merchant_id"): "paypal_merchant_id",
     ("google_auth", "client_id"): "astra_google_client_id",
     ("google_auth", "client_secret"): "astra_google_client_secret",
     ("turnstile", "site_key"): "astra_turnstile_site_key",
@@ -225,21 +250,46 @@ def upsert_setting(
     return item
 
 
-def runtime_settings(db: Session | None = None) -> Settings:
+def runtime_settings(
+    db: Session | None = None,
+    *,
+    paypal_environment: str | None = None,
+) -> Settings:
     base = get_settings()
     owns_session = db is None
     session = db or SessionLocal()
     try:
         updates: dict[str, Any] = {}
+
+        commercial = setting_value(session, "commercial.runtime")
+        selected_environment = (
+            paypal_environment
+            or str(commercial.get("paypal_environment") or base.paypal_environment)
+        )
+        selected_environment = "live" if selected_environment == "live" else "sandbox"
+
+        # Non-PayPal secrets are static across environments.
         for (scope, key), field_name in SECRET_FIELD_MAP.items():
+            if scope == "paypal" or scope.startswith("paypal:"):
+                continue
             value = secret_value(session, scope, key)
             if value:
                 updates[field_name] = value
 
-        commercial = setting_value(session, "commercial.runtime")
+        # PayPal Sandbox and Live credentials are isolated. Legacy `paypal/*`
+        # records remain a Sandbox-only fallback so the existing installation
+        # continues working without exposing or copying plaintext values.
+        selected_scope = paypal_secret_scope(selected_environment)
+        for key, field_name in PAYPAL_SECRET_FIELDS.items():
+            value = secret_value(session, selected_scope, key)
+            if not value and selected_environment == "sandbox":
+                value = secret_value(session, "paypal", key)
+            if value:
+                updates[field_name] = value
+        updates["paypal_environment"] = selected_environment
+
         for key in (
             "paypal_enabled",
-            "paypal_environment",
             "astra_google_auth_enabled",
             "astra_turnstile_enabled",
             "astra_password_registration_enabled",
@@ -253,7 +303,11 @@ def runtime_settings(db: Session | None = None) -> Settings:
             if key in commercial:
                 updates[key] = commercial[key]
 
-        paypal_plans = setting_value(session, "paypal.plan_ids")
+        paypal_plans = setting_value(
+            session, paypal_plan_setting_key(selected_environment)
+        )
+        if not paypal_plans and selected_environment == "sandbox":
+            paypal_plans = setting_value(session, "paypal.plan_ids")
         for field_name, value in paypal_plans.items():
             if field_name.startswith("paypal_") and isinstance(value, str) and value.strip():
                 updates[field_name] = value.strip()
