@@ -399,8 +399,32 @@ def validate_completed_payment(
         observed_merchant = paypal_merchant_id(payload)
         if not expected_merchant:
             raise CommercialBillingError("PayPal merchant ID must be configured before paid activation")
-        if not observed_merchant or observed_merchant != expected_merchant:
+
+        # When PayPal supplies payee.merchant_id, it must match exactly.
+        if observed_merchant and observed_merchant != expected_merchant:
             raise CommercialBillingError("PayPal merchant account mismatch")
+
+        # PayPal subscription PAYMENT.SALE.COMPLETED events can omit payee
+        # merchant data. In that case, merchant ownership remains fail-closed:
+        # the route has already verified the event against this account's
+        # configured webhook ID, and verify_paypal_context has retrieved this
+        # exact subscription with the same merchant-scoped OAuth credentials.
+        if not observed_merchant:
+            authoritative_id = str(
+                context.authoritative_subscription.get("id") or ""
+            ).strip()
+            authoritative_plan_id = str(
+                context.authoritative_subscription.get("plan_id") or ""
+            ).strip()
+
+            if authoritative_id != context.provider_subscription_id:
+                raise CommercialBillingError(
+                    "PayPal merchant-bound authoritative subscription mismatch"
+                )
+            if authoritative_plan_id != context.provider_plan_id:
+                raise CommercialBillingError(
+                    "PayPal merchant-bound authoritative plan mismatch"
+                )
 
     return money
 
