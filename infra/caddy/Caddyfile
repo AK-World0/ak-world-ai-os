@@ -24,6 +24,11 @@
     reverse_proxy web:3000
   }
 
+  @paypal_webhook path /api/v1/billing/webhooks/paypal
+  handle @paypal_webhook {
+    reverse_proxy api:8000
+  }
+
   handle {
     reverse_proxy web:3000
   }
