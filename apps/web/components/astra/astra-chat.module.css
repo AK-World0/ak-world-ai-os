@@ -2546,3 +2546,78 @@
     flex-basis: 34px;
   }
 }
+
+/* AK_WORLD_COMPACT_WELCOME_30S_V1 */
+.welcomeBrandCard {
+  position: fixed;
+  top: 74px;
+  left: 50%;
+  z-index: 120;
+  width: min(520px, calc(100vw - 32px));
+  margin: 0;
+  padding: 10px 12px;
+  align-items: center;
+  gap: 10px;
+  border-radius: 14px;
+  box-shadow: 0 10px 28px rgba(38, 35, 31, 0.11);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: astraWelcomeAutoHide 30s ease forwards;
+}
+
+.welcomeBrandMark {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 10px;
+}
+
+.welcomeBrandCard strong {
+  margin-bottom: 2px;
+  font-size: 13px;
+}
+
+.welcomeBrandCard p {
+  font-size: 11.5px;
+  line-height: 1.42;
+}
+
+.welcomeBrandCard small {
+  margin-top: 4px;
+  font-size: 10.5px;
+}
+
+@keyframes astraWelcomeAutoHide {
+  0%,
+  94% {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+  }
+
+  100% {
+    opacity: 0;
+    visibility: hidden;
+    transform: translate(-50%, -10px);
+  }
+}
+
+@media (max-width: 640px) {
+  .welcomeBrandCard {
+    top: 62px;
+    width: calc(100vw - 20px);
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  .welcomeBrandMark {
+    width: 29px;
+    height: 29px;
+    flex-basis: 29px;
+  }
+
+  .welcomeBrandCard p {
+    font-size: 10.5px;
+    line-height: 1.36;
+  }
+}
