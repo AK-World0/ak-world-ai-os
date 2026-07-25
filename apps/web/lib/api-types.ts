@@ -1489,3 +1489,43 @@ export interface CommercialFraudRiskRead {
   reviewed_at: string | null;
   created_at: string;
 }
+
+export interface RefundRequestRead {
+  id: string;
+  tenant_id: string;
+  tenant_name: string | null;
+  payment_transaction_id: string;
+  provider_transaction_id: string;
+  provider_subscription_id: string | null;
+  amount_cents: number;
+  currency: string;
+  paypal_environment: "sandbox" | "live";
+  reason: string;
+  status: string;
+  owner_note: string;
+  provider_refund_id: string | null;
+  provider_refund_state: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface OwnerAccountRead {
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  is_platform_admin: boolean;
+  owner_membership_active: boolean;
+  internal_workspace_plan: string | null;
+  astra_workspace_slug: string | null;
+  astra_plan_code: string | null;
+  subscription_purchase_required: boolean;
+  access_status: string;
+}
+
+export interface LiveAcceptanceRead {
+  unlocked: boolean;
+  provider_transaction_id: string | null;
+  provider_subscription_id: string | null;
+  verified_at: string | null;
+  message: string;
+}

@@ -116,17 +116,37 @@ def process_verified_subscription_event(db: Session, *, provider: str, provider_
             return event, subscription
         subscription.plan_id = plan.id
     subscription.provider = provider
-    new_status = EVENT_STATUS_MAP.get(event_type)
-    if new_status:
-        subscription.status = new_status
-    if event_type == "subscription.cancel_at_period_end":
+    now = _utc_now()
+    period_end = subscription.current_period_end
+    if period_end is not None and period_end.tzinfo is None:
+        period_end = period_end.replace(tzinfo=UTC)
+
+    if event_type == "subscription.cancelled":
+        # Customer cancellation stops future renewals but does not refund or erase
+        # an already-paid period. Preserve access until the stored paid period ends.
         subscription.cancel_at_period_end = True
-    elif event_type == "subscription.payment_completed":
-        subscription.cancel_at_period_end = False
-        subscription.entitlement_verified_at = _utc_now()
-        subscription.risk_status = "normal"
-    elif event_type in {"subscription.payment_failed", "subscription.suspended", "subscription.cancelled", "subscription.refunded", "subscription.reversed", "subscription.disputed"}:
-        subscription.entitlement_verified_at = None
+        if (
+            subscription.entitlement_verified_at is not None
+            and period_end is not None
+            and period_end > now
+            and subscription.risk_status not in {"blocked", "suspended", "refunded", "reversed", "disputed"}
+        ):
+            subscription.status = "active"
+        else:
+            subscription.status = "cancelled"
+            subscription.entitlement_verified_at = None
+    else:
+        new_status = EVENT_STATUS_MAP.get(event_type)
+        if new_status:
+            subscription.status = new_status
+        if event_type == "subscription.cancel_at_period_end":
+            subscription.cancel_at_period_end = True
+        elif event_type == "subscription.payment_completed":
+            subscription.cancel_at_period_end = False
+            subscription.entitlement_verified_at = now
+            subscription.risk_status = "normal"
+        elif event_type in {"subscription.payment_failed", "subscription.suspended", "subscription.refunded", "subscription.reversed", "subscription.disputed"}:
+            subscription.entitlement_verified_at = None
     metadata = dict(subscription.subscription_metadata or {})
     metadata.update({"last_provider_event_id": provider_event_id, "last_provider_event_type": event_type, "last_provider_event_at": _utc_now().isoformat()})
     subscription.subscription_metadata = metadata

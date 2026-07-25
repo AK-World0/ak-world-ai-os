@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -455,10 +456,19 @@ def get_entitlement_snapshot(db: Session, tenant_id: str) -> EntitlementSnapshot
         subscription.provider != "paypal"
         or subscription.entitlement_verified_at is not None
     )
+    period_end = subscription.current_period_end
+    if period_end is not None and period_end.tzinfo is None:
+        period_end = period_end.replace(tzinfo=UTC)
+    paid_period_expired = bool(
+        subscription.cancel_at_period_end
+        and period_end is not None
+        and period_end <= datetime.now(UTC)
+    )
     if (
         subscription.status not in ACTIVE_SUBSCRIPTION_STATUSES
         or not verified_paypal_entitlement
-        or subscription.risk_status in {"blocked", "review", "suspended"}
+        or paid_period_expired
+        or subscription.risk_status in {"blocked", "review", "suspended", "refunded", "reversed", "disputed"}
     ):
         modules = set(RESTRICTED_FALLBACK_MODULES)
 

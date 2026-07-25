@@ -163,3 +163,85 @@ def test_public_checkout_renders_paypal_and_eligible_card_without_trusting_brows
     assert "entitlements_changed_before_verified_payment" in billing
     assert "completed_verified_payment_only" in billing
     assert "PayPal subscription product does not match" in verification
+
+
+def test_owner_no_purchase_and_manual_refund_workflow_are_exposed() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    admin_route = (repo_root / "apps/api/app/api/routes/commercial_admin.py").read_text(
+        encoding="utf-8"
+    )
+    billing_route = (repo_root / "apps/api/app/api/routes/billing.py").read_text(
+        encoding="utf-8"
+    )
+    paypal = (repo_root / "apps/api/app/services/paypal_billing.py").read_text(
+        encoding="utf-8"
+    )
+    admin_page = (
+        repo_root / "apps/web/app/(workspace)/app/[workspace]/platform-admin/page.tsx"
+    ).read_text(encoding="utf-8")
+    billing_page = (
+        repo_root / "apps/web/app/(workspace)/app/[workspace]/billing/page.tsx"
+    ).read_text(encoding="utf-8")
+
+    assert 'owner_email = "akworldservice@gmail.com"' in admin_route
+    assert '@router.get("/owner-account"' in admin_route
+    assert 'subscription_purchase_required' in admin_route
+    assert '@router.get("/refund-requests"' in admin_route
+    assert '@router.post("/refund-requests/{request_id}/review"' in admin_route
+    assert 'action_type="billing.refund_request"' in billing_route
+    assert 'manual_owner_review_required' in billing_route
+    assert 'def refund_sale' in paypal
+    assert '/v1/payments/sale/{cleaned}/refund' in paypal
+    assert "Customer refund requests" in admin_page
+    assert "Approve full refund" in admin_page
+    assert "Cancellation & refund policy" in billing_page
+    assert "No automatic refund" in billing_page
+
+
+def test_astra_customer_role_can_open_secure_checkout_without_admin_privilege() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    access = (repo_root / "apps/api/app/services/astra_access.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"billing.manage"' in access
+    assert '"astra_business_os"' in access
+    assert '"subscription_purchase_required": False' in access
+
+
+def test_paypal_live_switch_is_locked_until_verified_sandbox_acceptance() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    admin_route = (repo_root / "apps/api/app/api/routes/commercial_admin.py").read_text(
+        encoding="utf-8"
+    )
+    admin_page = (
+        repo_root / "apps/web/app/(workspace)/app/[workspace]/platform-admin/page.tsx"
+    ).read_text(encoding="utf-8")
+    billing_service = (
+        repo_root / "apps/api/app/services/commercial_billing.py"
+    ).read_text(encoding="utf-8")
+
+    assert '@router.get("/paypal/live-acceptance"' in admin_route
+    assert '@router.post("/paypal/live-acceptance"' in admin_route
+    assert 'setting_value(db, "paypal.live_acceptance")' in admin_route
+    assert 'payload.paypal_environment == "live"' in admin_route
+    assert 'paypal_environment' in billing_service
+    assert 'PayPal Live safety lock' in admin_page
+    assert 'Verify Sandbox acceptance' in admin_page
+
+
+def test_cancellation_preserves_paid_period_and_refund_revokes_access() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    lifecycle = (
+        repo_root / "apps/api/app/services/subscription_lifecycle.py"
+    ).read_text(encoding="utf-8")
+    entitlements = (
+        repo_root / "apps/api/app/services/entitlements.py"
+    ).read_text(encoding="utf-8")
+    billing = (repo_root / "apps/api/app/api/routes/billing.py").read_text(
+        encoding="utf-8"
+    )
+    assert "Preserve access until the stored paid period ends" in lifecycle
+    assert "current_period_end" in lifecycle
+    assert '"refunded", "reversed", "disputed"' in entitlements
+    assert "No automatic refund was issued" in billing
+    assert "sync_subscription_billing_period" in billing

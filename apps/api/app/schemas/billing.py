@@ -176,3 +176,27 @@ class PayPalSubscriptionActionRead(BaseModel):
     provider_subscription_id: str
     status: str
     message: str
+
+
+class RefundRequestCreate(BaseModel):
+    payment_transaction_id: str | None = Field(default=None, min_length=36, max_length=36)
+    reason: str = Field(min_length=10, max_length=1000)
+
+
+class RefundRequestRead(BaseModel):
+    id: str
+    tenant_id: str
+    tenant_name: str | None = None
+    payment_transaction_id: str
+    provider_transaction_id: str
+    provider_subscription_id: str | None = None
+    amount_cents: int
+    currency: str
+    paypal_environment: Literal["sandbox", "live"]
+    reason: str
+    status: str
+    owner_note: str
+    provider_refund_id: str | None = None
+    provider_refund_state: str | None = None
+    created_at: datetime
+    resolved_at: datetime | None

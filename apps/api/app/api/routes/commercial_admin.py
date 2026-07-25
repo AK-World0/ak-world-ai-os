@@ -10,16 +10,21 @@ from sqlalchemy import func, select
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import (
     AIModelCatalog,
+    ApprovalRequest,
     AIProvider,
     AIUsageLedger,
     FraudRiskEvent,
+    Membership,
     PaymentTransaction,
+    Role,
     SettlementTransfer,
     SubscriptionEvent,
     SubscriptionPlan,
     Tenant,
     TenantSubscription,
+    User,
 )
+from app.schemas.billing import RefundRequestRead
 from app.schemas.commercial import (
     CommercialOverviewRead,
     CommercialReadinessRead,
@@ -28,7 +33,9 @@ from app.schemas.commercial import (
     FraudRiskRead,
     FraudRiskReview,
     CommercialSystemHealthRead,
+    LiveAcceptanceRead,
     OperationalIssueRead,
+    OwnerAccountRead,
     PayPalBootstrapRead,
     PayPalPlanIdsUpdate,
     PaymentTransactionRead,
@@ -37,6 +44,7 @@ from app.schemas.commercial import (
     ProviderControlRead,
     ProviderControlUpdate,
     ProviderTestRead,
+    RefundRequestReview,
     RoutingControlRead,
     RoutingControlUpdate,
     SecretStateRead,
@@ -48,6 +56,7 @@ from app.schemas.commercial import (
 from app.services.ai_gateway import configured_adapters, ensure_ai_catalog
 from app.services.audit import record_audit_event
 from app.services.commercial_billing import commercial_metrics
+from app.services.commercial_security import record_risk_event
 from app.services.entitlements import ensure_plan_catalog
 from app.services.paypal_billing import (
     PAYPAL_REQUIRED_WEBHOOK_EVENTS,
@@ -273,6 +282,107 @@ def _risk_read(item: FraudRiskEvent) -> FraudRiskRead:
     )
 
 
+def _refund_request_read(
+    item: ApprovalRequest,
+    *,
+    tenant_name: str | None,
+) -> RefundRequestRead:
+    evidence = dict(item.evidence or {})
+    environment = str(evidence.get("paypal_environment") or "sandbox")
+    if environment not in {"sandbox", "live"}:
+        environment = "sandbox"
+    return RefundRequestRead(
+        id=item.id,
+        tenant_id=item.tenant_id,
+        tenant_name=tenant_name,
+        payment_transaction_id=str(evidence.get("payment_transaction_id") or ""),
+        provider_transaction_id=str(evidence.get("provider_transaction_id") or ""),
+        provider_subscription_id=str(evidence.get("provider_subscription_id") or "") or None,
+        amount_cents=int(evidence.get("amount_cents") or 0),
+        currency=str(evidence.get("currency") or "USD").upper(),
+        paypal_environment=environment,
+        reason=str(evidence.get("reason") or item.summary or ""),
+        status=item.status,
+        owner_note=item.resolution_note or "",
+        provider_refund_id=str(evidence.get("provider_refund_id") or "") or None,
+        provider_refund_state=str(evidence.get("provider_refund_state") or "") or None,
+        created_at=item.created_at,
+        resolved_at=item.resolved_at,
+    )
+
+
+@router.get("/owner-account", response_model=OwnerAccountRead)
+def owner_account(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> OwnerAccountRead:
+    _require_platform_admin(access)
+    owner_email = "akworldservice@gmail.com"
+    owner = db.scalar(select(User).where(func.lower(User.email) == owner_email))
+    if owner is None:
+        raise HTTPException(status_code=404, detail="Configured AK World owner account was not found")
+
+    internal_row = db.execute(
+        select(Membership, Role, TenantSubscription, SubscriptionPlan)
+        .join(Role, Role.id == Membership.role_id)
+        .join(TenantSubscription, TenantSubscription.tenant_id == Membership.tenant_id)
+        .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
+        .where(
+            Membership.user_id == owner.id,
+            Tenant.slug == "ak-world",
+        )
+    ).first()
+    astra_row = db.execute(
+        select(Membership, Tenant, TenantSubscription, SubscriptionPlan)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
+        .join(TenantSubscription, TenantSubscription.tenant_id == Tenant.id)
+        .join(SubscriptionPlan, SubscriptionPlan.id == TenantSubscription.plan_id)
+        .where(
+            Membership.user_id == owner.id,
+            Membership.status == "active",
+            Tenant.slug.like("astra-%"),
+            SubscriptionPlan.code.in_(("astra_free", "astra_pro", "astra_max", "astra_business_os")),
+        )
+        .order_by(Membership.created_at.asc())
+    ).first()
+
+    internal_plan = internal_row[3].code if internal_row else None
+    owner_membership_active = bool(
+        internal_row
+        and internal_row[0].status == "active"
+        and internal_row[1].code == "owner"
+    )
+    astra_tenant = astra_row[1] if astra_row else None
+    astra_subscription = astra_row[2] if astra_row else None
+    astra_plan = astra_row[3] if astra_row else None
+    metadata = dict(astra_subscription.subscription_metadata or {}) if astra_subscription else {}
+    purchase_required = bool(metadata.get("subscription_purchase_required", not owner.is_platform_admin))
+    healthy = bool(
+        owner.is_active
+        and owner.is_platform_admin
+        and owner_membership_active
+        and internal_plan == "enterprise"
+        and astra_plan is not None
+        and astra_plan.code == "astra_business_os"
+        and astra_subscription is not None
+        and astra_subscription.status == "active"
+        and not purchase_required
+    )
+    return OwnerAccountRead(
+        email=owner.email,
+        full_name=owner.full_name,
+        is_active=owner.is_active,
+        is_platform_admin=owner.is_platform_admin,
+        owner_membership_active=owner_membership_active,
+        internal_workspace_plan=internal_plan,
+        astra_workspace_slug=astra_tenant.slug if astra_tenant else None,
+        astra_plan_code=astra_plan.code if astra_plan else None,
+        subscription_purchase_required=purchase_required,
+        access_status="ready" if healthy else "attention",
+    )
+
+
 @router.get("/overview", response_model=CommercialOverviewRead)
 def overview(
     db: DbSession,
@@ -284,6 +394,98 @@ def overview(
         metrics=commercial_metrics(db, currency=settings.paypal_settlement_currency),
         readiness=_readiness(db),
     )
+
+
+@router.get("/paypal/live-acceptance", response_model=LiveAcceptanceRead)
+def live_acceptance_status(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> LiveAcceptanceRead:
+    _require_platform_admin(access)
+    value = setting_value(db, "paypal.live_acceptance")
+    verified_at = None
+    if value.get("verified_at"):
+        try:
+            verified_at = datetime.fromisoformat(str(value["verified_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            verified_at = None
+    unlocked = bool(value.get("unlocked"))
+    return LiveAcceptanceRead(
+        unlocked=unlocked,
+        provider_transaction_id=str(value.get("provider_transaction_id") or "") or None,
+        provider_subscription_id=str(value.get("provider_subscription_id") or "") or None,
+        verified_at=verified_at,
+        message=(
+            "PayPal Live switch is unlocked by verified Sandbox payment evidence."
+            if unlocked
+            else "PayPal Live remains locked until a Sandbox buyer payment reaches the verified webhook and activates the subscription."
+        ),
+    )
+
+
+@router.post("/paypal/live-acceptance", response_model=LiveAcceptanceRead)
+def verify_live_acceptance(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> LiveAcceptanceRead:
+    _require_platform_admin(access)
+    rows = db.execute(
+        select(PaymentTransaction, TenantSubscription)
+        .join(TenantSubscription, TenantSubscription.id == PaymentTransaction.subscription_id)
+        .where(
+            PaymentTransaction.provider == "paypal",
+            PaymentTransaction.transaction_type == "payment",
+            PaymentTransaction.status == "completed",
+            TenantSubscription.status == "active",
+            TenantSubscription.entitlement_verified_at.is_not(None),
+            TenantSubscription.risk_status == "normal",
+        )
+        .order_by(PaymentTransaction.created_at.desc())
+    ).all()
+    evidence = next(
+        (
+            (payment, subscription)
+            for payment, subscription in rows
+            if str(dict(payment.transaction_metadata or {}).get("paypal_environment") or "") == "sandbox"
+        ),
+        None,
+    )
+    if evidence is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No verified completed Sandbox payment with active entitlement exists yet. Complete one fake-money Sandbox buyer checkout first.",
+        )
+    payment, subscription = evidence
+    value = {
+        "unlocked": True,
+        "provider_transaction_id": payment.provider_transaction_id,
+        "provider_subscription_id": payment.provider_subscription_id,
+        "payment_transaction_id": payment.id,
+        "subscription_id": subscription.id,
+        "verified_at": datetime.now(UTC).isoformat(),
+        "verified_by_user_id": access.user.id,
+        "evidence_rule": "sandbox_completed_payment_and_verified_active_entitlement",
+    }
+    upsert_setting(
+        db,
+        key="paypal.live_acceptance",
+        value=value,
+        actor_user_id=access.user.id,
+    )
+    _audit(
+        db,
+        access,
+        action="commercial.paypal.live_acceptance_unlocked",
+        resource_type="payment_transaction",
+        resource_id=payment.id,
+        metadata={
+            "provider_transaction_id": payment.provider_transaction_id,
+            "provider_subscription_id": payment.provider_subscription_id,
+            "sandbox_evidence_verified": True,
+        },
+    )
+    db.commit()
+    return live_acceptance_status(db, access)
 
 
 @router.get("/runtime", response_model=CommercialRuntimeRead)
@@ -316,6 +518,13 @@ def update_runtime(
     _require_platform_admin(access)
     current = runtime_settings(db)
     target = runtime_settings(db, paypal_environment=payload.paypal_environment)
+    if payload.paypal_environment == "live":
+        acceptance = setting_value(db, "paypal.live_acceptance")
+        if not bool(acceptance.get("unlocked")):
+            raise HTTPException(
+                status_code=409,
+                detail="PayPal Live is locked until a real Sandbox buyer approval and verified completed-payment webhook are recorded.",
+            )
     if payload.paypal_enabled:
         required = [
             target.paypal_client_id,
@@ -1182,6 +1391,188 @@ def update_routing(
     )
     db.commit()
     return routing(db, access)
+
+
+@router.get("/refund-requests", response_model=list[RefundRequestRead])
+def refund_requests(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[RefundRequestRead]:
+    _require_platform_admin(access)
+    rows = db.execute(
+        select(ApprovalRequest, Tenant)
+        .join(Tenant, Tenant.id == ApprovalRequest.tenant_id)
+        .where(ApprovalRequest.action_type == "billing.refund_request")
+        .order_by(ApprovalRequest.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [_refund_request_read(item, tenant_name=tenant.name) for item, tenant in rows]
+
+
+@router.post("/refund-requests/{request_id}/review", response_model=RefundRequestRead)
+def review_refund_request(
+    request_id: str,
+    payload: RefundRequestReview,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> RefundRequestRead:
+    _require_platform_admin(access)
+    item = db.scalar(
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.id == request_id,
+            ApprovalRequest.action_type == "billing.refund_request",
+        )
+        .with_for_update()
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="Refund request not found")
+    tenant = db.get(Tenant, item.tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=409, detail="Refund request workspace is missing")
+
+    if payload.decision == "reject":
+        if item.status == "approved":
+            raise HTTPException(status_code=409, detail="An approved refund cannot be rejected")
+        item.status = "rejected"
+        item.resolved_by_user_id = access.user.id
+        item.resolution_note = payload.note.strip()
+        item.resolved_at = datetime.now(UTC)
+        _audit(
+            db,
+            access,
+            action="commercial.refund.rejected",
+            resource_type="approval_request",
+            resource_id=item.id,
+            metadata={"tenant_id": item.tenant_id, "automatic_refund": False},
+        )
+        db.commit()
+        return _refund_request_read(item, tenant_name=tenant.name)
+
+    if item.status == "approved":
+        return _refund_request_read(item, tenant_name=tenant.name)
+    if item.status not in {"pending", "failed"}:
+        raise HTTPException(status_code=409, detail=f"Refund request cannot be approved from status {item.status}")
+
+    evidence = dict(item.evidence or {})
+    payment_id = str(evidence.get("payment_transaction_id") or "")
+    payment = db.get(PaymentTransaction, payment_id) if payment_id else None
+    if (
+        payment is None
+        or payment.tenant_id != item.tenant_id
+        or payment.provider != "paypal"
+        or payment.transaction_type != "payment"
+        or payment.status != "completed"
+        or payment.provider_transaction_id != str(evidence.get("provider_transaction_id") or "")
+        or payment.gross_amount_cents != int(evidence.get("amount_cents") or 0)
+        or payment.currency != str(evidence.get("currency") or "").upper()
+    ):
+        raise HTTPException(status_code=409, detail="Original verified PayPal payment evidence no longer matches")
+
+    environment = str(evidence.get("paypal_environment") or "sandbox")
+    if environment not in {"sandbox", "live"}:
+        raise HTTPException(status_code=409, detail="Refund request has an invalid PayPal environment")
+    settings = runtime_settings(db, paypal_environment=environment)
+    item.status = "processing"
+    item.resolution_note = payload.note.strip()
+    db.commit()
+
+    client = PayPalClient(settings)
+    try:
+        if payment.provider_subscription_id:
+            authoritative = client.get_subscription(payment.provider_subscription_id)
+            provider_status = str(authoritative.get("status") or "").upper()
+            if provider_status in {"ACTIVE", "SUSPENDED"}:
+                client.cancel_subscription(
+                    subscription_id=payment.provider_subscription_id,
+                    reason="Owner approved customer refund; stop future renewals",
+                    request_id=f"astra-refund-cancel-{item.id}",
+                )
+            elif provider_status not in {"CANCELLED", "EXPIRED"}:
+                raise PayPalBillingError(
+                    f"PayPal subscription cannot be safely cancelled from status {provider_status or 'missing'}"
+                )
+        refund = client.refund_sale(
+            sale_id=payment.provider_transaction_id,
+            request_id=f"astra-refund-{item.id}",
+            description="AK World owner approved full subscription refund",
+        )
+    except PayPalBillingError as exc:
+        item.status = "failed"
+        failed_evidence = dict(item.evidence or {})
+        failed_evidence["last_error"] = str(exc)[:500]
+        failed_evidence["last_attempt_at"] = datetime.now(UTC).isoformat()
+        item.evidence = failed_evidence
+        item.resolution_note = payload.note.strip()
+        db.commit()
+        raise HTTPException(status_code=502, detail="PayPal refund failed safely; no local refund approval was recorded") from exc
+
+    refund_id = str(refund.get("id") or "").strip()
+    refund_state = str(refund.get("state") or refund.get("status") or "completed").strip()
+    if not refund_id:
+        item.status = "failed"
+        failed_evidence = dict(item.evidence or {})
+        failed_evidence["last_error"] = "PayPal refund response did not include a refund ID"
+        item.evidence = failed_evidence
+        db.commit()
+        raise HTTPException(status_code=502, detail="PayPal refund response could not be verified")
+
+    subscription = db.get(TenantSubscription, payment.subscription_id) if payment.subscription_id else None
+    if subscription is not None:
+        subscription.status = "suspended"
+        subscription.risk_status = "refunded"
+        subscription.entitlement_verified_at = None
+        subscription.cancel_at_period_end = True
+        subscription.subscription_metadata = {
+            **dict(subscription.subscription_metadata or {}),
+            "owner_approved_refund_id": refund_id,
+            "owner_approved_refund_at": datetime.now(UTC).isoformat(),
+            "future_renewal_cancelled": True,
+        }
+    payment.risk_status = "refunded"
+    item.status = "approved"
+    item.resolved_by_user_id = access.user.id
+    item.resolved_at = datetime.now(UTC)
+    item.resolution_note = payload.note.strip()
+    item.evidence = {
+        **dict(item.evidence or {}),
+        "provider_refund_id": refund_id,
+        "provider_refund_state": refund_state,
+        "approved_at": item.resolved_at.isoformat(),
+        "approved_by_user_id": access.user.id,
+        "automatic_refund": False,
+        "full_refund": True,
+    }
+    record_risk_event(
+        db,
+        event_type="owner_approved_refund",
+        risk_score=80,
+        reasons=["refund_completed", "paid_access_revoked"],
+        tenant_id=item.tenant_id,
+        payment_transaction_id=payment.id,
+        metadata={
+            "refund_request_id": item.id,
+            "provider_refund_id": refund_id,
+            "paypal_environment": environment,
+        },
+    )
+    _audit(
+        db,
+        access,
+        action="commercial.refund.approved",
+        resource_type="approval_request",
+        resource_id=item.id,
+        metadata={
+            "tenant_id": item.tenant_id,
+            "payment_transaction_id": payment.id,
+            "provider_refund_id": refund_id,
+            "paypal_environment": environment,
+            "subscription_access_revoked": True,
+        },
+    )
+    db.commit()
+    return _refund_request_read(item, tenant_name=tenant.name)
 
 
 @router.get("/transactions", response_model=list[PaymentTransactionRead])
