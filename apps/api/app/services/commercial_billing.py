@@ -368,6 +368,125 @@ def verify_paypal_context(
     )
 
 
+
+def authoritative_paypal_merchant_id(
+    *,
+    payload: dict[str, Any],
+    settings: Settings,
+) -> str:
+    # Some subscription PAYMENT.SALE.COMPLETED webhook payloads omit payee
+    # data. Resolve the receiving merchant from PayPal's authoritative sale
+    # resource using the same merchant-scoped OAuth credentials.
+    direct = str(paypal_merchant_id(payload) or "").strip()
+    if direct:
+        return direct
+
+    sale_id = str(paypal_transaction_id(payload) or "").strip()
+    if not sale_id:
+        raise CommercialBillingError(
+            "PayPal event is missing the sale identifier required for merchant verification"
+        )
+
+    client = PayPalClient(settings)
+    try:
+        sale_details = client._get(f"/v1/payments/sale/{sale_id}")
+    except PayPalBillingError as exc:
+        raise CommercialBillingError(
+            f"Unable to retrieve authoritative PayPal sale details: {exc}"
+        ) from exc
+
+    def merchant_from_payee(value: Any) -> str:
+        if not isinstance(value, dict):
+            return ""
+        return str(value.get("merchant_id") or "").strip()
+
+    def related_sale(transaction: dict[str, Any]) -> dict[str, Any] | None:
+        for item in transaction.get("related_resources", []):
+            if not isinstance(item, dict):
+                continue
+            candidate = item.get("sale")
+            if (
+                isinstance(candidate, dict)
+                and str(candidate.get("id") or "").strip() == sale_id
+            ):
+                return candidate
+        return None
+
+    merchant_id = merchant_from_payee(sale_details.get("payee"))
+    authoritative_subscription_id = str(
+        sale_details.get("billing_agreement_id") or ""
+    ).strip()
+    parent_payment_id = str(sale_details.get("parent_payment") or "").strip()
+
+    # Be tolerant of a payment-shaped representation and select only the
+    # transaction that contains this exact sale ID.
+    if not merchant_id:
+        for transaction in sale_details.get("transactions", []):
+            if not isinstance(transaction, dict):
+                continue
+            matched_sale = related_sale(transaction)
+            if matched_sale is None:
+                continue
+            merchant_id = merchant_from_payee(transaction.get("payee"))
+            authoritative_subscription_id = str(
+                matched_sale.get("billing_agreement_id")
+                or authoritative_subscription_id
+                or ""
+            ).strip()
+            parent_payment_id = str(
+                matched_sale.get("parent_payment")
+                or sale_details.get("id")
+                or parent_payment_id
+                or ""
+            ).strip()
+            break
+
+    # The Sale resource commonly exposes parent_payment but not payee.
+    # Retrieve that merchant-owned payment and select the transaction
+    # containing this exact sale.
+    if not merchant_id and parent_payment_id:
+        try:
+            payment = client._get(
+                f"/v1/payments/payment/{parent_payment_id}"
+            )
+        except PayPalBillingError as exc:
+            raise CommercialBillingError(
+                f"Unable to retrieve authoritative PayPal parent payment: {exc}"
+            ) from exc
+
+        for transaction in payment.get("transactions", []):
+            if not isinstance(transaction, dict):
+                continue
+            matched_sale = related_sale(transaction)
+            if matched_sale is None:
+                continue
+            merchant_id = merchant_from_payee(transaction.get("payee"))
+            authoritative_subscription_id = str(
+                matched_sale.get("billing_agreement_id")
+                or authoritative_subscription_id
+                or ""
+            ).strip()
+            break
+
+    expected_subscription_id = str(
+        paypal_provider_subscription_id(payload) or ""
+    ).strip()
+    if (
+        expected_subscription_id
+        and authoritative_subscription_id
+        and authoritative_subscription_id != expected_subscription_id
+    ):
+        raise CommercialBillingError(
+            "PayPal authoritative sale subscription ID mismatch"
+        )
+
+    if not merchant_id:
+        raise CommercialBillingError(
+            "PayPal authoritative sale details did not identify the receiving merchant"
+        )
+
+    return merchant_id
+
 def validate_completed_payment(
     *,
     context: VerifiedPayPalContext,
@@ -396,7 +515,10 @@ def validate_completed_payment(
 
     if settings.paypal_require_merchant_match:
         expected_merchant = settings.paypal_merchant_id.strip()
-        observed_merchant = paypal_merchant_id(payload)
+        observed_merchant = authoritative_paypal_merchant_id(
+            payload=payload,
+            settings=settings,
+        )
         if not expected_merchant:
             raise CommercialBillingError("PayPal merchant ID must be configured before paid activation")
         if not observed_merchant or observed_merchant != expected_merchant:
