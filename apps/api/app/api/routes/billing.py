@@ -9,7 +9,9 @@ from sqlalchemy import select
 
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import (
+    ApprovalRequest,
     Membership,
+    PaymentTransaction,
     PlanEntitlement,
     Role,
     SubscriptionEvent,
@@ -34,6 +36,8 @@ from app.schemas.billing import (
     PlanRead,
     PlatformTenantRead,
     QuotaRead,
+    RefundRequestCreate,
+    RefundRequestRead,
     SubscriptionEventRead,
     SubscriptionRead,
 )
@@ -44,6 +48,7 @@ from app.services.commercial_billing import (
     parse_datetime,
     paypal_provider_subscription_id,
     resolve_paypal_subscription_id,
+    sync_subscription_billing_period,
     verify_paypal_context,
 )
 from app.services.commercial_security import (
@@ -152,6 +157,35 @@ def serialize_event(item: SubscriptionEvent) -> SubscriptionEventRead:
     )
 
 
+def serialize_refund_request(
+    item: ApprovalRequest,
+    *,
+    tenant_name: str | None = None,
+) -> RefundRequestRead:
+    evidence = dict(item.evidence or {})
+    environment = str(evidence.get("paypal_environment") or "sandbox")
+    if environment not in {"sandbox", "live"}:
+        environment = "sandbox"
+    return RefundRequestRead(
+        id=item.id,
+        tenant_id=item.tenant_id,
+        tenant_name=tenant_name,
+        payment_transaction_id=str(evidence.get("payment_transaction_id") or ""),
+        provider_transaction_id=str(evidence.get("provider_transaction_id") or ""),
+        provider_subscription_id=str(evidence.get("provider_subscription_id") or "") or None,
+        amount_cents=int(evidence.get("amount_cents") or 0),
+        currency=str(evidence.get("currency") or "USD").upper(),
+        paypal_environment=environment,
+        reason=str(evidence.get("reason") or item.summary or ""),
+        status=item.status,
+        owner_note=item.resolution_note or "",
+        provider_refund_id=str(evidence.get("provider_refund_id") or "") or None,
+        provider_refund_state=str(evidence.get("provider_refund_state") or "") or None,
+        created_at=item.created_at,
+        resolved_at=item.resolved_at,
+    )
+
+
 def build_billing_summary(db: DbSession, tenant_id: str) -> BillingSummary:
     settings = runtime_settings(db)
     plans = ensure_plan_catalog(db)
@@ -207,6 +241,126 @@ def billing_summary(
     access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
 ) -> BillingSummary:
     return build_billing_summary(db, access.membership.tenant_id)
+
+
+@router.get("/refund-requests", response_model=list[RefundRequestRead])
+def list_refund_requests(
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+) -> list[RefundRequestRead]:
+    items = db.scalars(
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.tenant_id == access.membership.tenant_id,
+            ApprovalRequest.action_type == "billing.refund_request",
+        )
+        .order_by(ApprovalRequest.created_at.desc())
+    ).all()
+    return [
+        serialize_refund_request(item, tenant_name=access.membership.tenant.name)
+        for item in items
+    ]
+
+
+@router.post(
+    "/refund-requests",
+    response_model=RefundRequestRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_refund_request(
+    payload: RefundRequestCreate,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("workspace.view"))],
+) -> RefundRequestRead:
+    query = select(PaymentTransaction).where(
+        PaymentTransaction.tenant_id == access.membership.tenant_id,
+        PaymentTransaction.provider == "paypal",
+        PaymentTransaction.transaction_type == "payment",
+        PaymentTransaction.status == "completed",
+    )
+    if payload.payment_transaction_id:
+        query = query.where(PaymentTransaction.id == payload.payment_transaction_id)
+    payment = db.scalar(query.order_by(PaymentTransaction.created_at.desc()))
+    if payment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No completed PayPal payment is available for a refund request.",
+        )
+    if (
+        payment.risk_status in {"refunded", "reversed", "disputed", "chargeback"}
+        or int(payment.refund_amount_cents or 0) > 0
+        or int(payment.chargeback_amount_cents or 0) > 0
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This PayPal payment has already been refunded, reversed, disputed or charged back.",
+        )
+
+    requests = db.scalars(
+        select(ApprovalRequest).where(
+            ApprovalRequest.tenant_id == access.membership.tenant_id,
+            ApprovalRequest.action_type == "billing.refund_request",
+            ApprovalRequest.status.in_(["pending", "approved", "processing"]),
+        )
+    ).all()
+    duplicate = next(
+        (
+            item
+            for item in requests
+            if str(dict(item.evidence or {}).get("payment_transaction_id") or "") == payment.id
+        ),
+        None,
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A refund request already exists for this payment.",
+        )
+
+    payment_metadata = dict(payment.transaction_metadata or {})
+    paypal_environment = str(payment_metadata.get("paypal_environment") or runtime_settings(db).paypal_environment)
+    if paypal_environment not in {"sandbox", "live"}:
+        paypal_environment = "sandbox"
+    item = ApprovalRequest(
+        tenant_id=access.membership.tenant_id,
+        requested_by_user_id=access.user.id,
+        requested_by_agent_id=None,
+        action_type="billing.refund_request",
+        risk_level="high",
+        status="pending",
+        title=f"Refund request for PayPal payment {payment.provider_transaction_id}",
+        summary=payload.reason.strip(),
+        evidence={
+            "payment_transaction_id": payment.id,
+            "provider_transaction_id": payment.provider_transaction_id,
+            "provider_subscription_id": payment.provider_subscription_id,
+            "amount_cents": payment.gross_amount_cents,
+            "currency": payment.currency,
+            "paypal_environment": paypal_environment,
+            "reason": payload.reason.strip(),
+            "refund_policy": "manual_owner_review_required",
+            "automatic_refund": False,
+        },
+        required_permission="billing.manage",
+        resolution_note="",
+    )
+    db.add(item)
+    db.flush()
+    record_audit_event(
+        db,
+        tenant_id=access.membership.tenant_id,
+        actor_user_id=access.user.id,
+        action="billing.refund.requested",
+        resource_type="approval_request",
+        resource_id=item.id,
+        metadata={
+            "payment_transaction_id": payment.id,
+            "provider_transaction_id": payment.provider_transaction_id,
+            "automatic_refund": False,
+        },
+    )
+    db.commit()
+    return serialize_refund_request(item, tenant_name=access.membership.tenant.name)
 
 
 @router.get("/checkout/paypal/sdk-config", response_model=PayPalSdkConfigRead)
@@ -720,17 +874,28 @@ def cancel_paypal_subscription(
     )
     if subscription is None or not subscription.provider_subscription_id:
         raise HTTPException(status_code=404, detail="PayPal subscription not found")
+    client = PayPalClient(settings)
     try:
-        PayPalClient(settings).cancel_subscription(
+        authoritative = client.get_subscription(subscription.provider_subscription_id)
+        sync_subscription_billing_period(subscription, authoritative)
+        if subscription.entitlement_verified_at is not None and subscription.current_period_end is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The paid-period end could not be verified. Cancellation was not submitted; owner review is required.",
+            )
+        client.cancel_subscription(
             subscription_id=subscription.provider_subscription_id,
             reason=payload.reason,
         )
     except PayPalBillingError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    # Do not immediately revoke. The verified cancellation webhook is authoritative.
+    # Cancellation stops future renewal. It is not an automatic refund, and verified paid
+    # access remains available through the stored current_period_end.
     subscription.cancel_at_period_end = True
     metadata = dict(subscription.subscription_metadata or {})
     metadata["cancellation_requested_at"] = datetime.now(UTC).isoformat()
+    metadata["automatic_refund"] = False
+    metadata["access_until"] = subscription.current_period_end.isoformat() if subscription.current_period_end else None
     subscription.subscription_metadata = metadata
     record_audit_event(
         db,
@@ -739,14 +904,18 @@ def cancel_paypal_subscription(
         action="billing.paypal.cancellation_requested",
         resource_type="tenant_subscription",
         resource_id=subscription.id,
-        metadata={"entitlements_changed_before_webhook": False},
+        metadata={
+            "entitlements_changed_before_webhook": False,
+            "automatic_refund": False,
+            "access_until": subscription.current_period_end.isoformat() if subscription.current_period_end else None,
+        },
     )
     db.commit()
     return PayPalSubscriptionActionRead(
         accepted=True,
         provider_subscription_id=subscription.provider_subscription_id,
-        status="cancellation_requested",
-        message="Cancellation was submitted. Access changes only after the verified PayPal lifecycle event.",
+        status="cancel_at_period_end",
+        message="Renewal was cancelled. No automatic refund was issued; verified access continues through the paid period end.",
     )
 
 
@@ -1093,6 +1262,7 @@ async def paypal_webhook(request: Request, db: DbSession) -> PayPalWebhookAck:
             processing_status=f"{event.processing_status}:{str(exc)[:80]}",
         )
 
+    sync_subscription_billing_period(context.subscription, context.authoritative_subscription)
     event, subscription = process_verified_subscription_event(
         db,
         provider="paypal",

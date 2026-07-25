@@ -441,14 +441,39 @@ class PayPalClient:
             raw=payload,
         )
 
-    def cancel_subscription(self, *, subscription_id: str, reason: str) -> None:
+    def cancel_subscription(
+        self,
+        *,
+        subscription_id: str,
+        reason: str,
+        request_id: str | None = None,
+    ) -> None:
         cleaned = subscription_id.strip()
         if not cleaned:
             raise PayPalBillingError("PayPal subscription ID is required")
         self._post(
             f"/v1/billing/subscriptions/{cleaned}/cancel",
-            request_id=str(uuid.uuid4()),
+            request_id=request_id or str(uuid.uuid4()),
             json={"reason": reason[:128] or "Customer requested cancellation"},
+        )
+
+    def refund_sale(
+        self,
+        *,
+        sale_id: str,
+        request_id: str,
+        description: str = "AK World owner approved refund",
+    ) -> dict[str, Any]:
+        cleaned = sale_id.strip()
+        if not cleaned or len(cleaned) > 200 or any(
+            not (character.isalnum() or character in {"-", "_"})
+            for character in cleaned
+        ):
+            raise PayPalBillingError("A valid PayPal sale transaction ID is required")
+        return self._post(
+            f"/v1/payments/sale/{cleaned}/refund",
+            request_id=request_id[:78],
+            json={"description": description[:255]},
         )
 
     def verify_webhook(self, *, headers: Mapping[str, str], event: dict[str, Any]) -> bool:

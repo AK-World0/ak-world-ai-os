@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -14,7 +15,7 @@ from app.services.ai_gateway import ensure_ai_catalog
 from app.services.bootstrap import ensure_permission_catalog
 from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscription
 
-ASTRA_PLAN_CODES = {"astra_free", "astra_pro", "astra_max"}
+ASTRA_PLAN_CODES = {"astra_free", "astra_pro", "astra_max", "astra_business_os"}
 ASTRA_GUEST_TENANT_SLUG = "astra-public-guest"
 ASTRA_ACTIVE_SUBSCRIPTION_STATUSES = {"active", "trialing"}
 
@@ -25,6 +26,7 @@ ASTRA_PERMISSION_CODES = {
     "projects.view",
     "projects.manage",
     "brain.retrieve",
+    "billing.manage",
 }
 
 
@@ -54,6 +56,41 @@ def _astra_membership(db: Session, user_id: str) -> Membership | None:
         )
         .order_by(Membership.created_at.asc())
     )
+
+
+
+
+def _grant_platform_owner_astra_access(
+    db: Session,
+    *,
+    user: User,
+    membership: Membership,
+) -> Membership:
+    if not user.is_platform_admin:
+        return membership
+    subscription = ensure_tenant_subscription(
+        db,
+        tenant_id=membership.tenant_id,
+        plan_code="astra_business_os",
+        status="active",
+        provider="manual",
+        billing_cycle="manual",
+        force_plan=True,
+    )
+    subscription.provider = "manual"
+    subscription.status = "active"
+    subscription.billing_cycle = "manual"
+    subscription.cancel_at_period_end = False
+    subscription.entitlement_verified_at = datetime.now(UTC)
+    subscription.risk_status = "normal"
+    subscription.subscription_metadata = {
+        **dict(subscription.subscription_metadata or {}),
+        "source": "platform_owner_no_purchase",
+        "subscription_purchase_required": False,
+        "owner_user_id": user.id,
+    }
+    db.flush()
+    return membership
 
 
 def ensure_astra_guest_tenant(db: Session) -> Tenant:
@@ -115,7 +152,9 @@ def ensure_astra_personal_workspace(db: Session, user: User) -> Membership:
     if existing is not None:
         ensure_astra_runtime_policy(db, existing.tenant)
         _sync_astra_role_permissions(db, existing)
-        return existing
+        return _grant_platform_owner_astra_access(
+            db, user=user, membership=existing
+        )
 
     ensure_plan_catalog(db)
     tenant = Tenant(
@@ -162,7 +201,9 @@ def ensure_astra_personal_workspace(db: Session, user: User) -> Membership:
 
     membership.tenant = tenant
     membership.role = role
-    return membership
+    return _grant_platform_owner_astra_access(
+        db, user=user, membership=membership
+    )
 
 
 def random_unusable_password_hash() -> str:

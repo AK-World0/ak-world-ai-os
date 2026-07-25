@@ -148,6 +148,23 @@ def resolve_paypal_subscription_id(db: Session, payload: dict[str, Any]) -> str 
     return None
 
 
+def sync_subscription_billing_period(
+    subscription: TenantSubscription,
+    authoritative_subscription: dict[str, Any],
+) -> None:
+    """Persist PayPal's authoritative paid-period boundaries when available."""
+    billing_info = authoritative_subscription.get("billing_info")
+    if not isinstance(billing_info, dict):
+        return
+    last_payment = billing_info.get("last_payment")
+    period_start = parse_datetime(last_payment.get("time")) if isinstance(last_payment, dict) else None
+    period_end = parse_datetime(billing_info.get("next_billing_time"))
+    if period_start is not None:
+        subscription.current_period_start = period_start
+    if period_end is not None:
+        subscription.current_period_end = period_end
+
+
 def paypal_transaction_id(payload: dict[str, Any]) -> str:
     resource = paypal_resource(payload)
     resource_id = str(resource.get("id") or "").strip()
@@ -398,6 +415,7 @@ def record_payment_transaction(
     status: str,
     risk_status: str,
     money: MoneyEvidence | None = None,
+    settings: Settings | None = None,
 ) -> PaymentTransaction:
     provider_transaction_id = paypal_transaction_id(payload)
     if not provider_transaction_id:
@@ -442,6 +460,7 @@ def record_payment_transaction(
         settlement_status="unsettled",
         transaction_metadata={
             "provider_event_type": str(payload.get("event_type") or ""),
+            "paypal_environment": (settings or runtime_settings(db)).paypal_environment,
             "merchant_match_required": True,
             "raw_payload_persisted": False,
         },
@@ -503,6 +522,7 @@ def handle_paypal_transaction_event(
 
     if provider_event_type in PAYPAL_COMPLETED_EVENTS:
         money = validate_completed_payment(context=context, payload=payload, settings=config)
+        sync_subscription_billing_period(context.subscription, context.authoritative_subscription)
         event, subscription = process_verified_subscription_event(
             db,
             provider="paypal",
@@ -523,6 +543,7 @@ def handle_paypal_transaction_event(
             status="completed",
             risk_status=risk_status,
             money=money,
+            settings=config,
         )
         if risk_status in {"review_required", "blocked"}:
             subscription.status = "suspended"
@@ -581,6 +602,7 @@ def handle_paypal_transaction_event(
         transaction_type=transaction_type,
         status="completed",
         risk_status=risk_status,
+        settings=config,
     )
     if subscription is not None:
         subscription.status = "suspended"

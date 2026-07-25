@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -204,6 +205,13 @@ def bootstrap_tenant_001(
         )
         db.add(user)
         db.flush()
+    else:
+        # The configured AK World owner must remain the platform administrator even
+        # when the user row existed before bootstrap or was first linked by Google.
+        user.is_active = True
+        user.is_platform_admin = True
+        if not user.full_name.strip():
+            user.full_name = admin_name.strip() or "AK World Owner"
 
     membership = db.scalar(
         select(Membership).where(Membership.tenant_id == tenant.id, Membership.user_id == user.id)
@@ -221,7 +229,7 @@ def bootstrap_tenant_001(
         membership.status = "active"
 
     ensure_plan_catalog(db)
-    ensure_tenant_subscription(
+    owner_subscription = ensure_tenant_subscription(
         db,
         tenant_id=tenant.id,
         plan_code="enterprise",
@@ -230,6 +238,18 @@ def bootstrap_tenant_001(
         billing_cycle="manual",
         force_plan=True,
     )
+    owner_subscription.provider = "manual"
+    owner_subscription.status = "active"
+    owner_subscription.billing_cycle = "manual"
+    owner_subscription.cancel_at_period_end = False
+    owner_subscription.entitlement_verified_at = datetime.now(UTC)
+    owner_subscription.risk_status = "normal"
+    owner_subscription.subscription_metadata = {
+        **dict(owner_subscription.subscription_metadata or {}),
+        "source": "ak_world_platform_owner",
+        "subscription_purchase_required": False,
+        "owner_email": normalized_email,
+    }
     ensure_ai_catalog(db, tenant)
     ensure_provider_catalog(db)
     ensure_prompt_template_catalog(db, tenant)

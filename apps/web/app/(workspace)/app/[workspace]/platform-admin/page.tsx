@@ -17,7 +17,10 @@ import type {
   CommercialPayPalBootstrapRead,
   CommercialSecretStateRead,
   CommercialSettlementRead,
+  LiveAcceptanceRead,
+  OwnerAccountRead,
   PlatformTenantRead,
+  RefundRequestRead,
   SubscriptionEventRead,
   SubscriptionPlanRead
 } from "../../../../../lib/api-types";
@@ -100,6 +103,9 @@ export default function PlatformAdminPage() {
   const [tenants, setTenants] = useState<PlatformTenantRead[]>([]);
   const [events, setEvents] = useState<SubscriptionEventRead[]>([]);
   const [health, setHealth] = useState<CommercialSystemHealthRead | null>(null);
+  const [ownerAccount, setOwnerAccount] = useState<OwnerAccountRead | null>(null);
+  const [refundRequests, setRefundRequests] = useState<RefundRequestRead[]>([]);
+  const [liveAcceptance, setLiveAcceptance] = useState<LiveAcceptanceRead | null>(null);
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -127,7 +133,10 @@ export default function PlatformAdminPage() {
         riskRows,
         tenantRows,
         eventRows,
-        healthRow
+        healthRow,
+        ownerAccountRow,
+        refundRequestRows,
+        liveAcceptanceRow
       ] = await Promise.all([
         apiFetch<CommercialOverviewRead>(`${commercialBase}/overview`),
         apiFetch<CommercialRuntimeRead>(`${commercialBase}/runtime`),
@@ -141,7 +150,10 @@ export default function PlatformAdminPage() {
         apiFetch<CommercialFraudRiskRead[]>(`${commercialBase}/risks?limit=100`),
         apiFetch<PlatformTenantRead[]>(`${billingBase}/admin/tenants`),
         apiFetch<SubscriptionEventRead[]>(`${billingBase}/admin/events?limit=50`),
-        apiFetch<CommercialSystemHealthRead>(`${commercialBase}/health`)
+        apiFetch<CommercialSystemHealthRead>(`${commercialBase}/health`),
+        apiFetch<OwnerAccountRead>(`${commercialBase}/owner-account`),
+        apiFetch<RefundRequestRead[]>(`${commercialBase}/refund-requests?limit=100`),
+        apiFetch<LiveAcceptanceRead>(`${commercialBase}/paypal/live-acceptance`)
       ]);
       setOverview(overviewRow);
       setRuntime(runtimeRow);
@@ -156,6 +168,9 @@ export default function PlatformAdminPage() {
       setTenants(tenantRows);
       setEvents(eventRows);
       setHealth(healthRow);
+      setOwnerAccount(ownerAccountRow);
+      setRefundRequests(refundRequestRows);
+      setLiveAcceptance(liveAcceptanceRow);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load the owner control center.");
     } finally {
@@ -339,6 +354,26 @@ export default function PlatformAdminPage() {
     }, "Fraud-risk review saved.");
   }
 
+  async function verifySandboxAcceptance() {
+    await perform("live-acceptance", async () => {
+      await apiFetch<LiveAcceptanceRead>(`${commercialBase}/paypal/live-acceptance`, { method: "POST" });
+    }, "Verified Sandbox buyer payment found. PayPal Live switch is now unlocked for controlled activation.");
+  }
+
+  async function reviewRefund(item: RefundRequestRead, decision: "approve" | "reject") {
+    const actionLabel = decision === "approve" ? "approve and issue the full PayPal refund" : "reject this refund request";
+    if (!window.confirm(`Are you sure you want to ${actionLabel}?`)) return;
+    const defaultNote = decision === "approve" ? "Reviewed and approved by AK World platform owner" : "Reviewed and rejected by AK World platform owner";
+    const note = window.prompt("Owner review note:", defaultNote);
+    if (!note || note.trim().length < 3) return;
+    await perform(`refund:${item.id}`, async () => {
+      await apiFetch<RefundRequestRead>(`${commercialBase}/refund-requests/${item.id}/review`, {
+        method: "POST",
+        body: JSON.stringify({ decision, note: note.trim() })
+      });
+    }, decision === "approve" ? "Full PayPal refund issued and paid access suspended." : "Refund request rejected.");
+  }
+
   async function updateTenant(item: PlatformTenantRead, planCode: string, status: string) {
     await perform(`tenant:${item.id}`, async () => {
       await apiFetch<PlatformTenantRead>(`${billingBase}/admin/tenants/${item.id}/subscription`, {
@@ -390,6 +425,29 @@ export default function PlatformAdminPage() {
     <SectionTabs tab={tab} onChange={setTab} />
 
     {tab === "overview" && overview ? <>
+      <Card>
+        <CardHeader title="Platform owner access" description="Owner authorization is independent from customer subscriptions." />
+        <div className="grid gap-4 p-5 md:grid-cols-2 xl:grid-cols-4">
+          <div><p className="text-xs uppercase text-[var(--text-tertiary)]">Owner email</p><p className="mt-1 font-bold">{ownerAccount?.email ?? "Not found"}</p></div>
+          <div><p className="text-xs uppercase text-[var(--text-tertiary)]">Admin status</p><Badge tone={ownerAccount?.is_platform_admin ? "success" : "danger"}>{ownerAccount?.is_platform_admin ? "Full platform admin" : "Attention"}</Badge></div>
+          <div><p className="text-xs uppercase text-[var(--text-tertiary)]">Astra owner plan</p><p className="mt-1 font-bold">{ownerAccount?.astra_plan_code ?? "Missing"}</p></div>
+          <div><p className="text-xs uppercase text-[var(--text-tertiary)]">Subscription purchase</p><Badge tone={ownerAccount && !ownerAccount.subscription_purchase_required ? "success" : "danger"}>{ownerAccount && !ownerAccount.subscription_purchase_required ? "Not required" : "Attention"}</Badge></div>
+        </div>
+        <div className="border-t border-[var(--border-subtle)] p-4">
+          <Badge tone={ownerAccount?.access_status === "ready" ? "success" : "warning"}>{ownerAccount?.access_status === "ready" ? "Owner access ready" : "Owner access needs attention"}</Badge>
+          <span className="ml-2 text-xs text-[var(--text-secondary)]">Internal plan: {ownerAccount?.internal_workspace_plan ?? "missing"} · Astra workspace: {ownerAccount?.astra_workspace_slug ?? "missing"}</span>
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader title="PayPal Live safety lock" description="Live cannot be selected until the system finds a real fake-money Sandbox buyer approval followed by a verified completed-payment webhook." action={<Button size="sm" variant="secondary" onClick={() => void verifySandboxAcceptance()} disabled={Boolean(liveAcceptance?.unlocked) || acting === "live-acceptance"}>{liveAcceptance?.unlocked ? "Live unlocked" : acting === "live-acceptance" ? "Checking..." : "Verify Sandbox acceptance"}</Button>} />
+        <div className="flex flex-col gap-2 p-5 text-sm text-[var(--text-secondary)] md:flex-row md:items-center md:justify-between">
+          <p>{liveAcceptance?.message ?? "Loading acceptance status..."}</p>
+          <Badge tone={liveAcceptance?.unlocked ? "success" : "warning"}>{liveAcceptance?.unlocked ? "Unlocked" : "Locked"}</Badge>
+        </div>
+        {liveAcceptance?.provider_transaction_id ? <p className="border-t border-[var(--border-subtle)] p-4 text-xs text-[var(--text-tertiary)]">Sandbox transaction: {liveAcceptance.provider_transaction_id} · verified {dateLabel(liveAcceptance.verified_at)}</p> : null}
+      </Card>
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard label="Gross revenue" value={money(overview.metrics.gross_revenue_cents, overview.metrics.currency)} note={`${overview.metrics.transaction_count} recorded transactions`} />
         <MetricCard label="Net received" value={money(overview.metrics.net_received_cents, overview.metrics.currency)} note={`PayPal fees ${money(overview.metrics.paypal_fees_cents, overview.metrics.currency)}`} />
@@ -409,6 +467,7 @@ export default function PlatformAdminPage() {
               ["PayPal credentials", overview.readiness.paypal_credentials_configured],
               ["PayPal merchant ID", overview.readiness.paypal_merchant_id_configured],
               ["PayPal plan mappings", overview.readiness.paypal_plan_count >= 3],
+              ["Sandbox external acceptance", Boolean(liveAcceptance?.unlocked)],
               ["Verified webhook gate", overview.readiness.webhook_verification_ready],
               ["Google OAuth", overview.readiness.google_auth_configured],
               ["Cloudflare Turnstile", overview.readiness.turnstile_configured],
@@ -453,6 +512,27 @@ export default function PlatformAdminPage() {
     </> : null}
 
     {tab === "billing" ? <>
+      <Card>
+        <CardHeader title="Customer refund requests" description="Cancellation stops future renewal but never returns money automatically. Only the platform owner can approve a full PayPal refund." action={<Badge tone={refundRequests.some((item) => item.status === "pending" || item.status === "failed") ? "warning" : "success"}>{refundRequests.filter((item) => item.status === "pending" || item.status === "failed").length} need review</Badge>} />
+        <div className="max-h-[560px] divide-y divide-[var(--border-subtle)] overflow-auto">
+          {refundRequests.length ? refundRequests.map((item) => <div key={item.id} className="p-5">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+              <div>
+                <div className="flex flex-wrap items-center gap-2"><p className="font-bold">{item.tenant_name ?? item.tenant_id}</p><Badge tone={statusTone(item.status)}>{item.status}</Badge><Badge>{item.paypal_environment}</Badge></div>
+                <p className="mt-2 text-sm text-[var(--text-secondary)]">{item.reason}</p>
+                <p className="mt-2 text-xs text-[var(--text-tertiary)]">{money(item.amount_cents, item.currency)} · PayPal sale {item.provider_transaction_id} · requested {dateLabel(item.created_at)}</p>
+                {item.owner_note ? <p className="mt-2 text-xs text-[var(--text-secondary)]">Owner note: {item.owner_note}</p> : null}
+                {item.provider_refund_id ? <p className="mt-1 text-xs text-[var(--text-tertiary)]">Refund ID: {item.provider_refund_id} · {item.provider_refund_state ?? "submitted"}</p> : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" disabled={!["pending", "failed"].includes(item.status) || acting === `refund:${item.id}`} onClick={() => void reviewRefund(item, "reject")}>Reject</Button>
+                <Button size="sm" variant="danger" disabled={!["pending", "failed"].includes(item.status) || acting === `refund:${item.id}`} onClick={() => void reviewRefund(item, "approve")}>{acting === `refund:${item.id}` ? "Processing..." : "Approve full refund"}</Button>
+              </div>
+            </div>
+          </div>) : <p className="p-5 text-sm text-[var(--text-secondary)]">No customer refund requests have been submitted.</p>}
+        </div>
+      </Card>
+
       <Card>
         <CardHeader
           title={`Astra launch plans · ${runtime?.paypal_environment ?? "sandbox"}`}

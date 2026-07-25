@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import select
@@ -108,3 +108,30 @@ def test_billing_webhook_exception_uses_dispute_aware_subscription_resolution() 
     repo_root = Path(__file__).resolve().parents[3]
     route = (repo_root / "apps/api/app/api/routes/billing.py").read_text(encoding="utf-8")
     assert "resolve_paypal_subscription_id(db, payload)" in route
+
+
+def test_cancel_at_period_end_expires_only_after_verified_paid_term() -> None:
+    with SessionLocal() as db:
+        tenant = db.scalar(select(Tenant).where(Tenant.slug == "ak-world"))
+        assert tenant is not None
+        plans = ensure_plan_catalog(db)
+        subscription = db.scalar(
+            select(TenantSubscription).where(TenantSubscription.tenant_id == tenant.id)
+        )
+        assert subscription is not None
+        subscription.plan_id = plans["astra_business_os"].id
+        subscription.provider = "paypal"
+        subscription.status = "active"
+        subscription.risk_status = "normal"
+        subscription.entitlement_verified_at = datetime.now(UTC)
+        subscription.cancel_at_period_end = True
+        subscription.current_period_end = datetime.now(UTC) + timedelta(days=7)
+        db.flush()
+
+        active = get_entitlement_snapshot(db, tenant.id)
+        assert "ai_workspace" in active.allowed_modules
+
+        subscription.current_period_end = datetime.now(UTC) - timedelta(seconds=1)
+        db.flush()
+        expired = get_entitlement_snapshot(db, tenant.id)
+        assert expired.allowed_modules == {"home", "billing", "governance"}

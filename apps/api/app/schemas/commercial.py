@@ -294,3 +294,29 @@ class CommercialAuditEntry(BaseModel):
     resource_id: str | None
     created_at: datetime
     metadata: dict[str, Any]
+
+
+class RefundRequestReview(BaseModel):
+    decision: Literal["approve", "reject"]
+    note: str = Field(min_length=3, max_length=1000)
+
+
+class OwnerAccountRead(BaseModel):
+    email: str
+    full_name: str
+    is_active: bool
+    is_platform_admin: bool
+    owner_membership_active: bool
+    internal_workspace_plan: str | None
+    astra_workspace_slug: str | None
+    astra_plan_code: str | None
+    subscription_purchase_required: bool
+    access_status: str
+
+
+class LiveAcceptanceRead(BaseModel):
+    unlocked: bool
+    provider_transaction_id: str | None = None
+    provider_subscription_id: str | None = None
+    verified_at: datetime | None = None
+    message: str

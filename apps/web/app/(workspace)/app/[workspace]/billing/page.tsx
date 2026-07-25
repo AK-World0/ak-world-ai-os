@@ -12,7 +12,7 @@ import { Badge, Button, Card, CardHeader, Input, Notice, Skeleton } from "@ak-wo
 import { useAuth } from "../../../../../components/auth/auth-provider";
 import { apiFetch } from "../../../../../lib/api-client";
 import { moduleLabel } from "../../../../../lib/entitlements";
-import type { BillingSummaryRead, PayPalCheckoutRead, SubscriptionPlanRead, WorkspaceSummary } from "../../../../../lib/api-types";
+import type { BillingSummaryRead, RefundRequestRead, SubscriptionPlanRead, WorkspaceSummary } from "../../../../../lib/api-types";
 
 function priceLabel(cents: number | null, cycle: "month" | "year") {
   if (cents == null) return "Pricing to be configured";
@@ -27,6 +27,8 @@ export default function BillingPage() {
 
   const [summary, setSummary] = useState<BillingSummaryRead | null>(null);
   const [plans, setPlans] = useState<SubscriptionPlanRead[]>([]);
+  const [refundRequests, setRefundRequests] = useState<RefundRequestRead[]>([]);
+  const [refundReason, setRefundReason] = useState("");
   const [loading, setLoading] = useState(true);
   const [acting, setActing] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -44,12 +46,14 @@ export default function BillingPage() {
     setLoading(true);
     setError(null);
     try {
-      const [summaryValue, planValues] = await Promise.all([
+      const [summaryValue, planValues, refundRows] = await Promise.all([
         apiFetch<BillingSummaryRead>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/summary`),
-        apiFetch<SubscriptionPlanRead[]>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/plans`)
+        apiFetch<SubscriptionPlanRead[]>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/plans`),
+        apiFetch<RefundRequestRead[]>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/refund-requests`)
       ]);
       setSummary(summaryValue);
       setPlans(planValues);
+      setRefundRequests(refundRows);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load subscription details.");
     } finally {
@@ -83,21 +87,50 @@ export default function BillingPage() {
     }
   }
 
-  async function beginPaypalCheckout(planCode: string, billingCycle: "monthly" | "annual" = "monthly") {
-    setActing(`paypal-${planCode}-${billingCycle}`);
+  function beginPaypalCheckout() {
+    window.location.assign("https://astraai.pro");
+  }
+
+  async function cancelSubscription() {
+    if (!summary?.subscription?.provider_subscription_id) return;
+    if (!window.confirm("Cancel future renewals? This does not automatically refund the current paid period.")) return;
+    setActing("cancel-subscription");
     setMessage(null);
     setError(null);
     try {
-      const checkout = await apiFetch<PayPalCheckoutRead>(
-        `/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/checkout/paypal`,
-        {
-          method: "POST",
-          body: JSON.stringify({ plan_code: planCode, billing_cycle: billingCycle })
-        }
-      );
-      window.location.assign(checkout.approval_url);
+      await apiFetch(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/subscription/paypal/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ reason: "Customer requested cancellation from billing dashboard" })
+      });
+      await load();
+      setMessage("Future renewal cancelled. No automatic refund was issued; access continues through the verified paid period end.");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to start PayPal checkout.");
+      setError(caught instanceof Error ? caught.message : "Unable to cancel the subscription.");
+    } finally {
+      setActing(null);
+    }
+  }
+
+  async function submitRefundRequest() {
+    const reason = refundReason.trim();
+    if (reason.length < 10) {
+      setError("Please explain the refund request in at least 10 characters.");
+      return;
+    }
+    setActing("refund-request");
+    setMessage(null);
+    setError(null);
+    try {
+      await apiFetch<RefundRequestRead>(`/api/backend/api/v1/workspaces/${encodeURIComponent(workspace)}/billing/refund-requests`, {
+        method: "POST",
+        body: JSON.stringify({ reason })
+      });
+      setRefundReason("");
+      await load();
+      setMessage("Refund request submitted for manual owner review. No refund was issued automatically.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Unable to submit the refund request.");
+    } finally {
       setActing(null);
     }
   }
@@ -149,6 +182,10 @@ export default function BillingPage() {
 
       {message ? <Notice tone="success" icon={<CheckCircle size={19} />} title="Saved">{message}</Notice> : null}
       {error ? <Notice tone="danger" icon={<WarningCircle size={19} />} title="Action failed">{error}</Notice> : null}
+
+      {user.is_platform_admin ? <Notice tone="info" title="Platform owner access">
+        {user.email} is a platform administrator. No customer subscription purchase is required for owner access.
+      </Notice> : null}
 
       <div className="grid gap-4 md:grid-cols-3">
         <Card className="p-5">
@@ -203,14 +240,50 @@ export default function BillingPage() {
                   <Button
                     className="mt-4 w-full"
                     disabled={!summary?.live_checkout_available || acting === `paypal-${plan.code}-monthly`}
-                    onClick={() => void beginPaypalCheckout(plan.code, "monthly")}
+                    onClick={() => beginPaypalCheckout()}
                   >
-                    {acting === `paypal-${plan.code}-monthly` ? "Opening PayPal..." : summary?.live_checkout_available ? "Subscribe with PayPal" : "PayPal setup pending"}
+                    {summary?.live_checkout_available ? "Open secure checkout" : "PayPal setup pending"}
                   </Button>
                 )}
               </div>
             );
           })}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader title="Cancellation & refund policy" description="Cancellation and refund are separate actions." />
+        <div className="grid gap-5 p-5 lg:grid-cols-2">
+          <div className="space-y-3 text-sm leading-6 text-[var(--text-secondary)]">
+            <p><strong className="text-[var(--text-primary)]">Cancel renewal:</strong> future automatic charges stop. The payment already made is not automatically returned, and verified access continues through the paid period end.</p>
+            <Button
+              variant="secondary"
+              disabled={!summary?.subscription?.provider_subscription_id || summary?.subscription?.cancel_at_period_end || acting === "cancel-subscription"}
+              onClick={() => void cancelSubscription()}
+            >
+              {summary?.subscription?.cancel_at_period_end ? "Renewal already cancelled" : acting === "cancel-subscription" ? "Cancelling..." : "Cancel future renewal"}
+            </Button>
+            {summary?.subscription?.current_period_end ? <p className="text-xs text-[var(--text-tertiary)]">Paid access period ends: {new Date(summary.subscription.current_period_end).toLocaleString()}</p> : null}
+          </div>
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Request refund:</strong> the platform owner reviews the request before any full refund is sent through PayPal.</p>
+            <textarea
+              className="min-h-28 w-full rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--surface)] p-3 text-sm"
+              placeholder="Explain why you are requesting a refund"
+              value={refundReason}
+              maxLength={1000}
+              onChange={(event) => setRefundReason(event.target.value)}
+            />
+            <Button disabled={acting === "refund-request"} onClick={() => void submitRefundRequest()}>
+              {acting === "refund-request" ? "Submitting..." : "Submit refund request"}
+            </Button>
+          </div>
+        </div>
+        <div className="border-t border-[var(--border-subtle)]">
+          {refundRequests.length ? refundRequests.map((item) => <div key={item.id} className="flex flex-col gap-2 border-b border-[var(--border-subtle)] p-4 text-sm last:border-b-0 md:flex-row md:items-center md:justify-between">
+            <div><p className="font-semibold">{new Intl.NumberFormat("en-US", { style: "currency", currency: item.currency }).format(item.amount_cents / 100)} refund request</p><p className="text-xs text-[var(--text-secondary)]">{item.reason}</p>{item.owner_note ? <p className="mt-1 text-xs text-[var(--text-tertiary)]">Owner note: {item.owner_note}</p> : null}</div>
+            <Badge tone={item.status === "approved" ? "success" : item.status === "rejected" || item.status === "failed" ? "danger" : "warning"}>{item.status}</Badge>
+          </div>) : <p className="p-4 text-sm text-[var(--text-secondary)]">No refund requests submitted.</p>}
         </div>
       </Card>
 
