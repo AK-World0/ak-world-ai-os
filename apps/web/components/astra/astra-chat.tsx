@@ -893,8 +893,10 @@ export function AstraChat() {
         // Progress is supplemental; the primary response request remains authoritative.
       }
     };
-    void poll();
-    runPollRef.current = window.setInterval(() => void poll(), 220);
+    runPollRef.current = window.setTimeout(() => {
+      void poll();
+      runPollRef.current = window.setInterval(() => void poll(), 900);
+    }, 320);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -2233,7 +2235,7 @@ export function AstraChat() {
               <div className={styles.threadMessages}>
                 {messages.map((message, index) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
-                  <div>{message.role === "assistant" ? <strong>Astra AI</strong> : null}
+                  <div>{message.role === "assistant" ? <span className={styles.assistantLabel}>Astra AI</span> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
                     {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
@@ -2241,7 +2243,7 @@ export function AstraChat() {
                 {sending ? <article className={styles.assistantMessage}>
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
-                    <strong>Astra AI</strong>
+                    <span className={styles.assistantLabel}>Astra AI</span>
                     <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Astra is preparing your answer…</b></div></div>
                     {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}

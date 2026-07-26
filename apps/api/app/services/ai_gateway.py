@@ -976,10 +976,19 @@ def execute_safe_text_analysis(
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     candidates = select_route_candidates(db, tenant_id=tenant_id, task_type=task_type)
     plan_code = current_plan_code(db, tenant_id)
+    settings = runtime_settings(db)
+    excluded_provider_keys = {
+        str(value).strip()
+        for value in ((request_metadata or {}).get("excluded_provider_keys") or [])
+        if str(value).strip()
+    }
     errors: list[str] = []
     for index, candidate in enumerate(candidates):
         _policy, _model, provider = candidate
-        if plan_code == "astra_free" and provider.provider_key == "zen-adapter" and get_settings().zen_free_public_coding_only:
+        if provider.provider_key in excluded_provider_keys:
+            errors.append(f"{provider.provider_key}: skipped by governed quality retry")
+            continue
+        if plan_code == "astra_free" and provider.provider_key == "zen-adapter" and settings.zen_free_public_coding_only:
             if not _zen_free_request_allowed(
                 task_type=task_type,
                 request_metadata=request_metadata,
@@ -1004,7 +1013,7 @@ def execute_safe_text_analysis(
             if not allowed:
                 errors.append(f"{provider.provider_key}: {reason}")
                 continue
-            configured_ceiling = get_settings().astra_free_openai_request_cost_ceiling_microusd
+            configured_ceiling = settings.astra_free_openai_request_cost_ceiling_microusd
             effective_ceiling = configured_ceiling if effective_ceiling is None else min(effective_ceiling, configured_ceiling)
         attempt_key = idempotency_key if index == 0 else (f"{(idempotency_key or 'astra')[:140]}-fallback-{index}"[:180])
         attempt_metadata = {

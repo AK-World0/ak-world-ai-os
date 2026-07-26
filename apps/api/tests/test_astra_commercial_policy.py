@@ -52,3 +52,10 @@ def test_heavy_free_request_becomes_blueprint_instead_of_full_execution() -> Non
         attachment_count=0,
         use_company_brain=False,
     )
+
+
+def test_language_detection_handles_real_short_roman_urdu_chat() -> None:
+    assert detect_language("acha bat sunu") == "roman_ur"
+    assert detect_language("roman urdu main answer dain") == "roman_ur"
+    assert detect_language("ham kia khe rhy or ap kia khe rhy") == "roman_ur"
+    assert detect_language("ham ny earthworm ka faida tu pocha nai") == "roman_ur"
