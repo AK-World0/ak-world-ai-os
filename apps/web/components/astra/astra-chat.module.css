@@ -2560,77 +2560,97 @@
   }
 }
 
-/* AK_WORLD_COMPACT_WELCOME_30S_V1 */
+/* AK_WORLD_MOBILE_WELCOME_INTERACTION_SAFE_V2 */
 .welcomeBrandCard {
   position: fixed;
-  top: 74px;
+  top: 70px;
   left: 50%;
   z-index: 120;
-  width: min(520px, calc(100vw - 32px));
+  width: min(450px, calc(100vw - 24px));
+  max-height: min(108px, calc(100vh - 150px));
   margin: 0;
-  padding: 10px 12px;
+  padding: 8px 10px;
   align-items: center;
-  gap: 10px;
-  border-radius: 14px;
-  box-shadow: 0 10px 28px rgba(38, 35, 31, 0.11);
+  gap: 8px;
+  overflow: hidden;
+  border-radius: 13px;
+  box-shadow: 0 9px 24px rgba(38, 35, 31, 0.10);
   pointer-events: none;
   transform: translateX(-50%);
-  animation: astraWelcomeAutoHide 30s ease forwards;
+  animation: astraWelcomeEnter 180ms ease-out both;
 }
 
 .welcomeBrandMark {
-  width: 32px;
-  height: 32px;
-  flex: 0 0 32px;
-  border-radius: 10px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 9px;
 }
 
 .welcomeBrandCard strong {
-  margin-bottom: 2px;
-  font-size: 13px;
+  margin-bottom: 1px;
+  font-size: 12.5px;
 }
 
 .welcomeBrandCard p {
-  font-size: 11.5px;
-  line-height: 1.42;
+  font-size: 10.5px;
+  line-height: 1.35;
 }
 
 .welcomeBrandCard small {
-  margin-top: 4px;
-  font-size: 10.5px;
+  margin-top: 3px;
+  font-size: 10px;
 }
 
-@keyframes astraWelcomeAutoHide {
-  0%,
-  94% {
-    opacity: 1;
-    visibility: visible;
-    transform: translate(-50%, 0);
+@keyframes astraWelcomeEnter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -8px);
   }
 
-  100% {
-    opacity: 0;
-    visibility: hidden;
-    transform: translate(-50%, -10px);
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
   }
 }
 
 @media (max-width: 640px) {
   .welcomeBrandCard {
-    top: 62px;
-    width: calc(100vw - 20px);
-    padding: 9px 10px;
-    gap: 8px;
+    top: 60px;
+    width: min(330px, calc(100vw - 16px));
+    max-height: 82px;
+    padding: 7px 8px;
+    gap: 7px;
+    border-radius: 12px;
   }
 
   .welcomeBrandMark {
-    width: 29px;
-    height: 29px;
-    flex-basis: 29px;
+    width: 26px;
+    height: 26px;
+    flex-basis: 26px;
   }
 
   .welcomeBrandCard p {
-    font-size: 10.5px;
-    line-height: 1.36;
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 10px;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .welcomeBrandCard small {
+    margin-top: 2px;
+    font-size: 9.5px;
+  }
+}
+
+@media (max-width: 380px) {
+  .welcomeBrandCard {
+    width: calc(100vw - 12px);
+  }
+
+  .welcomeBrandCard p {
+    display: none;
   }
 }

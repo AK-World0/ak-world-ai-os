@@ -627,6 +627,8 @@ export function AstraChat() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<UiMessage[]>([]);
   const [composer, setComposer] = useState("");
+  // AK_WORLD_MOBILE_WELCOME_INTERACTION_SAFE_V2
+  const [showWelcomeBrand, setShowWelcomeBrand] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [guestUsed, setGuestUsed] = useState(false);
@@ -694,6 +696,15 @@ export function AstraChat() {
   const liveAssistantMessageIdRef = useRef<string | null>(null);
   const liveTurnPersistedRef = useRef(false);
   const liveExecutionIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setShowWelcomeBrand(false),
+      30_000
+    );
+
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const loadConversations = useCallback(async (workspaceSlug: string) => {
     const items = await fetchJson<ConversationSummary[]>(
@@ -2174,21 +2185,23 @@ export function AstraChat() {
           </div>
         </header>
 
-        <section className={styles.welcomeBrandCard} aria-label="About Astra AI">
-          <span className={styles.welcomeBrandMark}><Sparkle size={18} weight="fill" /></span>
-          <div>
-            <strong>Welcome to Astra AI</strong>
-            <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
-            <small>How can I help you today?</small>
-          </div>
-        </section>
+        {showWelcomeBrand && !messages.length && !composer.trim() ? (
+          <section className={styles.welcomeBrandCard} aria-label="About Astra AI" role="status">
+            <span className={styles.welcomeBrandMark}><Sparkle size={18} weight="fill" /></span>
+            <div>
+              <strong>Welcome to Astra AI</strong>
+              <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
+              <small>How can I help you today?</small>
+            </div>
+          </section>
+        ) : null}
 
         <div className={`${styles.chatArea} ${messages.length ? styles.chatAreaActive : ""}`}>
           {!messages.length ? (
             <div className={styles.welcome}>
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
-                <textarea ref={composerRef} rows={3} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                <textarea ref={composerRef} rows={3} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
@@ -2227,7 +2240,7 @@ export function AstraChat() {
                 ["Learn", "Teach me a topic step by step."],
                 ["Code", "Help me plan or debug code carefully."],
                 ["Research", "Help me structure a research question and compare evidence."]
-              ].map(([label, prompt]) => <button type="button" key={label} onClick={() => setComposer(prompt)}>{label}</button>)}</div>
+              ].map(([label, prompt]) => <button type="button" key={label} onClick={() => { setShowWelcomeBrand(false); setComposer(prompt); }}>{label}</button>)}</div>
               {sessionStatus === "guest" ? <p className={styles.guestNote}>Your first real AI reply is free. Sign in to keep the conversation and receive a fresh daily Free AI allowance.</p> : null}
             </div>
           ) : (
@@ -2252,7 +2265,7 @@ export function AstraChat() {
                 <div ref={messagesEndRef} />
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
-                <textarea ref={composerRef} rows={2} value={composer} onChange={(event) => setComposer(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
+                <textarea ref={composerRef} rows={2} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.threadTools}>
