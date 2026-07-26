@@ -112,6 +112,7 @@ type AstraConfig = {
   registered_free_credits: number;
   credits_per_standard_response: number;
   free_daily_requests: number;
+  free_full_quality_requests: number;
   free_soft_upgrade_after: number;
   free_strong_upgrade_after: number;
   free_daily_website_analyses: number;
@@ -233,6 +234,39 @@ type UpgradeToast = {
   tier: "first" | "soft" | "strong" | "limit" | "power";
 };
 
+type GeneratedAsset = {
+  id: string;
+  filename: string;
+  content_type: string;
+  width: number;
+  height: number;
+  model?: string;
+  preview_path?: string;
+  download_path?: string;
+  expires_at?: string;
+};
+
+class AstraRequestError extends Error {
+  status: number;
+  code: string | null;
+  resetAt: string | null;
+  usage: AstraUsage | null;
+
+  constructor(message: string, options: {
+    status: number;
+    code?: string | null;
+    resetAt?: string | null;
+    usage?: AstraUsage | null;
+  }) {
+    super(message);
+    this.name = "AstraRequestError";
+    this.status = options.status;
+    this.code = options.code ?? null;
+    this.resetAt = options.resetAt ?? null;
+    this.usage = options.usage ?? null;
+  }
+}
+
 type AstraRunEvent = {
   code: string;
   label: string;
@@ -274,6 +308,9 @@ type AstraUsage = {
   text_used: number;
   text_limit: number | null;
   text_remaining: number | null;
+  text_full_quality_limit: number | null;
+  text_full_quality_remaining: number | null;
+  lite_active: boolean;
   website_used: number;
   website_limit: number | null;
   website_remaining: number | null;
@@ -423,6 +460,99 @@ function microphoneErrorMessage(error: unknown): { title: string; body: string }
   };
 }
 
+function localResetLabel(value: string | null): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function quotaNotice(error: AstraRequestError, language: string): UpgradeToast {
+  const reset = localResetLabel(error.resetAt);
+  const isImage = error.code === "ASTRA_FREE_IMAGE_LIMIT";
+  const isFile = error.code === "ASTRA_FREE_FILE_LIMIT";
+  const isWebsite = error.code === "ASTRA_FREE_WEBSITE_LIMIT";
+  const englishTitle = isImage
+    ? "Free poster allowance used"
+    : isFile
+      ? "Free file analysis used"
+      : isWebsite
+        ? "Free website analysis used"
+        : "Free chat allowance complete";
+  const title = language === "roman_ur"
+    ? isImage
+      ? "Free poster allowance use ho chuki hai"
+      : isFile
+        ? "Free file analysis use ho chuki hai"
+        : isWebsite
+          ? "Free website analysis use ho chuki hai"
+          : "Free chat allowance complete hai"
+    : englishTitle;
+  if (language === "roman_ur") {
+    return {
+      title,
+      body: `${error.message}${reset ? ` Reset aapke local time ke mutabiq ${reset} par hoga.` : ""}`,
+      tier: "limit",
+    };
+  }
+  return {
+    title,
+    body: `${error.message}${reset ? ` Access resets at ${reset} in your local time.` : ""}`,
+    tier: "limit",
+  };
+}
+
+function generatedAsset(metadata?: Record<string, unknown>): GeneratedAsset | null {
+  const raw = metadata?.generated_asset;
+  if (!raw || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const id = typeof value.id === "string" ? value.id : "";
+  if (!id) return null;
+  return {
+    id,
+    filename: typeof value.filename === "string" ? value.filename : "astra-poster.png",
+    content_type: typeof value.content_type === "string" ? value.content_type : "image/png",
+    width: typeof value.width === "number" ? value.width : 1024,
+    height: typeof value.height === "number" ? value.height : 1024,
+    model: typeof value.model === "string" ? value.model : undefined,
+    preview_path: typeof value.preview_path === "string" ? value.preview_path : undefined,
+    download_path: typeof value.download_path === "string" ? value.download_path : undefined,
+    expires_at: typeof value.expires_at === "string" ? value.expires_at : undefined,
+  };
+}
+
+function AstraGeneratedAsset({
+  metadata,
+  workspaceSlug,
+}: {
+  metadata?: Record<string, unknown>;
+  workspaceSlug?: string;
+}) {
+  const asset = generatedAsset(metadata);
+  if (!asset || !workspaceSlug) return null;
+  const base = `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(workspaceSlug)}`;
+  const preview = `${base}/${asset.preview_path ?? `generated-assets/${asset.id}`}`;
+  const download = `${base}/${asset.download_path ?? `generated-assets/${asset.id}?download=1`}`;
+  return (
+    <figure className={styles.generatedAsset}>
+      <img
+        src={preview}
+        alt="Astra generated poster"
+        width={asset.width}
+        height={asset.height}
+        loading="lazy"
+      />
+      <figcaption>
+        <div>
+          <strong>{asset.filename}</strong>
+          <small>{asset.width} × {asset.height} PNG</small>
+        </div>
+        <a href={download} download={asset.filename}>Download PNG</a>
+      </figcaption>
+    </figure>
+  );
+}
+
 function friendlyRequestError(error: unknown): string {
   const message = error instanceof Error ? error.message : "Astra AI could not complete that message.";
   if (/backend api is unavailable|backend service|failed to fetch|networkerror/i.test(message)) {
@@ -430,6 +560,9 @@ function friendlyRequestError(error: unknown): string {
   }
   if (/timed out/i.test(message)) {
     return "The connection stopped before the response completed. Astra does not impose a fixed generation timer; please retry this message.";
+  }
+  if (/provider|api key|legacy response|traceback|internal server|execution id|model key/i.test(message)) {
+    return "Astra could not complete this response. No allowance was used; please retry.";
   }
   return message;
 }
@@ -542,7 +675,25 @@ function responseDetail(payload: unknown, fallback: string): string {
 
 async function readJson<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(responseDetail(payload, `Request failed (${response.status})`));
+  if (!response.ok) {
+    const detail = payload && typeof payload === "object"
+      ? (payload as { detail?: unknown }).detail
+      : null;
+    const structuredDetail = detail && typeof detail === "object"
+      ? detail as Record<string, unknown>
+      : null;
+    throw new AstraRequestError(
+      responseDetail(payload, `Request failed (${response.status})`),
+      {
+        status: response.status,
+        code: typeof structuredDetail?.code === "string" ? structuredDetail.code : null,
+        resetAt: typeof structuredDetail?.reset_at === "string" ? structuredDetail.reset_at : null,
+        usage: structuredDetail?.usage && typeof structuredDetail.usage === "object"
+          ? structuredDetail.usage as AstraUsage
+          : null,
+      },
+    );
+  }
   return payload as T;
 }
 
@@ -1027,7 +1178,7 @@ export function AstraChat() {
 
   const sendPrompt = useCallback(async (
     rawInput: string,
-    options: { hiddenUser?: boolean } = {},
+    options: { hiddenUser?: boolean; internalContinuation?: boolean } = {},
   ): Promise<UiMessage | null> => {
     const input = rawInput.trim();
     if (!input || sending) return null;
@@ -1086,7 +1237,10 @@ export function AstraChat() {
         assistant = await sendAuthenticated(
           input,
           selectedAttachments,
-          { ui_hidden: options.hiddenUser === true },
+          {
+            ui_hidden: options.hiddenUser === true,
+            internal_continuation: options.internalContinuation === true,
+          },
           controller.signal,
           runId ?? undefined,
         );
@@ -1109,12 +1263,20 @@ export function AstraChat() {
         updateStreamingText("");
         if (complete) return recovered;
       }
+      if (
+        caught instanceof AstraRequestError
+        && caught.status === 429
+        && caught.code?.startsWith("ASTRA_FREE_")
+      ) {
+        setError(null);
+        setUpgradeToast(quotaNotice(caught, detectUiLanguage(input)));
+        if (caught.usage) {
+          setAccount((current) => current ? { ...current, usage: caught.usage } : current);
+        }
+        return null;
+      }
       const message = friendlyRequestError(caught);
       setError(message);
-      if (/quota|credit|limit|allowance/i.test(message)) {
-        showUpgradeReminder(message, account?.usage, detectUiLanguage(input), { forceLimit: true });
-        setPricingOpen(true);
-      }
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
       return null;
     } finally {
@@ -1738,7 +1900,7 @@ export function AstraChat() {
   function continueMessage() {
     void sendPrompt(
       "Continue exactly from where your previous response stopped. Do not repeat completed content. Close any incomplete code fence and finish the requested work.",
-      { hiddenUser: true },
+      { hiddenUser: true, internalContinuation: true },
     );
   }
 
@@ -2250,7 +2412,7 @@ export function AstraChat() {
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <span className={styles.assistantLabel}>Astra AI</span> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraGeneratedAsset metadata={message.metadata} workspaceSlug={account?.workspace.slug} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
                 {sending ? <article className={styles.assistantMessage}>

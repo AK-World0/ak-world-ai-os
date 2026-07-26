@@ -207,13 +207,13 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
   return (
     <section className={styles.codeBlock}>
       <header>
-        <span>{normalized.label}{incomplete ? " · incomplete legacy response" : ""}</span>
+        <span>{normalized.label}{incomplete ? " · needs completion" : ""}</span>
         <div>
           <button type="button" onClick={downloadCode} disabled={incomplete} aria-label={incomplete ? "Incomplete code cannot be downloaded" : "Download code"}><DownloadSimple size={15} /> Download</button>
           <button type="button" onClick={() => void copyCode()} aria-label="Copy code">{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "Copied" : "Copy"}</button>
         </div>
       </header>
-      {incomplete ? <div className={styles.incompleteCodeNotice}>This older response ended before the file was complete. Use Try again to generate a validated replacement.</div> : null}
+      {incomplete ? <div className={styles.incompleteCodeNotice}>This code did not finish cleanly. Use Try again to generate a complete replacement.</div> : null}
       <pre><code>{value}</code></pre>
     </section>
   );

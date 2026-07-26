@@ -22,6 +22,12 @@ from app.models import (
 )
 from app.services.astra_attachments import AstraAttachmentError, current_plan_code, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
+from app.services.astra_image_generation import (
+    AstraImageGenerationError,
+    generate_poster_asset,
+    parse_poster_plan,
+    poster_planner_instruction,
+)
 from app.services.astra_memory import relevant_memory_text, remember_user_message
 from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
 from app.services.astra_quality import (
@@ -853,7 +859,15 @@ def execute_workspace_turn(
         conversation_metadata=dict(conversation.conversation_metadata or {}),
     )
     correction = is_correction_message(content)
-    capability = classify_public_capability(content, mode=mode) if is_astra else "chat"
+    capability = (
+        "image"
+        if is_astra and bool(turn_metadata.get("image_generation_requested"))
+        else classify_public_capability(content, mode=mode)
+        if is_astra
+        else "chat"
+    )
+    image_generation_requested = bool(turn_metadata.get("image_generation_requested")) and capability == "image"
+    lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
     quality_plan = build_agent_execution_plan(
         capability=capability,
         quality_mode="balanced",
@@ -866,6 +880,9 @@ def execute_workspace_turn(
         "astra_capability": capability,
         "astra_correction_detected": correction,
         "astra_quality_mode": "balanced",
+        "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
+        "image_generation_requested": image_generation_requested,
+        "astra_free_service_tier": "lite" if lite_mode else "full",
     })
     emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
     history = _conversation_history(
@@ -1056,6 +1073,9 @@ def execute_workspace_turn(
             + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
         )
     instruction = (
+        (poster_planner_instruction(language) + " ")
+        if image_generation_requested
+        else (
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
         + blueprint_instruction
         + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
@@ -1070,6 +1090,8 @@ def execute_workspace_turn(
         + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
         + "For poster or design requests, act as a senior creative team: identify objective, audience, composition, hierarchy, typography, colour direction, imagery, CTA, dimensions and quality checks. Do not claim an image was rendered unless a real creative provider returned one. "
         + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
+        + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+        )
     )
 
     if is_astra:
@@ -1101,7 +1123,11 @@ def execute_workspace_turn(
             instruction=instruction,
             idempotency_key=idempotency_key,
             max_output_tokens=(
-                settings.astra_free_heavy_blueprint_max_output_tokens
+                700
+                if image_generation_requested
+                else settings.astra_free_lite_max_output_tokens
+                if lite_mode
+                else settings.astra_free_heavy_blueprint_max_output_tokens
                 if blueprint_only
                 else settings.astra_free_max_output_tokens
                 if free_plan
@@ -1149,7 +1175,72 @@ def execute_workspace_turn(
         language=language,
         capability=capability,
     )
-    if is_astra:
+    generated_poster = None
+    image_rendered = False
+    if is_astra and image_generation_requested:
+        emit_run_event(
+            run_id,
+            code="image_generation",
+            label="Creative Agent is rendering your poster",
+            category="image",
+        )
+        try:
+            poster_plan = parse_poster_plan(answer, content)
+            generated_poster = generate_poster_asset(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation.id,
+                plan_code=plan_code,
+                plan=poster_plan,
+            )
+        except AstraImageGenerationError as exc:
+            execution.status = "failed"
+            execution.error_message = str(exc)[:500]
+            execution.completed_at = utc_now()
+            db.add(execution)
+            db.commit()
+            raise ResearchIntelligenceError(
+                "Astra could not render this poster right now. No image allowance was used; please retry."
+            ) from exc
+        if language == "roman_ur":
+            answer = "Aapka poster ready hai. Neeche preview dekhein aur PNG download karein."
+        elif language == "ur":
+            answer = "آپ کا پوسٹر تیار ہے۔ نیچے پری ویو دیکھیں اور PNG ڈاؤن لوڈ کریں۔"
+        elif language == "hi":
+            answer = "आपका पोस्टर तैयार है। नीचे प्रीव्यू देखें और PNG डाउनलोड करें।"
+        else:
+            answer = "Your poster is ready. Preview it below and download the PNG."
+        image_rendered = True
+        quality_override = True
+        truncated = False
+        execution.output_text = answer
+        execution.cost_microusd = int(execution.cost_microusd or 0) + generated_poster.estimated_cost_microusd
+        execution.execution_metadata = {
+            **dict(execution.execution_metadata or {}),
+            "astra_usage_category": "image",
+            "image_generation_requested": True,
+            "image_generation_completed": True,
+            "image_provider_key": "cloudflare-workers-ai",
+            "image_model": generated_poster.model,
+            "image_cost_microusd": generated_poster.estimated_cost_microusd,
+        }
+        execution.output_data = {
+            **dict(execution.output_data or {}),
+            "generated_asset": generated_poster.public_metadata(),
+        }
+        db.add(execution)
+        db.commit()
+        db.refresh(execution)
+        aggregate_cost_microusd = int(execution.cost_microusd or 0)
+        quality_assessment = assess_public_answer(
+            request=content,
+            answer=answer,
+            language=language,
+            capability="chat",
+        )
+        set_run_partial_text(run_id, answer)
+    if is_astra and not image_rendered:
         emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness and relevance", category="quality")
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
             db,
@@ -1219,7 +1310,9 @@ def execute_workspace_turn(
                     f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
                 ),
                 max_output_tokens=(
-                    settings.astra_free_heavy_blueprint_max_output_tokens
+                    settings.astra_free_lite_max_output_tokens
+                    if lite_mode
+                    else settings.astra_free_heavy_blueprint_max_output_tokens
                     if blueprint_only
                     else settings.astra_free_max_output_tokens
                     if free_plan
@@ -1299,9 +1392,8 @@ def execute_workspace_turn(
         truncated = _execution_needs_continuation(execution, answer, content)
 
     emit_run_event(run_id, code="finalizing", label="Formatting the final answer", category="system")
-    current_usage = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id) if is_astra else None
-    # The current completed execution is already committed by the gateway and is included in this snapshot.
-    nudge = upgrade_nudge(language=language, snapshot=current_usage) if current_usage else None
+    current_usage = None
+    nudge = None
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
@@ -1329,10 +1421,15 @@ def execute_workspace_turn(
             "response_plan_code": plan_code,
             "free_blueprint_only": blueprint_only,
             "astra_language": language,
-            "free_usage": current_usage.public_dict() if current_usage else None,
-            "upgrade_nudge": nudge,
+            "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
+            "astra_free_service_tier": "lite" if lite_mode else "full",
+            "internal_continuation": bool(turn_metadata.get("internal_continuation")),
+            "ui_hidden": bool(turn_metadata.get("ui_hidden")),
+            "free_usage": None,
+            "upgrade_nudge": None,
             "astra_capability": capability,
-            "quality_gate_passed": quality_assessment.passed,
+            "generated_asset": generated_poster.public_metadata() if generated_poster else None,
+            "quality_gate_passed": quality_assessment.passed or image_rendered,
             "quality_score": quality_assessment.score,
             "quality_reasons": list(quality_assessment.reasons),
             "quality_attempt_count": quality_attempt_count,
@@ -1343,6 +1440,17 @@ def execute_workspace_turn(
     )
     db.add(assistant_message)
     db.flush()
+    if is_astra:
+        current_usage = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id)
+        nudge = upgrade_nudge(language=language, snapshot=current_usage)
+        assistant_message.message_metadata = {
+            **dict(assistant_message.message_metadata or {}),
+            "free_usage": current_usage.public_dict(),
+            "upgrade_nudge": nudge,
+            "astra_free_service_tier": str(turn_metadata.get("astra_free_service_tier") or "full"),
+            "astra_next_service_tier": "lite" if current_usage.lite_active else "full",
+        }
+        db.add(assistant_message)
     if is_astra and settings.astra_memory_enabled:
         remember_user_message(
             db,
@@ -1386,7 +1494,7 @@ def execute_workspace_turn(
             "aggregate_total_tokens": aggregate_total_tokens,
             "aggregate_cost_microusd": aggregate_cost_microusd,
             "astra_capability": capability,
-            "quality_gate_passed": quality_assessment.passed,
+            "quality_gate_passed": quality_assessment.passed or image_rendered,
             "quality_score": quality_assessment.score,
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,

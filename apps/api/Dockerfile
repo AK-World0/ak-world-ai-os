@@ -4,7 +4,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-RUN groupadd --system akworld && useradd --system --gid akworld --create-home akworld
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system akworld \
+    && useradd --system --gid akworld --create-home akworld
 WORKDIR /app/apps/api
 
 COPY apps/api/pyproject.toml ./pyproject.toml

@@ -56,11 +56,13 @@ from app.services.astra_commercial_policy import (
     classify_usage_category,
     detect_language,
     ensure_request_available,
+    free_service_tier,
     is_heavy_free_request,
     localized_message,
 )
 from app.services.astra_runs import AstraRunStateError, begin_run, finish_run, read_run, request_cancel
 from app.services.astra_quality import should_auto_route_company_brain
+from app.services.astra_image_generation import is_explicit_image_generation_request
 
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
 
@@ -451,10 +453,14 @@ def create_conversation_message(
         is_platform_admin=access.user.is_platform_admin,
     )
     language = detect_language(payload.content)
+    image_generation_requested = bool(
+        payload.metadata.get("image_generation_requested")
+        or is_explicit_image_generation_request(payload.content)
+    )
     category = classify_usage_category(
         content=payload.content,
         attachment_ids=payload.attachment_ids,
-        image_requested=bool(payload.metadata.get("image_generation_requested")),
+        image_requested=image_generation_requested,
     )
     try:
         free_snapshot = ensure_request_available(
@@ -479,7 +485,9 @@ def create_conversation_message(
         "astra_language": language,
         "astra_usage_category": category,
         "astra_free_usage_before": free_snapshot.public_dict(),
-        "free_blueprint_only": is_heavy_free_request(
+        "astra_free_service_tier": free_service_tier(free_snapshot),
+        "image_generation_requested": image_generation_requested,
+        "free_blueprint_only": (not image_generation_requested) and is_heavy_free_request(
             content=payload.content,
             mode=str(payload.metadata.get("agent_mode") or "smart"),
             attachment_count=len(payload.attachment_ids),
