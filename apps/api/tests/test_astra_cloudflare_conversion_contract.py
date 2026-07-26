@@ -80,7 +80,7 @@ def test_upgrade_thresholds_and_free_allowances_match_commercial_policy() -> Non
     assert settings.astra_free_strong_upgrade_after == 14
     assert settings.astra_free_full_quality_requests == 15
     assert settings.astra_free_daily_text_requests == 20
-    assert settings.astra_free_daily_image_generations == 1
+    assert settings.astra_free_daily_image_generations == 2
     assert settings.astra_free_daily_file_analyses == 1
     assert settings.astra_free_max_pdf_pages == 6
 
