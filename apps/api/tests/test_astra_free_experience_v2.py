@@ -33,7 +33,7 @@ def test_free_plan_defaults_are_full_quality_then_lite() -> None:
     assert settings.astra_free_soft_upgrade_after == 12
     assert settings.astra_free_strong_upgrade_after == 14
     assert settings.astra_free_lite_max_output_tokens == 600
-    assert settings.astra_free_daily_image_generations == 1
+    assert settings.astra_free_daily_image_generations == 2
 
 
 def test_lite_state_starts_after_full_quality_allowance() -> None:

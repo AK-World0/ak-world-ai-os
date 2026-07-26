@@ -138,7 +138,7 @@ def test_launch_free_limit_and_reminder_thresholds_are_cost_safe() -> None:
 
 def test_free_allowances_preserve_one_image_and_one_small_pdf() -> None:
     settings = Settings(app_env="test")
-    assert settings.astra_free_daily_image_generations == 1
+    assert settings.astra_free_daily_image_generations == 2
     assert settings.astra_free_daily_file_analyses == 1
     assert settings.astra_free_max_pdf_pages == 6
     _enforce_free_pdf_page_limit(plan_code="astra_free", page_count=6)

@@ -146,7 +146,7 @@ class Settings(BaseSettings):
     astra_free_daily_website_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_daily_file_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_max_pdf_pages: int = Field(default=6, ge=1, le=25)
-    astra_free_daily_image_generations: int = Field(default=1, ge=0, le=20)
+    astra_free_daily_image_generations: int = Field(default=2, ge=0, le=20)
     astra_image_generation_enabled: bool = False
     astra_image_free_model: str = "@cf/black-forest-labs/flux-1-schnell"
     astra_image_paid_model: str = "@cf/leonardo/lucid-origin"
