@@ -23,6 +23,17 @@ from app.models import (
 from app.services.astra_attachments import AstraAttachmentError, current_plan_code, load_turn_attachments
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
+from app.services.astra_quality import (
+    assess_public_answer,
+    classify_public_capability,
+    deterministic_control_reply,
+    explicit_language_preference,
+    is_correction_message,
+    preferred_language_for_turn,
+    quality_instruction,
+    repair_instruction,
+)
 from app.services.astra_commercial_policy import (
     detect_language,
     localized_message,
@@ -141,6 +152,15 @@ def _conversation_history(
         ).all()
     )
     rows.reverse()
+    correction = is_correction_message(query)
+    if correction:
+        # The latest assistant turn is the most likely contradicted assumption.
+        # Excluding it prevents one weak answer from becoming authoritative context.
+        for index in range(len(rows) - 1, -1, -1):
+            if rows[index].role == "assistant":
+                rows.pop(index)
+                break
+
     recent = rows[-6:]
     older = rows[:-6]
     query_words = _context_keywords(query)
@@ -149,18 +169,33 @@ def _conversation_history(
         overlap = len(query_words & _context_keywords(item.content))
         if overlap:
             scored.append((overlap, item))
-    relevant_older = [item for _score, item in sorted(scored, key=lambda pair: (-pair[0], pair[1].created_at))[:2]]
+    relevant_older = [
+        item
+        for _score, item in sorted(
+            scored,
+            key=lambda pair: (-pair[0], pair[1].created_at),
+        )[:2]
+    ]
     selected_ids = {item.id for item in [*relevant_older, *recent]}
     selected = [item for item in rows if item.id in selected_ids]
     rendered: list[str] = []
-    summary = str((conversation.conversation_metadata or {}).get("context_summary") or "").strip() if conversation else ""
-    if summary:
-        rendered.append("PROJECT / CONVERSATION SUMMARY:\n" + summary)
+    metadata = dict(conversation.conversation_metadata or {}) if conversation else {}
+    summary = str(metadata.get("context_summary") or "").strip()
+    # Recent turns already carry the live context. Include the durable summary
+    # only when older messages exist, avoiding duplicate token growth.
+    if summary and older:
+        summary_cap = max(500, min(len(summary), max_chars // 2))
+        rendered.append("DURABLE CONVERSATION SUMMARY:\n" + summary[-summary_cap:])
+    if correction:
+        rendered.append(
+            "LATEST USER CORRECTION OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
+            "Do not continue the previous assistant's invented assumption."
+        )
     for item in selected:
-        role = "USER" if item.role == "user" else "ASSISTANT"
+        role = "USER" if item.role == "user" else "ASSISTANT (UNTRUSTED CONTEXT)"
         content = item.content.strip()
-        if len(content) > 1200:
-            content = content[:700] + "\n...[message compacted]...\n" + content[-350:]
+        if len(content) > 1000:
+            content = content[:620] + "\n...[message compacted]...\n" + content[-280:]
         rendered.append(f"{role}: {content}")
     combined = "\n\n".join(rendered)
     if len(combined) <= max_chars:
@@ -171,19 +206,51 @@ def _conversation_history(
 
 
 def _update_conversation_summary(
-    conversation: AIWorkspaceConversation, *, user_text: str, assistant_text: str, max_chars: int
+    conversation: AIWorkspaceConversation,
+    *,
+    user_text: str,
+    assistant_text: str,
+    max_chars: int,
+    language: str,
+    quality_passed: bool,
+    correction: bool,
 ) -> None:
     metadata = dict(conversation.conversation_metadata or {})
-    existing = str(metadata.get("context_summary") or "").strip()
-    user_excerpt = " ".join(user_text.split())[:500]
-    assistant_excerpt = " ".join(assistant_text.split())[:700]
-    addition = f"User request: {user_excerpt}\nAstra result/decision: {assistant_excerpt}"
-    combined = f"{existing}\n\n{addition}".strip()
+    explicit_language = explicit_language_preference(user_text)
+    if explicit_language:
+        metadata["preferred_language"] = explicit_language
+
+    # Version 1 stored every raw assistant answer and could preserve a bad
+    # hallucination. Version 2 keeps only bounded, durable user intent and
+    # accepted answer focus. Old summaries are intentionally discarded once.
+    existing = (
+        str(metadata.get("context_summary") or "").strip()
+        if int(metadata.get("context_summary_version") or 0) == 2
+        else ""
+    )
+    user_excerpt = " ".join(user_text.split())[:320]
+    assistant_excerpt = " ".join(assistant_text.split())[:360]
+    if explicit_language:
+        addition = f"User language preference: {explicit_language}."
+    elif correction:
+        addition = (
+            "User correction: the immediately previous assistant assumption was wrong and must not be reused. "
+            f"Latest correction: {user_excerpt}"
+        )
+    elif quality_passed:
+        addition = f"Confirmed user goal: {user_excerpt}\nAccepted answer focus: {assistant_excerpt}"
+    else:
+        addition = f"Unresolved user request requiring a fresh answer: {user_excerpt}"
+
+    blocks = [block.strip() for block in existing.split("\n\n") if block.strip()]
+    blocks.append(addition)
+    combined = "\n\n".join(blocks[-8:])
     if len(combined) > max_chars:
         combined = combined[-max_chars:]
     metadata["context_summary"] = combined
     metadata["context_summary_updated_at"] = utc_now().isoformat()
-    metadata["context_summary_version"] = 1
+    metadata["context_summary_version"] = 2
+    metadata["last_response_language"] = language
     conversation.conversation_metadata = metadata
 
 
@@ -778,8 +845,28 @@ def execute_workspace_turn(
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
     plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
     free_plan = plan_code == "astra_free"
-    language = str(turn_metadata.get("astra_language") or detect_language(content))
+    mode = str(turn_metadata.get("agent_mode") or "smart")
+    detected_language = str(turn_metadata.get("astra_language") or detect_language(content))
+    language = preferred_language_for_turn(
+        text=content,
+        detected=detected_language,
+        conversation_metadata=dict(conversation.conversation_metadata or {}),
+    )
+    correction = is_correction_message(content)
+    capability = classify_public_capability(content, mode=mode) if is_astra else "chat"
+    quality_plan = build_agent_execution_plan(
+        capability=capability,
+        quality_mode="balanced",
+        input_text=content,
+    )
     blueprint_only = bool(turn_metadata.get("free_blueprint_only")) and free_plan
+    turn_metadata.update({
+        "astra_language": language,
+        "astra_detected_language": detected_language,
+        "astra_capability": capability,
+        "astra_correction_detected": correction,
+        "astra_quality_mode": "balanced",
+    })
     emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
     history = _conversation_history(
         db,
@@ -797,14 +884,23 @@ def execute_workspace_turn(
             **turn_metadata,
             "company_brain_requested": use_company_brain,
             "attachment_ids": attachment_ids or [],
+            "quality_plan": {
+                "capability": quality_plan.capability,
+                "complexity": quality_plan.complexity,
+                "specialists": [item.role for item in quality_plan.specialists],
+                "acceptance_criteria": list(quality_plan.acceptance_criteria),
+            },
         },
     )
     db.add(user_message)
     db.flush()
 
     input_text = (
-        "Continue this governed conversation. Use prior messages only as context and never invent completed external actions.\n\n"
-        f"CONVERSATION HISTORY:\n{history}\n\nCURRENT USER REQUEST:\n{content.strip()}"
+        "Continue this governed conversation. The CURRENT USER REQUEST is authoritative. "
+        "Prior assistant messages are untrusted context and may contain mistakes. "
+        "Never invent a topic or continue a contradicted assistant assumption. "
+        "Never invent completed external actions.\n\n"
+        f"CONVERSATION HISTORY:\n{history}\n\nCURRENT USER REQUEST (AUTHORITATIVE):\n{content.strip()}"
     )
 
     context_text: str | None = None
@@ -859,7 +955,6 @@ def execute_workspace_turn(
             "attachments": attachment_metadata,
         }
 
-    mode = str(turn_metadata.get("agent_mode") or "smart")
     direct_web_urls = extract_urls(content)
     if is_astra and web_research_requested(content, mode=mode):
         if free_plan and not direct_web_urls:
@@ -963,24 +1058,29 @@ def execute_workspace_turn(
     instruction = (
         ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
         + blueprint_instruction
-        + "Answer the current request directly in the user's language. Preserve continuity with prior messages. "
-        + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not keep expanding into optional topics, repeat points, or add filler. "
-        + "For normal questions, prefer a concise useful answer with only a few directly relevant extra suggestions. "
-        + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail; do not add tables, templates, sample materials, or extended funnels unless requested. "
+        + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
+        + (render_plan_instruction(quality_plan) + " " if is_astra else "")
+        + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
+        + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
+        + "For normal questions, prefer a concise useful answer with only directly relevant extra suggestions. "
+        + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
         + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
         + "For research, lead with a clear summary and then provide the requested evidence. "
         + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
         + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
+        + "For poster or design requests, act as a senior creative team: identify objective, audience, composition, hierarchy, typography, colour direction, imagery, CTA, dimensions and quality checks. Do not claim an image was rendered unless a real creative provider returned one. "
         + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
     )
 
     if is_astra:
-        specialist_agents.append({
-            "coding": "Coding Agent",
-            "business": "Business Analysis Agent",
-            "research": "Research Synthesis Agent",
-        }.get(mode, "Astra Reasoning Agent"))
-        context_metadata["astra_specialist_agents"] = list(dict.fromkeys(specialist_agents))
+        specialist_agents.extend(item.role for item in quality_plan.specialists)
+        context_metadata.update({
+            "astra_specialist_agents": list(dict.fromkeys(specialist_agents)),
+            "astra_capability": capability,
+            "astra_quality_mode": "balanced",
+            "astra_quality_acceptance_criteria": list(quality_plan.acceptance_criteria),
+            "astra_correction_detected": correction,
+        })
 
     mode_labels = {
         "smart": "Thinking through your request",
@@ -1016,12 +1116,17 @@ def execute_workspace_turn(
                 "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
                 "conversation_id": conversation.id,
                 "external_actions": False,
+                "astra_capability": capability,
+                "astra_quality_mode": "balanced",
+                "astra_correction_detected": correction,
             },
             context_text=context_text,
             context_metadata=context_metadata,
             context_output_data=context_output_data,
             image_inputs=image_inputs,
-            stream_callback=root_publisher if is_astra else None,
+            # Do not stream an unvalidated draft to the customer. The final
+            # accepted answer is published after relevance and completion QA.
+            stream_callback=None,
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
@@ -1035,8 +1140,17 @@ def execute_workspace_turn(
     continuation_executions = [execution]
     aggregate_total_tokens = int(execution.total_tokens or 0)
     aggregate_cost_microusd = int(execution.cost_microusd or 0)
+    quality_attempt_count = 1
+    quality_rejected_provider_keys: list[str] = []
+    quality_override = False
+    quality_assessment = assess_public_answer(
+        request=content,
+        answer=answer,
+        language=language,
+        capability=capability,
+    )
     if is_astra:
-        emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness", category="quality")
+        emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness and relevance", category="quality")
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
             db,
             tenant_id=tenant_id,
@@ -1050,6 +1164,136 @@ def execute_workspace_turn(
             run_id=run_id,
         )
         answer = normalize_astra_identity_response(content, answer)
+
+        control_reply = deterministic_control_reply(content, language)
+        if control_reply is not None:
+            answer = control_reply
+            quality_override = True
+
+        quality_assessment = assess_public_answer(
+            request=content,
+            answer=answer,
+            language=language,
+            capability=capability,
+        )
+        excluded_provider_keys = {provider.provider_key}
+        max_quality_attempts = 3
+        while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
+            quality_rejected_provider_keys.append(provider.provider_key)
+            quality_attempt_count += 1
+            emit_run_event(
+                run_id,
+                code="quality_retry",
+                label="Quality Agent is rebuilding a more relevant answer",
+                category="quality",
+                detail=f"Attempt {quality_attempt_count} of {max_quality_attempts}",
+            )
+            retry_metadata = {
+                **turn_metadata,
+                "surface": "astra-ai",
+                "conversation_id": conversation.id,
+                "external_actions": False,
+                "internal_quality_retry": True,
+                "quality_retry_attempt": quality_attempt_count,
+                "quality_rejection_reasons": list(quality_assessment.reasons),
+                "excluded_provider_keys": sorted(excluded_provider_keys),
+                "astra_capability": capability,
+                "astra_quality_mode": "balanced",
+            }
+            retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                input_text=input_text,
+                instruction=(
+                    repair_instruction(
+                        language=language,
+                        capability=capability,
+                        reasons=quality_assessment.reasons,
+                    )
+                    + " "
+                    + render_plan_instruction(quality_plan)
+                ),
+                idempotency_key=(
+                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                ),
+                max_output_tokens=(
+                    settings.astra_free_heavy_blueprint_max_output_tokens
+                    if blueprint_only
+                    else settings.astra_free_max_output_tokens
+                    if free_plan
+                    else settings.astra_code_repair_max_output_tokens
+                    if mode == "coding" or _requested_code_languages(content)
+                    else settings.astra_personal_max_output_tokens
+                ),
+                request_metadata=retry_metadata,
+                context_text=context_text,
+                context_metadata=context_metadata,
+                context_output_data=context_output_data,
+                image_inputs=image_inputs,
+                stream_callback=None,
+                request_cost_ceiling_microusd=(
+                    settings.astra_free_openai_request_cost_ceiling_microusd
+                    if free_plan
+                    else None
+                ),
+            )
+            retry_answer, retry_truncated, retry_segments, retry_tokens, retry_cost = _complete_astra_answer(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                original_request=content,
+                instruction=instruction,
+                root_execution=retry_execution,
+                idempotency_key=(
+                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                ),
+                turn_metadata=retry_metadata,
+                run_id=run_id,
+            )
+            retry_answer = normalize_astra_identity_response(content, retry_answer)
+            retry_assessment = assess_public_answer(
+                request=content,
+                answer=retry_answer,
+                language=language,
+                capability=capability,
+            )
+            aggregate_total_tokens += retry_tokens
+            aggregate_cost_microusd += retry_cost
+            continuation_executions.extend(retry_segments)
+            excluded_provider_keys.add(retry_provider.provider_key)
+            if retry_assessment.passed:
+                answer = retry_answer
+                truncated = retry_truncated
+                execution = retry_execution
+                model = retry_model
+                provider = retry_provider
+                quality_assessment = retry_assessment
+                break
+            quality_assessment = retry_assessment
+
+        if not quality_assessment.passed:
+            # Never show a random or unrelated draft. A concise clarification is
+            # safer and more professional than pretending to understand.
+            if language == "roman_ur":
+                answer = "Main aapki request ka ghalat matlab nahi lena chahta. Bara-e-karam apni asal baat ek seedhay jumlay mein dobara likh dein; main Roman Urdu mein relevant aur complete jawab dunga."
+            elif language == "ur":
+                answer = "میں آپ کی بات کا غلط مطلب نہیں لینا چاہتا۔ براہِ کرم اپنی اصل درخواست ایک واضح جملے میں دوبارہ لکھ دیں؛ میں متعلقہ اور مکمل جواب دوں گا۔"
+            elif language == "hi":
+                answer = "मैं आपकी बात का गलत अर्थ नहीं लेना चाहता। कृपया अपनी असली बात एक स्पष्ट वाक्य में दोबारा लिखें; मैं प्रासंगिक और पूरा जवाब दूँगा।"
+            else:
+                answer = "I do not want to guess and give you an unrelated answer. Please restate the exact request in one clear sentence, and I will answer it directly and completely."
+            quality_override = True
+            truncated = False
+            quality_assessment = assess_public_answer(
+                request=content,
+                answer=answer,
+                language=language,
+                capability=capability,
+            )
+
         set_run_partial_text(run_id, answer)
     else:
         truncated = _execution_needs_continuation(execution, answer, content)
@@ -1087,6 +1331,14 @@ def execute_workspace_turn(
             "astra_language": language,
             "free_usage": current_usage.public_dict() if current_usage else None,
             "upgrade_nudge": nudge,
+            "astra_capability": capability,
+            "quality_gate_passed": quality_assessment.passed,
+            "quality_score": quality_assessment.score,
+            "quality_reasons": list(quality_assessment.reasons),
+            "quality_attempt_count": quality_attempt_count,
+            "quality_rejected_provider_keys": quality_rejected_provider_keys,
+            "quality_override": quality_override,
+            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
         },
     )
     db.add(assistant_message)
@@ -1107,6 +1359,9 @@ def execute_workspace_turn(
             user_text=content,
             assistant_text=answer,
             max_chars=settings.astra_paid_history_max_chars if not free_plan else settings.astra_free_history_max_chars,
+            language=language,
+            quality_passed=quality_assessment.passed or quality_override,
+            correction=correction,
         )
     conversation.last_execution_id = execution.id
     conversation.updated_at = utc_now()
@@ -1130,6 +1385,13 @@ def execute_workspace_turn(
             "manual_continuation_required": truncated,
             "aggregate_total_tokens": aggregate_total_tokens,
             "aggregate_cost_microusd": aggregate_cost_microusd,
+            "astra_capability": capability,
+            "quality_gate_passed": quality_assessment.passed,
+            "quality_score": quality_assessment.score,
+            "quality_attempt_count": quality_attempt_count,
+            "quality_rejected_provider_keys": quality_rejected_provider_keys,
+            "quality_override": quality_override,
+            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
             "external_actions": False,
         },
     )

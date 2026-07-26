@@ -34,6 +34,7 @@ SECRET_FIELD_MAP: dict[tuple[str, str], str] = {
     ("ai:anthropic", "api_key"): "anthropic_api_key",
     ("ai:google", "api_key"): "google_ai_api_key",
     ("ai:groq", "api_key"): "groq_api_key",
+    ("ai:zen", "api_key"): "zen_api_key",
     ("ai:cloudflare", "api_token"): "cloudflare_api_token",
     ("ai:cloudflare", "account_id"): "cloudflare_account_id",
     ("ai:openrouter", "api_key"): "openrouter_api_key",
@@ -82,6 +83,11 @@ PROVIDER_SETTING_MAP: dict[str, dict[str, str]] = {
         "enabled": "groq_enabled",
         "model_key": "groq_model",
         "api_base_url": "groq_api_base_url",
+    },
+    "zen-adapter": {
+        "enabled": "zen_enabled",
+        "model_key": "zen_model",
+        "api_base_url": "zen_api_base_url",
     },
     "cloudflare-adapter": {
         "enabled": "cloudflare_workers_ai_enabled",
@@ -364,6 +370,7 @@ def runtime_settings(
                 "anthropic_enabled",
                 "google_ai_enabled",
                 "groq_enabled",
+                "zen_enabled",
                 "cloudflare_workers_ai_enabled",
                 "openrouter_enabled",
             )

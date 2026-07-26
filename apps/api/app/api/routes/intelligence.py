@@ -60,6 +60,7 @@ from app.services.astra_commercial_policy import (
     localized_message,
 )
 from app.services.astra_runs import AstraRunStateError, begin_run, finish_run, read_run, request_cancel
+from app.services.astra_quality import should_auto_route_company_brain
 
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
 
@@ -426,7 +427,19 @@ def create_conversation_message(
     )
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-    if payload.use_company_brain and not access.user.is_platform_admin:
+    auto_company_brain = bool(
+        not payload.use_company_brain
+        and should_auto_route_company_brain(payload.content)
+        and (
+            access.user.is_platform_admin
+            or (
+                tenant_has_module(db, tenant_id=access.membership.tenant_id, module_key="company_brain")
+                and "brain.retrieve" in access.permission_codes
+            )
+        )
+    )
+    effective_company_brain = bool(payload.use_company_brain or auto_company_brain)
+    if effective_company_brain and not access.user.is_platform_admin:
         if not tenant_has_module(db, tenant_id=access.membership.tenant_id, module_key="company_brain"):
             raise HTTPException(status_code=403, detail="Company Brain requires an eligible paid Astra or Business OS plan")
         if "brain.retrieve" not in access.permission_codes:
@@ -470,8 +483,9 @@ def create_conversation_message(
             content=payload.content,
             mode=str(payload.metadata.get("agent_mode") or "smart"),
             attachment_count=len(payload.attachment_ids),
-            use_company_brain=payload.use_company_brain,
+            use_company_brain=effective_company_brain,
         ) and free_snapshot.plan_code == "astra_free",
+        "company_brain_auto_selected": auto_company_brain,
     }
     run_id = str(request_metadata.get("astra_run_id") or "").strip()
     if run_id:
@@ -495,7 +509,7 @@ def create_conversation_message(
             conversation=conversation,
             content=payload.content,
             actor=actor,
-            use_company_brain=payload.use_company_brain,
+            use_company_brain=effective_company_brain,
             brain_limit=payload.brain_limit,
             idempotency_key=payload.idempotency_key,
             metadata=request_metadata,
