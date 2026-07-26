@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import AIExecution, AIProvider, AIUsageLedger, User
+from app.models import AIExecution, AIProvider, AIUsageLedger, AIWorkspaceMessage, User
 from app.services.astra_attachments import current_plan_code
 
 UsageCategory = Literal["text", "website", "file", "image"]
@@ -31,26 +31,54 @@ class AstraUsageSnapshot:
     reset_at: datetime
     text_used: int
     text_limit: int | None
+    text_full_quality_limit: int | None
     website_used: int
     website_limit: int | None
     file_used: int
     file_limit: int | None
     image_used: int
     image_limit: int | None
+    category_reset_at: dict[str, datetime] = field(default_factory=dict)
 
     def remaining(self, category: UsageCategory) -> int | None:
         used = int(getattr(self, f"{category}_used"))
         limit = getattr(self, f"{category}_limit")
         return None if limit is None else max(0, int(limit) - used)
 
+    def reset_for(self, category: UsageCategory) -> datetime:
+        return self.category_reset_at.get(category, self.reset_at)
+
+    @property
+    def full_quality_remaining(self) -> int | None:
+        if self.text_full_quality_limit is None:
+            return None
+        return max(0, int(self.text_full_quality_limit) - self.text_used)
+
+    @property
+    def lite_active(self) -> bool:
+        return bool(
+            self.plan_code == "astra_free"
+            and self.text_full_quality_limit is not None
+            and self.text_used >= self.text_full_quality_limit
+            and self.text_limit is not None
+            and self.text_used < self.text_limit
+        )
+
     def public_dict(self) -> dict[str, Any]:
         return {
             "plan_code": self.plan_code,
             "window_started_at": self.window_started_at.isoformat(),
             "reset_at": self.reset_at.isoformat(),
+            "category_reset_at": {
+                key: value.isoformat()
+                for key, value in self.category_reset_at.items()
+            },
             "text_used": self.text_used,
             "text_limit": self.text_limit,
             "text_remaining": self.remaining("text"),
+            "text_full_quality_limit": self.text_full_quality_limit,
+            "text_full_quality_remaining": self.full_quality_remaining,
+            "lite_active": self.lite_active,
             "website_used": self.website_used,
             "website_limit": self.website_limit,
             "website_remaining": self.remaining("website"),
@@ -74,10 +102,6 @@ def detect_language(text: str) -> str:
     if re.search(r"[\u0900-\u097f]", value):
         return "hi"
 
-    # Roman Urdu is intentionally broad because real users write it with
-    # inconsistent spelling, shortened words and English technical terms.
-    # The detector only needs to select the response language; it does not
-    # make entitlement, safety or identity decisions.
     roman_words = {
         "acha", "achha", "ap", "aap", "ab", "agar", "aj", "aaj", "answer", "apka", "apki",
         "bat", "baat", "bata", "batao", "batay", "bataye", "chahiye", "dain", "dein", "dena",
@@ -99,50 +123,50 @@ def detect_language(text: str) -> str:
 
 
 def localized_message(language: str, key: str, *, reset_at: datetime, remaining: int | None = None) -> str:
-    reset_label = reset_at.strftime("%H:%M UTC")
+    del reset_at
     messages: dict[str, dict[str, str]] = {
         "en": {
-            "capacity_unavailable": "Free AI capacity is temporarily busy. Please retry shortly, or upgrade for priority access and powerful premium models.",
-            "daily_limit": f"Your Free AI allowance is complete. Upgrade now for uninterrupted access, or continue free after your rolling allowance resets around {reset_label}.",
-            "website_limit": "Your free website-analysis allowance is complete. Upgrade for additional websites, deeper crawling and premium research.",
-            "file_limit": "Your free file-analysis allowance is complete. Upgrade for larger files, more pages and advanced document analysis.",
-            "image_limit": "Your free image/poster allowance is complete. Upgrade for more high-quality generations and premium creative models.",
-            "first_nudge": "Enjoying Astra? Premium Power unlocks stronger models, larger projects, advanced tools and complete professional builds while your Free Plan remains available for high-quality everyday work.",
-            "soft_nudge": f"You have {remaining} free requests left in this allowance. Premium Power unlocks stronger models, larger projects and advanced agents.",
-            "strong_nudge": f"Only {remaining} free requests remain. Upgrade for uninterrupted access and premium Power models.",
+            "capacity_unavailable": "Astra could not complete this response right now. No Free allowance was used; please retry in a moment.",
+            "daily_limit": "Your Free chat allowance is complete for now. You can continue after the rolling allowance resets, or view plans for uninterrupted access.",
+            "website_limit": "Today’s Free website analysis has been used. Normal text chat is still available.",
+            "file_limit": "Today’s Free file analysis has been used. Normal text chat is still available.",
+            "image_limit": "Today’s Free poster/image generation has been used. Normal text chat is still available.",
+            "soft_nudge": "Your full-quality Free allowance is getting close to its daily transition. Astra Lite will continue automatically afterwards.",
+            "strong_nudge": "Astra Lite will start soon so your conversation can continue without a sudden stop.",
+            "lite_active": "Astra Lite is now active. Full-quality Free access returns when your rolling allowance resets.",
             "heavy_blueprint": "This is a substantial project. Astra can complete it with premium models and agents; on Free, I will give you a useful smart blueprint instead of pretending to execute the full build.",
         },
         "roman_ur": {
-            "capacity_unavailable": "Free AI capacity is waqt busy hai. Thori dair baad dobara try karein, ya priority access aur powerful premium models ke liye plan upgrade karein.",
-            "daily_limit": f"Aapki Free AI allowance complete ho gayi hai. Abhi upgrade karke bina rukawat jari rakhein, ya rolling allowance taqreeban {reset_label} par reset hone ke baad Free dobara use karein.",
-            "website_limit": "Aapki free website-analysis allowance complete ho gayi hai. Mazeed websites, deep crawling aur premium research ke liye plan upgrade karein.",
-            "file_limit": "Aapki free file-analysis allowance complete ho gayi hai. Bari files, zyada pages aur advanced document analysis ke liye plan upgrade karein.",
-            "image_limit": "Aapki free image/poster allowance complete ho gayi hai. Mazeed high-quality generations aur premium creative models ke liye plan upgrade karein.",
-            "first_nudge": "Astra ka experience pasand aa raha hai? Premium Power se stronger models, large projects, advanced tools aur complete professional builds unlock hote hain, jabke Free Plan rozmarra ke high-quality kaam ke liye available rehta hai.",
-            "soft_nudge": f"Aapki Free allowance mein {remaining} requests baqi hain. Premium Power se stronger models, large projects aur advanced agents unlock hote hain.",
-            "strong_nudge": f"Sirf {remaining} free requests baqi hain. Bina rukawat aur premium Power models ke liye plan upgrade karein.",
+            "capacity_unavailable": "Astra is waqt yeh response complete nahi kar saka. Aapki Free allowance use nahi hui; thori dair baad dobara try karein.",
+            "daily_limit": "Aapki Free chat allowance filhal complete hai. Rolling allowance reset hone ke baad dobara jari rakhein, ya bina rukawat access ke liye plans dekhein.",
+            "website_limit": "Aaj ki Free website analysis use ho chuki hai. Normal text chat abhi bhi available hai.",
+            "file_limit": "Aaj ki Free file analysis use ho chuki hai. Normal text chat abhi bhi available hai.",
+            "image_limit": "Aaj ki Free poster/image generation use ho chuki hai. Normal text chat abhi bhi available hai.",
+            "soft_nudge": "Aapki full-quality Free allowance transition ke qareeb hai. Iske baad Astra Lite automatically conversation jari rakhega.",
+            "strong_nudge": "Astra Lite jald active hoga taake conversation achanak band na ho.",
+            "lite_active": "Astra Lite ab active hai. Rolling allowance reset hone par full-quality Free access wapas aa jayega.",
             "heavy_blueprint": "Yeh ek heavy project hai. Astra premium models aur agents ke saath isay complete kar sakta hai; Free Plan mein main fake execution ke bajaye iska useful smart blueprint dunga.",
         },
         "ur": {
-            "capacity_unavailable": "فری اے آئی کی گنجائش اس وقت مصروف ہے۔ کچھ دیر بعد دوبارہ کوشش کریں، یا ترجیحی رسائی اور طاقتور پریمیم ماڈلز کے لیے پلان اپ گریڈ کریں۔",
-            "daily_limit": f"آپ کی فری اے آئی حد مکمل ہو گئی ہے۔ ابھی اپ گریڈ کر کے بلا رکاوٹ جاری رکھیں، یا رولنگ حد تقریباً {reset_label} پر ری سیٹ ہونے کے بعد دوبارہ فری استعمال کریں۔",
-            "website_limit": "آپ کی فری ویب سائٹ اینالیسس حد مکمل ہو گئی ہے۔ مزید ویب سائٹس، ڈیپ کرالنگ اور پریمیم ریسرچ کے لیے پلان اپ گریڈ کریں۔",
-            "file_limit": "آپ کی فری فائل اینالیسس حد مکمل ہو گئی ہے۔ بڑی فائلوں، زیادہ صفحات اور ایڈوانسڈ ڈاکیومنٹ اینالیسس کے لیے پلان اپ گریڈ کریں۔",
-            "image_limit": "آپ کی فری امیج/پوسٹر حد مکمل ہو گئی ہے۔ مزید ہائی کوالٹی جنریشنز اور پریمیم کری ایٹو ماڈلز کے لیے پلان اپ گریڈ کریں۔",
-            "first_nudge": "آسٹرا کا تجربہ پسند آ رہا ہے؟ پریمیم پاور سے طاقتور ماڈلز، بڑے پراجیکٹس، ایڈوانسڈ ٹولز اور مکمل پروفیشنل بلڈز ان لاک ہوتے ہیں، جبکہ فری پلان روزمرہ کے اعلیٰ معیار کے کام کے لیے دستیاب رہتا ہے۔",
-            "soft_nudge": f"آپ کی فری حد میں {remaining} ریکویسٹس باقی ہیں۔ پریمیم پاور سے طاقتور ماڈلز، بڑے پراجیکٹس اور ایڈوانسڈ ایجنٹس ملتے ہیں۔",
-            "strong_nudge": f"صرف {remaining} فری ریکویسٹس باقی ہیں۔ بلا رکاوٹ استعمال کے لیے پلان اپ گریڈ کریں۔",
+            "capacity_unavailable": "آسٹرا اس وقت یہ جواب مکمل نہیں کر سکا۔ آپ کی فری حد استعمال نہیں ہوئی؛ کچھ دیر بعد دوبارہ کوشش کریں۔",
+            "daily_limit": "آپ کی فری چیٹ حد فی الحال مکمل ہے۔ رولنگ حد ری سیٹ ہونے کے بعد دوبارہ جاری رکھیں، یا بلا رکاوٹ رسائی کے لیے پلانز دیکھیں۔",
+            "website_limit": "آج کی فری ویب سائٹ اینالیسس استعمال ہو چکی ہے۔ عام ٹیکسٹ چیٹ اب بھی دستیاب ہے۔",
+            "file_limit": "آج کی فری فائل اینالیسس استعمال ہو چکی ہے۔ عام ٹیکسٹ چیٹ اب بھی دستیاب ہے۔",
+            "image_limit": "آج کی فری پوسٹر/امیج جنریشن استعمال ہو چکی ہے۔ عام ٹیکسٹ چیٹ اب بھی دستیاب ہے۔",
+            "soft_nudge": "آپ کی فل کوالٹی فری حد منتقلی کے قریب ہے۔ اس کے بعد آسٹرا لائٹ خودکار طور پر بات چیت جاری رکھے گا۔",
+            "strong_nudge": "آسٹرا لائٹ جلد فعال ہو گا تاکہ بات چیت اچانک بند نہ ہو۔",
+            "lite_active": "آسٹرا لائٹ اب فعال ہے۔ رولنگ حد ری سیٹ ہونے پر فل کوالٹی فری رسائی واپس آ جائے گی۔",
             "heavy_blueprint": "یہ ایک ہیوی پراجیکٹ ہے۔ آسٹرا پریمیم ماڈلز اور ایجنٹس کے ساتھ اسے مکمل کر سکتا ہے؛ فری پلان میں میں مکمل بلڈ کا دعویٰ کرنے کے بجائے ایک مفید اسمارٹ بلیوپرنٹ دوں گا۔",
         },
         "hi": {
-            "capacity_unavailable": "फ्री AI क्षमता अभी व्यस्त है। थोड़ी देर बाद दोबारा प्रयास करें, या प्राथमिकता और शक्तिशाली प्रीमियम मॉडल्स के लिए प्लान अपग्रेड करें।",
-            "daily_limit": f"आपकी Free AI सीमा पूरी हो गई है। अभी अपग्रेड करके बिना रुकावट जारी रखें, या रोलिंग सीमा लगभग {reset_label} पर रीसेट होने के बाद फिर Free उपयोग करें।",
-            "website_limit": "आपकी फ्री वेबसाइट-विश्लेषण सीमा पूरी हो गई है। अधिक वेबसाइट, डीप क्रॉलिंग और प्रीमियम रिसर्च के लिए प्लान अपग्रेड करें।",
-            "file_limit": "आपकी फ्री फाइल-विश्लेषण सीमा पूरी हो गई है। बड़ी फाइल, अधिक पेज और एडवांस्ड डॉक्यूमेंट विश्लेषण के लिए प्लान अपग्रेड करें।",
-            "image_limit": "आपकी फ्री इमेज/पोस्टर सीमा पूरी हो गई है। अधिक हाई-क्वालिटी जनरेशन और प्रीमियम क्रिएटिव मॉडल्स के लिए प्लान अपग्रेड करें।",
-            "first_nudge": "Astra का अनुभव पसंद आ रहा है? Premium Power से शक्तिशाली मॉडल, बड़े प्रोजेक्ट, एडवांस्ड टूल और पूर्ण प्रोफेशनल बिल्ड अनलॉक होते हैं, जबकि Free Plan रोज़मर्रा के हाई-क्वालिटी काम के लिए उपलब्ध रहता है।",
-            "soft_nudge": f"आपकी Free सीमा में {remaining} अनुरोध बाकी हैं। Premium Power से शक्तिशाली मॉडल, बड़े प्रोजेक्ट और एडवांस्ड एजेंट मिलते हैं।",
-            "strong_nudge": f"केवल {remaining} फ्री अनुरोध बाकी हैं। बिना रुकावट के लिए प्लान अपग्रेड करें।",
+            "capacity_unavailable": "Astra अभी यह उत्तर पूरा नहीं कर सका। आपकी Free सीमा उपयोग नहीं हुई; थोड़ी देर बाद दोबारा प्रयास करें।",
+            "daily_limit": "आपकी Free chat सीमा फिलहाल पूरी है। रोलिंग सीमा रीसेट होने के बाद जारी रखें, या बिना रुकावट के लिए प्लान देखें।",
+            "website_limit": "आज का Free वेबसाइट विश्लेषण उपयोग हो चुका है। सामान्य टेक्स्ट चैट अभी भी उपलब्ध है।",
+            "file_limit": "आज का Free फाइल विश्लेषण उपयोग हो चुका है। सामान्य टेक्स्ट चैट अभी भी उपलब्ध है।",
+            "image_limit": "आज का Free पोस्टर/इमेज जनरेशन उपयोग हो चुका है। सामान्य टेक्स्ट चैट अभी भी उपलब्ध है।",
+            "soft_nudge": "आपकी full-quality Free सीमा बदलाव के करीब है। इसके बाद Astra Lite अपने आप बातचीत जारी रखेगा।",
+            "strong_nudge": "Astra Lite जल्द सक्रिय होगा ताकि बातचीत अचानक बंद न हो।",
+            "lite_active": "Astra Lite अब सक्रिय है। रोलिंग सीमा रीसेट होने पर full-quality Free access वापस आएगा।",
             "heavy_blueprint": "यह एक भारी प्रोजेक्ट है। Astra प्रीमियम मॉडल्स और एजेंट्स के साथ इसे पूरा कर सकता है; Free Plan में मैं पूरा बिल्ड करने का झूठा दावा करने के बजाय उपयोगी स्मार्ट ब्लूप्रिंट दूँगा।",
         },
     }
@@ -180,21 +204,34 @@ def is_heavy_free_request(*, content: str, mode: str, attachment_count: int, use
     )
 
 
-def _recent_root_executions(db: Session, *, tenant_id: str, user_id: str, since: datetime) -> list[AIExecution]:
-    rows = list(db.scalars(
-        select(AIExecution).where(
-            AIExecution.tenant_id == tenant_id,
-            AIExecution.requested_by_user_id == user_id,
-            AIExecution.created_at >= since,
-            AIExecution.status.in_(("running", "completed")),
-        ).order_by(AIExecution.created_at.asc())
-    ).all())
+def _successful_customer_turns(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    since: datetime,
+) -> list[tuple[AIWorkspaceMessage, AIExecution]]:
+    rows = list(
+        db.execute(
+            select(AIWorkspaceMessage, AIExecution)
+            .join(AIExecution, AIExecution.id == AIWorkspaceMessage.execution_id)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.role == "assistant",
+                AIWorkspaceMessage.created_at >= since,
+                AIExecution.tenant_id == tenant_id,
+                AIExecution.requested_by_user_id == user_id,
+                AIExecution.status == "completed",
+            )
+            .order_by(AIWorkspaceMessage.created_at.asc(), AIWorkspaceMessage.id.asc())
+        ).all()
+    )
     return [
-        item for item in rows
-        if str((item.execution_metadata or {}).get("surface") or "") == "astra-ai"
-        and not bool((item.execution_metadata or {}).get("internal_continuation"))
-        and not bool((item.execution_metadata or {}).get("internal_quality_retry"))
-        and not bool((item.execution_metadata or {}).get("internal_quality_review"))
+        (message, execution)
+        for message, execution in rows
+        if str((execution.execution_metadata or {}).get("surface") or "") == "astra-ai"
+        and not bool((message.message_metadata or {}).get("internal_continuation"))
+        and not bool((message.message_metadata or {}).get("ui_hidden"))
     ]
 
 
@@ -203,36 +240,65 @@ def usage_snapshot(db: Session, *, tenant_id: str, user_id: str) -> AstraUsageSn
     now = utc_now()
     since = now - timedelta(hours=24)
     plan_code = current_plan_code(db, tenant_id)
-    rows = _recent_root_executions(db, tenant_id=tenant_id, user_id=user_id, since=since)
+    rows = _successful_customer_turns(db, tenant_id=tenant_id, user_id=user_id, since=since)
     counts = {"text": 0, "website": 0, "file": 0, "image": 0}
-    for item in rows:
-        category = str((item.execution_metadata or {}).get("astra_usage_category") or "text")
+    category_times: dict[str, list[datetime]] = {
+        "text": [],
+        "website": [],
+        "file": [],
+        "image": [],
+    }
+    for message, execution in rows:
+        message_metadata = dict(message.message_metadata or {})
+        execution_metadata = dict(execution.execution_metadata or {})
+        category = str(
+            message_metadata.get("astra_usage_category")
+            or execution_metadata.get("astra_usage_category")
+            or "text"
+        )
         if category not in counts:
             category = "text"
         counts[category] += 1
+        category_times[category].append(message.created_at)
+
     if plan_code == "astra_free":
         limits = {
             "text": settings.astra_free_daily_text_requests,
+            "text_full_quality": settings.astra_free_full_quality_requests,
             "website": settings.astra_free_daily_website_analyses,
             "file": settings.astra_free_daily_file_analyses,
             "image": settings.astra_free_daily_image_generations,
         }
     else:
-        limits = {"text": None, "website": None, "file": None, "image": None}
-    oldest = rows[0].created_at if rows else now
-    reset_at = max(now, oldest + timedelta(hours=24)) if rows else now + timedelta(hours=24)
+        limits = {
+            "text": None,
+            "text_full_quality": None,
+            "website": None,
+            "file": None,
+            "image": None,
+        }
+
+    category_reset_at = {
+        category: max(now, values[0] + timedelta(hours=24))
+        if values
+        else now + timedelta(hours=24)
+        for category, values in category_times.items()
+    }
+    reset_at = category_reset_at["text"]
     return AstraUsageSnapshot(
         plan_code=plan_code,
         window_started_at=since,
         reset_at=reset_at,
         text_used=counts["text"],
         text_limit=limits["text"],
+        text_full_quality_limit=limits["text_full_quality"],
         website_used=counts["website"],
         website_limit=limits["website"],
         file_used=counts["file"],
         file_limit=limits["file"],
         image_used=counts["image"],
         image_limit=limits["image"],
+        category_reset_at=category_reset_at,
     )
 
 
@@ -247,24 +313,30 @@ def ensure_request_available(
     plan_code = current_plan_code(db, tenant_id)
     if plan_code != "astra_free":
         return usage_snapshot(db, tenant_id=tenant_id, user_id=user_id)
-    # Serialize parallel requests for the same user so the daily allowance cannot be bypassed by concurrency.
+
     db.execute(select(User.id).where(User.id == user_id).with_for_update())
     snapshot = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id)
-    if snapshot.text_limit is not None and snapshot.text_used >= snapshot.text_limit:
+
+    if category == "text" and snapshot.text_limit is not None and snapshot.text_used >= snapshot.text_limit:
         raise AstraPlanLimitError(
             code="ASTRA_FREE_DAILY_LIMIT",
             message=localized_message(language, "daily_limit", reset_at=snapshot.reset_at),
-            reset_at=snapshot.reset_at,
+            reset_at=snapshot.reset_for("text"),
             snapshot=snapshot,
         )
+
     category_limit = getattr(snapshot, f"{category}_limit")
     category_used = getattr(snapshot, f"{category}_used")
     if category_limit is not None and category_used >= category_limit:
-        key = {"website": "website_limit", "file": "file_limit", "image": "image_limit"}.get(category, "daily_limit")
+        key = {
+            "website": "website_limit",
+            "file": "file_limit",
+            "image": "image_limit",
+        }.get(category, "daily_limit")
         raise AstraPlanLimitError(
             code=f"ASTRA_FREE_{category.upper()}_LIMIT",
-            message=localized_message(language, key, reset_at=snapshot.reset_at),
-            reset_at=snapshot.reset_at,
+            message=localized_message(language, key, reset_at=snapshot.reset_for(category)),
+            reset_at=snapshot.reset_for(category),
             snapshot=snapshot,
         )
     return snapshot
@@ -272,17 +344,19 @@ def ensure_request_available(
 
 def upgrade_nudge(*, language: str, snapshot: AstraUsageSnapshot) -> str | None:
     settings = get_settings()
-    remaining = snapshot.remaining("text")
-    if snapshot.plan_code != "astra_free" or remaining is None:
+    if snapshot.plan_code != "astra_free":
         return None
-    used = snapshot.text_used
-    if used == 1:
-        return localized_message(language, "first_nudge", reset_at=snapshot.reset_at, remaining=remaining)
-    if used >= settings.astra_free_strong_upgrade_after:
-        return localized_message(language, "strong_nudge", reset_at=snapshot.reset_at, remaining=remaining)
-    if used >= settings.astra_free_soft_upgrade_after:
-        return localized_message(language, "soft_nudge", reset_at=snapshot.reset_at, remaining=remaining)
+    if snapshot.lite_active:
+        return localized_message(language, "lite_active", reset_at=snapshot.reset_at)
+    if snapshot.text_used >= settings.astra_free_strong_upgrade_after:
+        return localized_message(language, "strong_nudge", reset_at=snapshot.reset_at)
+    if snapshot.text_used >= settings.astra_free_soft_upgrade_after:
+        return localized_message(language, "soft_nudge", reset_at=snapshot.reset_at)
     return None
+
+
+def free_service_tier(snapshot: AstraUsageSnapshot) -> Literal["full", "lite"]:
+    return "lite" if snapshot.lite_active else "full"
 
 
 def _openai_cost_rows(db: Session, *, user_id: str | None, since: datetime) -> list[int]:

@@ -80,9 +80,13 @@ class AstraUsageRead(BaseModel):
     plan_code: str
     window_started_at: datetime
     reset_at: datetime
+    category_reset_at: dict[str, str] | None = None
     text_used: int
     text_limit: int | None
     text_remaining: int | None
+    text_full_quality_limit: int | None = None
+    text_full_quality_remaining: int | None = None
+    lite_active: bool = False
     website_used: int
     website_limit: int | None
     website_remaining: int | None
@@ -144,12 +148,13 @@ class AstraPublicConfigRead(BaseModel):
     guest_free_responses: int
     registered_free_credits: int = 0
     credits_per_standard_response: int = 0
-    free_daily_requests: int = 10
-    free_soft_upgrade_after: int = 7
-    free_strong_upgrade_after: int = 9
+    free_daily_requests: int = 20
+    free_full_quality_requests: int = 15
+    free_soft_upgrade_after: int = 12
+    free_strong_upgrade_after: int = 14
     free_daily_website_analyses: int = 1
     free_daily_file_analyses: int = 1
-    free_daily_image_generations: int = 2
+    free_daily_image_generations: int = 1
     google_sign_in_enabled: bool
     password_registration_enabled: bool = False
     google_identity_required_for_free: bool = True

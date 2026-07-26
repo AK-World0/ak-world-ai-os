@@ -10,7 +10,7 @@ from app.services.astra_attachments import AstraAttachmentError, _enforce_free_p
 from app.services.astra_commercial_policy import AstraUsageSnapshot, upgrade_nudge
 
 
-def _snapshot(*, used: int, limit: int = 10) -> AstraUsageSnapshot:
+def _snapshot(*, used: int, limit: int = 20) -> AstraUsageSnapshot:
     now = datetime.now(UTC)
     return AstraUsageSnapshot(
         plan_code="astra_free",
@@ -18,12 +18,13 @@ def _snapshot(*, used: int, limit: int = 10) -> AstraUsageSnapshot:
         reset_at=now + timedelta(hours=23),
         text_used=used,
         text_limit=limit,
+        text_full_quality_limit=15,
         website_used=0,
         website_limit=1,
         file_used=0,
         file_limit=1,
         image_used=0,
-        image_limit=2,
+        image_limit=1,
     )
 
 
@@ -110,31 +111,34 @@ def test_zen_free_is_limited_to_public_non_sensitive_coding() -> None:
     ) is False
 
 
-def test_first_free_response_gets_tasteful_localized_upgrade_nudge() -> None:
-    message = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=1))
-    assert message is not None
-    assert "Premium Power" in message
-    assert "Free Plan" in message
+def test_first_free_response_has_no_upgrade_interruption() -> None:
+    assert upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=1)) is None
 
 
 def test_launch_free_limit_and_reminder_thresholds_are_cost_safe() -> None:
     settings = Settings(app_env="test")
-    assert settings.astra_free_daily_text_requests == 10
-    assert settings.astra_free_soft_upgrade_after == 7
-    assert settings.astra_free_strong_upgrade_after == 9
+    assert settings.astra_free_daily_text_requests == 20
+    assert settings.astra_free_full_quality_requests == 15
+    assert settings.astra_free_soft_upgrade_after == 12
+    assert settings.astra_free_strong_upgrade_after == 14
+    assert settings.astra_free_lite_max_output_tokens == 600
 
-    soft = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=7))
+    soft = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=12))
     assert soft is not None
-    assert "3 requests baqi" in soft
+    assert "Astra Lite" in soft
 
-    strong = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=9))
+    strong = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=14))
     assert strong is not None
-    assert "Sirf 1 free requests baqi" in strong
+    assert "Astra Lite" in strong
+
+    lite = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=15))
+    assert lite is not None
+    assert "active" in lite
 
 
-def test_free_allowances_preserve_two_images_and_one_small_pdf() -> None:
+def test_free_allowances_preserve_one_image_and_one_small_pdf() -> None:
     settings = Settings(app_env="test")
-    assert settings.astra_free_daily_image_generations == 2
+    assert settings.astra_free_daily_image_generations == 1
     assert settings.astra_free_daily_file_analyses == 1
     assert settings.astra_free_max_pdf_pages == 6
     _enforce_free_pdf_page_limit(plan_code="astra_free", page_count=6)

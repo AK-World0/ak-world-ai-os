@@ -138,13 +138,21 @@ class Settings(BaseSettings):
     astra_guest_max_output_tokens: int = Field(default=500, ge=100, le=1200)
     astra_guest_max_request_cost_microusd: int = Field(default=15_000, ge=1_000, le=250_000)
     astra_credits_per_standard_response: int = Field(default=5, ge=1, le=100)
-    astra_free_daily_text_requests: int = Field(default=10, ge=1, le=100)
-    astra_free_soft_upgrade_after: int = Field(default=7, ge=1, le=99)
-    astra_free_strong_upgrade_after: int = Field(default=9, ge=1, le=99)
+    astra_free_daily_text_requests: int = Field(default=20, ge=2, le=100)
+    astra_free_full_quality_requests: int = Field(default=15, ge=1, le=99)
+    astra_free_soft_upgrade_after: int = Field(default=12, ge=1, le=99)
+    astra_free_strong_upgrade_after: int = Field(default=14, ge=1, le=99)
+    astra_free_lite_max_output_tokens: int = Field(default=600, ge=200, le=1200)
     astra_free_daily_website_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_daily_file_analyses: int = Field(default=1, ge=0, le=20)
     astra_free_max_pdf_pages: int = Field(default=6, ge=1, le=25)
-    astra_free_daily_image_generations: int = Field(default=2, ge=0, le=20)
+    astra_free_daily_image_generations: int = Field(default=1, ge=0, le=20)
+    astra_image_generation_enabled: bool = False
+    astra_image_free_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    astra_image_paid_model: str = "@cf/leonardo/lucid-origin"
+    astra_image_request_timeout_seconds: float = Field(default=90.0, ge=20.0, le=180.0)
+    astra_generated_asset_ttl_hours_free: int = Field(default=24, ge=1, le=168)
+    astra_generated_asset_ttl_hours_paid: int = Field(default=168, ge=24, le=720)
     astra_free_max_output_tokens: int = Field(default=1200, ge=300, le=2000)
     astra_free_heavy_blueprint_max_output_tokens: int = Field(default=1000, ge=300, le=1600)
     astra_free_history_max_chars: int = Field(default=4500, ge=1000, le=16000)
@@ -500,8 +508,24 @@ class Settings(BaseSettings):
             raise ValueError("ASTRA_FREE_PROVIDER_ORDER contains an unsupported provider")
         if len(set(self.astra_free_provider_order)) != len(self.astra_free_provider_order):
             raise ValueError("ASTRA_FREE_PROVIDER_ORDER cannot contain duplicates")
-        if not (self.astra_free_soft_upgrade_after < self.astra_free_strong_upgrade_after < self.astra_free_daily_text_requests):
-            raise ValueError("Astra Free upgrade thresholds must be below the daily request limit and in ascending order")
+        if not (
+            self.astra_free_soft_upgrade_after
+            < self.astra_free_strong_upgrade_after
+            < self.astra_free_full_quality_requests
+            < self.astra_free_daily_text_requests
+        ):
+            raise ValueError(
+                "Astra Free thresholds must ascend through soft, strong, full-quality and total limits"
+            )
+        if self.astra_image_generation_enabled and (
+            not self.cloudflare_account_id
+            or not self.cloudflare_api_token
+            or not self.astra_image_free_model
+            or not self.astra_image_paid_model
+        ):
+            raise ValueError(
+                "ASTRA_IMAGE_GENERATION_ENABLED requires Cloudflare credentials and image model names"
+            )
         if self.app_env in {"staging", "production"} and not self.public_base_url.startswith("https://"):
             raise ValueError("PUBLIC_BASE_URL must use HTTPS in staging and production")
         if self.app_env in {"staging", "production"}:

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Request, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -80,6 +80,7 @@ from app.services.astra_realtime import AstraRealtimeError, create_realtime_call
 from app.services.entitlements import ensure_plan_catalog
 from app.services.platform_secrets import runtime_settings
 from app.services.quotas import QuotaExceededError, ensure_quota_available
+from app.services.brain_storage import BrainStorageError, get_brain_storage
 
 router = APIRouter(prefix="/astra", tags=["astra-public-chat"])
 settings = get_settings()
@@ -193,6 +194,7 @@ def public_config(db: DbSession) -> AstraPublicConfigRead:
         registered_free_credits=0,
         credits_per_standard_response=0,
         free_daily_requests=config.astra_free_daily_text_requests,
+        free_full_quality_requests=config.astra_free_full_quality_requests,
         free_soft_upgrade_after=config.astra_free_soft_upgrade_after,
         free_strong_upgrade_after=config.astra_free_strong_upgrade_after,
         free_daily_website_analyses=config.astra_free_daily_website_analyses,
@@ -637,6 +639,42 @@ def import_google_drive_attachment(
     db.commit()
     db.refresh(item)
     return _attachment_read(item)
+
+
+@router.get("/workspaces/{workspace}/generated-assets/{attachment_id}")
+def read_generated_asset(
+    attachment_id: str,
+    db: DbSession,
+    access: WorkspaceAccess = Depends(require_permission("ai.execute")),
+    download: bool = False,
+) -> Response:
+    item = db.scalar(
+        select(AstraAttachment).where(
+            AstraAttachment.id == attachment_id,
+            AstraAttachment.tenant_id == access.membership.tenant_id,
+            AstraAttachment.user_id == access.user.id,
+            AstraAttachment.status == "generated",
+            AstraAttachment.deleted_at.is_(None),
+        )
+    )
+    if item is None or item.expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=404, detail="Generated poster not found or expired")
+    try:
+        payload = get_brain_storage().get_bytes(item.object_key)
+    except BrainStorageError as exc:
+        raise HTTPException(status_code=404, detail="Generated poster is no longer available") from exc
+
+    disposition = "attachment" if download else "inline"
+    safe_name = item.original_filename.replace('"', "")
+    return Response(
+        content=payload,
+        media_type=item.content_type,
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.delete("/workspaces/{workspace}/attachments/{attachment_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -596,17 +596,17 @@
 .errorBanner {
   position: fixed;
   right: 22px;
-  bottom: 20px;
+  top: 82px;
   z-index: 90;
   display: flex;
   max-width: min(500px, calc(100vw - 44px));
   align-items: center;
   gap: 12px;
-  border: 1px solid #e2b7aa;
+  border: 1px solid #d8e0ea;
   border-radius: 12px;
-  background: #fff6f2;
+  background: #f8fbff;
   padding: 11px 12px;
-  color: #8e3c28;
+  color: #30445f;
   font-size: 12px;
   box-shadow: 0 10px 30px rgba(70, 42, 31, 0.12);
 }
@@ -2262,7 +2262,7 @@
 .upgradeToast {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  top: 82px;
   z-index: 80;
   display: grid;
   width: min(430px, calc(100vw - 32px));
@@ -2337,8 +2337,8 @@
 
 .upgradeToast_strong,
 .upgradeToast_limit {
-  border-color: #d8b8aa;
-  background: rgba(255, 249, 245, 0.99);
+  border-color: #cfd9e6;
+  background: rgba(248, 251, 255, 0.99);
 }
 
 .upgradeToast_power {
@@ -2360,7 +2360,7 @@
 @media (max-width: 640px) {
   .upgradeToast {
     right: 12px;
-    bottom: 12px;
+    top: 68px;
     left: 12px;
     width: auto;
     grid-template-columns: auto 1fr;
@@ -2652,5 +2652,83 @@
 
   .welcomeBrandCard p {
     display: none;
+  }
+}
+
+
+/* Actual Astra-generated poster preview */
+.generatedAsset {
+  width: min(620px, 100%);
+  margin: 14px 0 4px;
+  overflow: hidden;
+  border: 1px solid #ded8d0;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(42, 35, 29, 0.12);
+}
+
+.generatedAsset img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  background: #ece9e4;
+}
+
+.generatedAsset figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+}
+
+.generatedAsset figcaption div {
+  min-width: 0;
+}
+
+.generatedAsset figcaption strong,
+.generatedAsset figcaption small {
+  display: block;
+}
+
+.generatedAsset figcaption strong {
+  overflow: hidden;
+  color: #29241f;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.generatedAsset figcaption small {
+  margin-top: 2px;
+  color: #827a71;
+  font-size: 10px;
+}
+
+.generatedAsset figcaption a {
+  flex: 0 0 auto;
+  border-radius: 10px;
+  background: #2d2925;
+  padding: 9px 13px;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .generatedAsset {
+    border-radius: 14px;
+  }
+
+  .generatedAsset figcaption {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .generatedAsset figcaption a {
+    text-align: center;
   }
 }
