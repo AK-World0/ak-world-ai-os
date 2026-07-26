@@ -73,13 +73,27 @@ def detect_language(text: str) -> str:
         return "ur"
     if re.search(r"[\u0900-\u097f]", value):
         return "hi"
+
+    # Roman Urdu is intentionally broad because real users write it with
+    # inconsistent spelling, shortened words and English technical terms.
+    # The detector only needs to select the response language; it does not
+    # make entitlement, safety or identity decisions.
     roman_words = {
-        "mujhe", "ap", "aap", "hai", "hain", "karna", "karo", "kaise", "kya", "nahi", "wala",
-        "wali", "yeh", "samajh", "batao", "bataho", "chahiye", "banani", "krna", "mera", "hamara", "free",
+        "acha", "achha", "ap", "aap", "ab", "agar", "aj", "aaj", "answer", "apka", "apki",
+        "bat", "baat", "bata", "batao", "batay", "bataye", "chahiye", "dain", "dein", "dena",
+        "ham", "hum", "hamara", "hamari", "hai", "hain", "ho", "hoga", "hogi", "hua", "hui",
+        "iska", "iske", "isko", "ka", "kar", "karein", "karna", "karo", "kaise", "kahan", "kia",
+        "kiya", "kya", "krna", "kro", "lekin", "main", "mein", "mera", "meri", "mujhe", "na",
+        "nahi", "nai", "ne", "ni", "ny", "par", "pe", "per", "phir", "pocha", "poocha", "rha",
+        "rhe", "rhi", "rhy", "roman", "samajh", "sahi", "sath", "se", "sunu", "sunao", "theek",
+        "tha", "thi", "thay", "to", "tu", "urdu", "wala", "wali", "wo", "woh", "ye", "yeh",
+        "zara", "zyada", "kam", "konsa", "kon", "kese", "kesy", "chahta", "chahti", "chahte",
+        "banani", "banao", "bnana", "free",
     }
-    tokens = set(re.findall(r"[a-z]+", value))
-    roman_matches = tokens & roman_words
-    if len(roman_matches) >= 2 or (len(tokens) <= 5 and bool(roman_matches & {"batao", "bataho", "kya", "kaise", "mujhe"})):
+    tokens = re.findall(r"[a-z]+", value)
+    matches = sum(1 for token in tokens if token in roman_words)
+    density = matches / max(1, len(tokens))
+    if matches >= 2 or (matches >= 1 and len(tokens) <= 5) or (matches >= 3 and density >= 0.18):
         return "roman_ur"
     return "en"
 
@@ -179,6 +193,8 @@ def _recent_root_executions(db: Session, *, tenant_id: str, user_id: str, since:
         item for item in rows
         if str((item.execution_metadata or {}).get("surface") or "") == "astra-ai"
         and not bool((item.execution_metadata or {}).get("internal_continuation"))
+        and not bool((item.execution_metadata or {}).get("internal_quality_retry"))
+        and not bool((item.execution_metadata or {}).get("internal_quality_review"))
     ]
 
 

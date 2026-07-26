@@ -144,9 +144,9 @@ class AstraPublicConfigRead(BaseModel):
     guest_free_responses: int
     registered_free_credits: int = 0
     credits_per_standard_response: int = 0
-    free_daily_requests: int = 15
-    free_soft_upgrade_after: int = 10
-    free_strong_upgrade_after: int = 13
+    free_daily_requests: int = 10
+    free_soft_upgrade_after: int = 7
+    free_strong_upgrade_after: int = 9
     free_daily_website_analyses: int = 1
     free_daily_file_analyses: int = 1
     free_daily_image_generations: int = 2

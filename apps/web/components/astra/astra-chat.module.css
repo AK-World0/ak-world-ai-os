@@ -459,8 +459,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 30px;
-  padding: 46px 28px 150px;
+  gap: 18px;
+  padding: 28px 24px 132px;
 }
 
 .userMessage,
@@ -474,28 +474,38 @@
 }
 
 .userMessage > div {
-  max-width: min(78%, 650px);
-  border-radius: 18px;
-  background: #ebe8e2;
-  padding: 11px 15px;
+  max-width: min(72%, 650px);
+  border: 1px solid #ddd8d0;
+  border-radius: 17px 17px 5px 17px;
+  background: #eeeae4;
+  padding: 10px 14px;
 }
 
 .assistantMessage > div {
-  max-width: min(86%, 730px);
+  max-width: min(82%, 760px);
+  border: 1px solid rgba(210, 204, 196, 0.86);
+  border-radius: 5px 17px 17px 17px;
+  background: rgba(255, 255, 255, 0.94);
+  padding: 13px 16px 14px;
+  box-shadow: 0 8px 24px rgba(43, 38, 33, 0.055);
 }
 
-.assistantMessage strong {
+.assistantLabel {
   display: block;
-  margin-bottom: 7px;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 14px;
+  margin-bottom: 5px;
+  color: #746d64;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
 }
 
 .userMessage p,
 .assistantMessage p {
   margin: 0;
   font-size: 14px;
-  line-height: 1.72;
+  line-height: 1.58;
   white-space: pre-wrap;
 }
 
@@ -668,7 +678,7 @@
 
 .authModal h2,
 .pricingModal h2 {
-  margin: 22px 0 8px;
+  margin: 16px 0 7px;
   font-family: Georgia, "Times New Roman", serif;
   font-size: 28px;
   font-weight: 500;
@@ -1013,16 +1023,19 @@
   }
 
   .threadMessages {
-    padding: 30px 15px 145px;
+    padding: 22px 12px 132px;
   }
 
   .threadComposer {
     padding: 12px 12px 16px;
   }
 
-  .userMessage > div,
+  .userMessage > div {
+    max-width: 88%;
+  }
+
   .assistantMessage > div {
-    max-width: 90%;
+    max-width: 92%;
   }
 
   .modalBackdrop {
@@ -1509,7 +1522,7 @@
   min-width: 0;
   color: #302c27;
   font-size: 14px;
-  line-height: 1.72;
+  line-height: 1.62;
   overflow-wrap: anywhere;
 }
 
