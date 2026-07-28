@@ -44,6 +44,7 @@ from app.services.astra_quality import (
     deterministic_control_reply,
     explicit_language_preference,
     is_correction_message,
+    is_unhelpful_capability_refusal,
     preferred_language_for_turn,
     quality_instruction,
     repair_instruction,
@@ -79,6 +80,69 @@ class AstraGenerationCancelled(ResearchIntelligenceError):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+_REFERENCE_WEBSITE_PREVIEW_RE = re.compile(
+    r"\b(?:reference website|reference web site|same website|same look|same design|same layout|"
+    r"is tarah ki website|isi tarah ki website|jaisi website|jesi website|hoo bahoo|hu bahu)\b",
+    re.IGNORECASE,
+)
+
+
+def _free_preview_reply(
+    *,
+    language: str,
+    capability: str,
+    has_reference_url: bool,
+    has_attachments: bool,
+) -> str:
+    if capability == "website_builder":
+        if language == "roman_ur":
+            lead = "Ye kaam Astra complete editable website source ZIP ke saath kar sakta hai."
+            evidence = (
+                "Reference link mil gaya hai; Free Plan mein main uska short design audit, page structure, key functionality aur build direction dikha sakta hoon."
+                if has_reference_url
+                else "Reference URL paste karein; Free Plan mein main uska short design audit, page structure, key functionality aur build direction dikha dunga."
+            )
+            return (
+                f"{lead} {evidence} Paid plan mein isi approved direction par responsive source files, working interactions, validation aur downloadable ZIP milegi. "
+                "Protected branding, proprietary source aur unauthorised assets copy nahi honge; implementation original hogi."
+            )
+        if language == "ur":
+            return "آسٹرا یہ کام مکمل قابلِ ترمیم ویب سائٹ سورس ZIP کے ساتھ کر سکتا ہے۔ فری پلان میں ریفرنس لنک کا مختصر ڈیزائن آڈٹ، صفحات کا اسٹرکچر، اہم فنکشنز اور بلڈ ڈائریکشن ملے گی؛ پیڈ پلان میں مکمل ریسپانسیو سورس فائلیں اور ڈاؤن لوڈ ایبل ZIP تیار ہو گی۔"
+        if language == "hi":
+            return "Astra यह काम complete editable website source ZIP के साथ कर सकता है। Free Plan में reference link का short design audit, page structure, key functionality और build direction मिलेगा; paid plan में responsive source files, working interactions और downloadable ZIP तैयार होगी।"
+        return "Astra can complete this as an editable website source ZIP. On Free, I can show a short design audit, page structure, key functionality and build direction; a paid plan unlocks the responsive source files, working interactions, validation and downloadable ZIP."
+
+    if has_attachments:
+        if language == "roman_ur":
+            return "Main attached picture ya PDF ko dekh kar abhi short summary, important findings aur next action de sakta hoon. Advanced comparison, larger files aur complete professional report paid plan mein available hai, lekin Free preview bhi useful aur evidence-based hoga."
+        if language == "ur":
+            return "میں منسلک تصویر یا PDF دیکھ کر ابھی مختصر خلاصہ، اہم نتائج اور اگلا قدم دے سکتا ہوں۔ بڑی فائل، ایڈوانسڈ موازنہ اور مکمل پروفیشنل رپورٹ پیڈ پلان میں دستیاب ہے۔"
+        if language == "hi":
+            return "मैं attached picture या PDF देखकर अभी short summary, important findings और next action दे सकता हूँ। बड़ी files, advanced comparison और complete professional report paid plan में available हैं।"
+        return "I can inspect the attached image or PDF now and give a useful summary, key findings and next action. Larger files, advanced comparison and a complete professional report are available on paid plans."
+
+    if language == "roman_ur":
+        return "Ye kaam Astra kar sakta hai. Free Plan mein main abhi useful preview aur clear execution approach dunga; complete files, advanced tools aur downloadable result paid plan mein unlock hota hai."
+    if language == "ur":
+        return "آسٹرا یہ کام کر سکتا ہے۔ فری پلان میں مفید پری ویو اور واضح عمل کا طریقہ ملے گا؛ مکمل فائلیں، ایڈوانسڈ ٹولز اور ڈاؤن لوڈ ایبل نتیجہ پیڈ پلان میں دستیاب ہے۔"
+    if language == "hi":
+        return "Astra यह काम कर सकता है। Free Plan में useful preview और clear execution approach मिलेगा; complete files, advanced tools और downloadable result paid plan में unlock होता है।"
+    return "Astra can do this. Free includes a useful preview and clear execution approach; complete files, advanced tools and downloadable results unlock on a paid plan."
+
+
+def _attachment_intelligence_instruction(*, attachment_count: int, image_count: int) -> str:
+    if attachment_count <= 0:
+        return ""
+    return (
+        f"The user supplied {attachment_count} attachment(s), including {image_count} visual input(s). "
+        "Treat the attachments as primary evidence. Inspect visible details and extracted text before answering. "
+        "For an image, describe or analyse only what is visibly supported and distinguish observation from inference. "
+        "For a PDF or document, identify its purpose, give the requested summary or analysis, surface important numbers/actions/risks, and preserve page or section context when available. "
+        "If the user gives no detailed instruction, provide a concise summary, key findings and the most useful next action. "
+        "Do not say you cannot see the file when attachment content or visual inputs are present. Be honest about any unreadable area. "
+    )
 
 
 def _content_hash(*parts: str) -> str:
@@ -875,15 +939,26 @@ def execute_workspace_turn(
             or is_explicit_image_generation_request(content)
         )
     )
+    reference_website_intent = bool(
+        is_astra
+        and (
+            is_reference_website_bundle_request(content, plan_code="astra_pro")
+            or _REFERENCE_WEBSITE_PREVIEW_RE.search(content or "")
+        )
+    )
     website_bundle_requested = bool(
         is_astra
+        and not free_plan
         and is_reference_website_bundle_request(content, plan_code=plan_code)
+    )
+    free_reference_preview_requested = bool(
+        is_astra and free_plan and reference_website_intent
     )
     capability = (
         "image"
         if explicit_image_request
         else "website_builder"
-        if website_bundle_requested
+        if website_bundle_requested or free_reference_preview_requested
         else classify_public_capability(content, mode=mode)
         if is_astra
         else "chat"
@@ -895,7 +970,7 @@ def execute_workspace_turn(
         quality_mode="balanced",
         input_text=content,
     )
-    blueprint_only = bool(turn_metadata.get("free_blueprint_only")) and free_plan
+    blueprint_only = bool(free_plan and (turn_metadata.get("free_blueprint_only") or free_reference_preview_requested))
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
@@ -980,9 +1055,22 @@ def execute_workspace_turn(
         except AstraAttachmentError as exc:
             raise ResearchIntelligenceError(str(exc)) from exc
         if free_plan:
-            # Free document analysis uses extracted text only; PDF page images can create unbounded vision cost.
-            direct_image_filenames = {item["filename"] for item in attachment_metadata if item.get("kind") == "image"}
-            image_inputs = [item for item in image_inputs if item.get("filename") in direct_image_filenames]
+            # Free keeps direct uploaded images and at most two bounded PDF page visuals.
+            # This lets Astra understand scanned/screenshot-heavy PDFs without unbounded vision cost.
+            direct_image_filenames = {
+                item["filename"]
+                for item in attachment_metadata
+                if item.get("kind") == "image"
+            }
+            direct_visuals = [
+                item for item in image_inputs
+                if item.get("filename") in direct_image_filenames
+            ]
+            document_visuals = [
+                item for item in image_inputs
+                if item.get("filename") not in direct_image_filenames
+            ][:2]
+            image_inputs = direct_visuals + document_visuals
         if attachment_text:
             context_sections.append(f"TEMPORARY USER ATTACHMENT CONTENT:\n{attachment_text}")
         context_metadata.update({
@@ -1092,7 +1180,9 @@ def execute_workspace_turn(
     if blueprint_only:
         blueprint_instruction = (
             localized_message(language, "heavy_blueprint", reset_at=utc_now())
-            + " First prove understanding. Give a concise, practical architecture, phases, deliverables, risks, and the exact premium execution path. "
+            + " Never begin with an apology, refusal, or wording that suggests Astra lacks the capability. "
+            + "First prove understanding with a useful Free preview. For a reference website, provide a concise design/functionality audit and the exact paid deliverable; if the URL is missing, ask the user to paste it using a direct statement, not a question. "
+            + "For other substantial work, give a practical architecture, phases, deliverables, risks, and the exact premium execution path. "
             + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
         )
     include_specialist_plan = bool(
@@ -1117,6 +1207,7 @@ def execute_workspace_turn(
             + blueprint_instruction
             + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
+            + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
             + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
@@ -1381,6 +1472,19 @@ def execute_workspace_turn(
             answer = control_reply
             quality_override = True
 
+        if blueprint_only and is_unhelpful_capability_refusal(
+            request=content,
+            answer=answer,
+            capability=capability,
+        ):
+            answer = _free_preview_reply(
+                language=language,
+                capability=capability,
+                has_reference_url=bool(direct_web_urls),
+                has_attachments=bool(attachment_metadata),
+            )
+            quality_override = True
+
         quality_assessment = assess_public_answer(
             request=content,
             answer=answer,
@@ -1496,9 +1600,15 @@ def execute_workspace_turn(
             quality_assessment = retry_assessment
 
         if not quality_assessment.passed:
-            # Never expose an unrelated draft or turn a normal conversation into
-            # a clarification loop. Return a concise retry-safe message instead.
-            if language == "roman_ur":
+            # A plan limitation must still demonstrate capability and usefulness.
+            if blueprint_only:
+                answer = _free_preview_reply(
+                    language=language,
+                    capability=capability,
+                    has_reference_url=bool(direct_web_urls),
+                    has_attachments=bool(attachment_metadata),
+                )
+            elif language == "roman_ur":
                 answer = "Main is request ka bharosemand jawab abhi tayyar nahi kar saka. Dobara try karein; main seedha aur relevant jawab dunga."
             elif language == "ur":
                 answer = "میں اس درخواست کا قابلِ اعتماد جواب ابھی تیار نہیں کر سکا۔ دوبارہ کوشش کریں؛ میں سیدھا اور متعلقہ جواب دوں گا۔"

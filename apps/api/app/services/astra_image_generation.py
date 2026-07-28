@@ -85,12 +85,13 @@ def poster_planner_instruction(language: str) -> str:
     }.get(language, "Keep the visible poster copy in the language requested by the user.")
     return (
         "You are preparing copy for an actual poster renderer. Return JSON only, without markdown or commentary. "
-        "Required keys: headline, subheadline, bullets, cta, footer, background_prompt, accent_hex, dark_hex. "
-        "bullets must be an array with at most 3 short strings. Keep headline under 42 characters, "
-        "subheadline under 110 characters, CTA under 28 characters and footer under 70 characters. "
+        "Required keys: headline, eyebrow, subheadline, bullets, cta, footer, background_prompt, accent_hex, dark_hex. "
+        "bullets must be an array with at most 3 short strings. Keep headline under 42 characters, eyebrow under 24 characters, "
+        "subheadline under 105 characters, CTA under 28 characters and footer under 70 characters. "
         "Do not invent phone numbers, addresses, prices, names, qualifications or claims. "
         "Only use factual details explicitly supplied by the user or safe generic wording. "
-        "background_prompt must describe a premium professional visual with no words, no letters, no logos and clear negative space for copy. "
+        "background_prompt must describe a premium advertising key visual with realistic depth, polished lighting, a strong subject on the right, no words, no letters, no logos and clear negative space for copy. "
+        "Prefer an editorial Photoshop/Illustrator-style commercial composition, premium brand photography or a realistic product/dashboard mockup instead of a plain gradient. "
         + language_hint
     )
 
@@ -143,7 +144,8 @@ def parse_poster_plan(raw: str, request: str) -> dict[str, Any]:
 
     return {
         "headline": _clean_text(data.get("headline"), maximum=42, fallback=fallback_headline),
-        "subheadline": _clean_text(data.get("subheadline"), maximum=110, fallback=fallback_body),
+        "eyebrow": _clean_text(data.get("eyebrow"), maximum=24, fallback="PREMIUM SERVICE"),
+        "subheadline": _clean_text(data.get("subheadline"), maximum=105, fallback=fallback_body),
         "bullets": bullets,
         "cta": _clean_text(data.get("cta"), maximum=28, fallback="Learn More"),
         "footer": _clean_text(data.get("footer"), maximum=70),
@@ -151,9 +153,9 @@ def parse_poster_plan(raw: str, request: str) -> dict[str, Any]:
             data.get("background_prompt"),
             maximum=650,
             fallback=(
-                "Premium professional corporate social media poster background, realistic editorial quality, "
-                "clean composition, strong depth, subtle lighting, no words, no letters, no typography, no logos, "
-                "clear negative space on the left for headline and call to action"
+                "Premium commercial advertising key visual, realistic editorial quality, polished Photoshop-style art direction, "
+                "strong depth and lighting, a relevant subject or product/dashboard mockup on the right, deep royal blue and bright orange accents, "
+                "no words, no letters, no typography, no logos, clear negative space on the left for headline and call to action"
             ),
         ),
         "accent_hex": accent,
@@ -276,72 +278,128 @@ def _fit_background(data: bytes, size: tuple[int, int]) -> Image.Image:
         raise AstraImageGenerationError("The generated background could not be rendered") from exc
 
 
-def _compose_poster(background: bytes, plan: dict[str, Any]) -> bytes:
-    width = 1024
-    height = 1024
-    base = _fit_background(background, (width, height)).convert("RGBA")
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    pixels = overlay.load()
-    dark = tuple(int(plan["dark_hex"][index:index + 2], 16) for index in (1, 3, 5))
+def _rounded_mask(size: tuple[int, int], radius: int) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    return mask
+
+
+def _linear_gradient(size: tuple[int, int], start: tuple[int, int, int], end: tuple[int, int, int], *, horizontal: bool = False) -> Image.Image:
+    width, height = size
+    image = Image.new("RGB", size, start)
+    pixels = image.load()
+    length = max(1, width - 1 if horizontal else height - 1)
     for x in range(width):
-        left_alpha = int(238 * max(0.0, 1.0 - (x / 720.0)))
-        bottom_alpha = int(80 * (x / width))
-        alpha = max(left_alpha, bottom_alpha)
         for y in range(height):
-            pixels[x, y] = (*dark, alpha)
-    base = Image.alpha_composite(base, overlay)
-    draw = ImageDraw.Draw(base)
+            pos = x if horizontal else y
+            ratio = pos / length
+            pixels[x, y] = tuple(int(start[i] + (end[i] - start[i]) * ratio) for i in range(3))
+    return image
+
+
+def _compose_poster(background: bytes, plan: dict[str, Any]) -> bytes:
+    width = 1080
+    height = 1350
+    navy = (7, 26, 61)
+    deep_blue = (11, 42, 92)
+    canvas = _linear_gradient((width, height), navy, deep_blue).convert("RGBA")
+    draw = ImageDraw.Draw(canvas)
 
     accent = plan["accent_hex"]
     white = "#FFFFFF"
-    soft = "#E9EEF7"
+    soft = "#DDE8F6"
+    muted = "#AFC3DD"
 
-    draw.rounded_rectangle((64, 62, 184, 72), radius=5, fill=accent)
+    # Premium editorial image card on the right.
+    visual_box = (545, 92, 1022, 1020)
+    visual_size = (visual_box[2] - visual_box[0], visual_box[3] - visual_box[1])
+    visual = _fit_background(background, visual_size).convert("RGBA")
+    visual_overlay = Image.new("RGBA", visual_size, (0, 0, 0, 0))
+    overlay_draw = ImageDraw.Draw(visual_overlay)
+    for y in range(visual_size[1]):
+        alpha = int(35 + 120 * (y / max(1, visual_size[1] - 1)))
+        overlay_draw.line((0, y, visual_size[0], y), fill=(5, 18, 45, alpha))
+    visual = Image.alpha_composite(visual, visual_overlay)
+    mask = _rounded_mask(visual_size, 38)
+    canvas.paste(visual, (visual_box[0], visual_box[1]), mask)
+    draw.rounded_rectangle(visual_box, radius=38, outline=(255, 255, 255, 65), width=2)
 
-    headline_font = _font(76, bold=True)
-    sub_font = _font(30)
-    bullet_font = _font(27, bold=True)
-    cta_font = _font(28, bold=True)
-    footer_font = _font(22)
+    # Decorative premium shapes.
+    draw.ellipse((820, -130, 1220, 270), fill=(255, 122, 0, 38))
+    draw.ellipse((-180, 1030, 340, 1550), fill=(38, 145, 255, 34))
+    for offset in range(5):
+        x = 72 + offset * 18
+        draw.ellipse((x, 86, x + 6, 92), fill=(255, 255, 255, 95))
+
+    eyebrow_font = _font(24, bold=True)
+    headline_font = _font(72, bold=True)
+    sub_font = _font(29)
+    bullet_font = _font(24, bold=True)
+    cta_font = _font(27, bold=True)
+    footer_font = _font(20)
+    small_font = _font(18, bold=True)
+
+    # Eyebrow pill.
+    eyebrow = str(plan.get("eyebrow") or "PREMIUM SERVICE").upper()
+    eyebrow_width = min(420, draw.textbbox((0, 0), eyebrow, font=eyebrow_font)[2] + 56)
+    draw.rounded_rectangle((66, 86, 66 + eyebrow_width, 134), radius=24, fill=(255, 122, 0, 235))
+    draw.text((94, 98), eyebrow, font=eyebrow_font, fill=white)
 
     x = 66
-    y = 108
-    max_width = 590
-    headline_lines = _wrap(draw, plan["headline"], headline_font, max_width)[:4]
+    y = 184
+    copy_width = 445
+    headline_lines = _wrap(draw, plan["headline"], headline_font, copy_width)[:4]
     for line in headline_lines:
-        draw.text((x, y), line, font=headline_font, fill=white, stroke_width=1, stroke_fill=dark)
-        y += 86
+        draw.text((x, y), line, font=headline_font, fill=white)
+        y += 82
 
-    y += 14
-    for line in _wrap(draw, plan["subheadline"], sub_font, max_width)[:4]:
+    y += 18
+    draw.rounded_rectangle((x, y, x + 92, y + 9), radius=5, fill=accent)
+    y += 34
+
+    for line in _wrap(draw, plan["subheadline"], sub_font, copy_width)[:4]:
         draw.text((x, y), line, font=sub_font, fill=soft)
-        y += 42
+        y += 40
 
+    # Service/value cards create visual hierarchy instead of plain bullets.
     bullets = plan.get("bullets") or []
     if bullets:
-        y += 20
-    for bullet in bullets[:3]:
-        draw.ellipse((x, y + 8, x + 14, y + 22), fill=accent)
-        for line_index, line in enumerate(_wrap(draw, bullet, bullet_font, max_width - 34)[:2]):
-            draw.text((x + 30, y + line_index * 36), line, font=bullet_font, fill=white)
-        y += 58
+        y += 26
+    for index, bullet in enumerate(bullets[:3], start=1):
+        card_y = y
+        draw.rounded_rectangle((x, card_y, x + copy_width, card_y + 74), radius=18, fill=(255, 255, 255, 24), outline=(255, 255, 255, 35), width=1)
+        draw.ellipse((x + 18, card_y + 20, x + 52, card_y + 54), fill=accent)
+        number = str(index)
+        number_box = draw.textbbox((0, 0), number, font=small_font)
+        draw.text((x + 35 - (number_box[2] - number_box[0]) / 2, card_y + 26), number, font=small_font, fill=white)
+        lines = _wrap(draw, bullet, bullet_font, copy_width - 90)[:2]
+        for line_index, line in enumerate(lines):
+            draw.text((x + 70, card_y + 18 + line_index * 29), line, font=bullet_font, fill=white)
+        y += 88
+
+    # CTA sits in a strong bottom conversion card.
+    bottom_top = 1080
+    draw.rounded_rectangle((48, bottom_top, 1032, 1292), radius=34, fill=(255, 255, 255, 245))
+    draw.rounded_rectangle((72, bottom_top + 32, 278, bottom_top + 72), radius=20, fill=(7, 26, 61, 245))
+    draw.text((96, bottom_top + 43), "TAKE THE NEXT STEP", font=small_font, fill=white)
 
     cta = plan["cta"]
-    cta_width = min(420, max(210, draw.textbbox((0, 0), cta, font=cta_font)[2] + 70))
-    cta_y = min(850, max(y + 30, 730))
-    draw.rounded_rectangle((x, cta_y, x + cta_width, cta_y + 68), radius=18, fill=accent)
-    draw.text((x + 34, cta_y + 17), cta, font=cta_font, fill=white)
+    cta_width = min(470, max(250, draw.textbbox((0, 0), cta, font=cta_font)[2] + 78))
+    draw.rounded_rectangle((72, bottom_top + 100, 72 + cta_width, bottom_top + 166), radius=18, fill=accent)
+    draw.text((108, bottom_top + 117), cta, font=cta_font, fill=white)
 
-    footer = plan.get("footer") or ""
-    if footer:
-        footer_lines = _wrap(draw, footer, footer_font, 880)[:2]
-        footer_y = 930 - (len(footer_lines) - 1) * 28
-        for line in footer_lines:
-            draw.text((x, footer_y), line, font=footer_font, fill=soft)
-            footer_y += 28
+    footer = plan.get("footer") or "Professional design • Ready to download"
+    footer_lines = _wrap(draw, footer, footer_font, 420)[:2]
+    footer_y = bottom_top + 108
+    for line in footer_lines:
+        draw.text((570, footer_y), line, font=footer_font, fill="#213B62")
+        footer_y += 28
+
+    draw.text((570, bottom_top + 174), "ASTRA CREATIVE", font=small_font, fill="#617895")
 
     output = io.BytesIO()
-    base.convert("RGB").save(output, format="PNG", optimize=True)
+    canvas.convert("RGB").save(output, format="PNG", optimize=True, quality=95)
     return output.getvalue()
 
 
@@ -367,8 +425,9 @@ def generate_poster_asset(
     model = settings.astra_image_free_model if plan_code == "astra_free" else settings.astra_image_paid_model
     prompt = (
         f"{plan['background_prompt']}. "
-        "Square 1:1 social media canvas, premium commercial art direction, no words, no letters, "
-        "no typography, no logos, no watermark, leave clear readable negative space on the left."
+        "Vertical 4:5 premium social media advertising key visual, realistic commercial photography or polished 3D editorial art, "
+        "strong subject on the right, deep royal blue and bright orange lighting accents, sophisticated depth, no words, no letters, "
+        "no typography, no logos, no watermark, clean negative space on the left. Avoid plain gradients and generic template backgrounds."
     )
     candidate_models = [model]
     if settings.astra_image_free_model not in candidate_models:
@@ -408,7 +467,7 @@ def generate_poster_asset(
         if plan_code == "astra_free"
         else settings.astra_generated_asset_ttl_hours_paid
     )
-    cost = _estimate_cost_microusd(model)
+    cost = _estimate_cost_microusd(model, width=1080, height=1350)
     item = AstraAttachment(
         id=attachment_id,
         tenant_id=tenant_id,
@@ -427,8 +486,8 @@ def generate_poster_asset(
             "generated_by_astra": True,
             "provider": "cloudflare-workers-ai",
             "model": model,
-            "width": 1024,
-            "height": 1024,
+            "width": 1080,
+            "height": 1350,
             "estimated_cost_microusd": cost,
             "temporary_binary": True,
         },
@@ -439,7 +498,7 @@ def generate_poster_asset(
     return GeneratedPoster(
         attachment=item,
         model=model,
-        width=1024,
-        height=1024,
+        width=1080,
+        height=1350,
         estimated_cost_microusd=cost,
     )
