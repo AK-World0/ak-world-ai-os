@@ -25,12 +25,20 @@ from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_i
 from app.services.astra_image_generation import (
     AstraImageGenerationError,
     generate_poster_asset,
+    is_explicit_image_generation_request,
     parse_poster_plan,
     poster_planner_instruction,
+)
+from app.services.astra_project_bundle import (
+    AstraProjectBundleError,
+    create_project_bundle_asset,
+    is_reference_website_bundle_request,
+    project_bundle_instruction,
 )
 from app.services.astra_memory import relevant_memory_text, remember_user_message
 from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
 from app.services.astra_quality import (
+    adaptive_output_token_limit,
     assess_public_answer,
     classify_public_capability,
     deterministic_control_reply,
@@ -39,6 +47,7 @@ from app.services.astra_quality import (
     preferred_language_for_turn,
     quality_instruction,
     repair_instruction,
+    response_style_instruction,
 )
 from app.services.astra_commercial_policy import (
     detect_language,
@@ -859,14 +868,27 @@ def execute_workspace_turn(
         conversation_metadata=dict(conversation.conversation_metadata or {}),
     )
     correction = is_correction_message(content)
+    explicit_image_request = bool(
+        is_astra
+        and (
+            turn_metadata.get("image_generation_requested")
+            or is_explicit_image_generation_request(content)
+        )
+    )
+    website_bundle_requested = bool(
+        is_astra
+        and is_reference_website_bundle_request(content, plan_code=plan_code)
+    )
     capability = (
         "image"
-        if is_astra and bool(turn_metadata.get("image_generation_requested"))
+        if explicit_image_request
+        else "website_builder"
+        if website_bundle_requested
         else classify_public_capability(content, mode=mode)
         if is_astra
         else "chat"
     )
-    image_generation_requested = bool(turn_metadata.get("image_generation_requested")) and capability == "image"
+    image_generation_requested = explicit_image_request and capability == "image"
     lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
     quality_plan = build_agent_execution_plan(
         capability=capability,
@@ -882,6 +904,7 @@ def execute_workspace_turn(
         "astra_quality_mode": "balanced",
         "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
         "image_generation_requested": image_generation_requested,
+        "reference_website_bundle_requested": website_bundle_requested,
         "astra_free_service_tier": "lite" if lite_mode else "full",
     })
     emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
@@ -1072,27 +1095,40 @@ def execute_workspace_turn(
             + " First prove understanding. Give a concise, practical architecture, phases, deliverables, risks, and the exact premium execution path. "
             + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
         )
-    instruction = (
-        (poster_planner_instruction(language) + " ")
-        if image_generation_requested
-        else (
-        ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
-        + blueprint_instruction
-        + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
-        + (render_plan_instruction(quality_plan) + " " if is_astra else "")
-        + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
-        + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
-        + "For normal questions, prefer a concise useful answer with only directly relevant extra suggestions. "
-        + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
-        + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
-        + "For research, lead with a clear summary and then provide the requested evidence. "
-        + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
-        + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
-        + "For poster or design requests, act as a senior creative team: identify objective, audience, composition, hierarchy, typography, colour direction, imagery, CTA, dimensions and quality checks. Do not claim an image was rendered unless a real creative provider returned one. "
-        + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
-        + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+    include_specialist_plan = bool(
+        is_astra
+        and (
+            capability in {"research", "software_builder", "website_builder", "company_ops"}
+            or mode in {"research", "coding", "business"}
         )
     )
+    if image_generation_requested:
+        instruction = poster_planner_instruction(language) + " "
+    elif website_bundle_requested:
+        instruction = (
+            project_bundle_instruction(language)
+            + " "
+            + quality_instruction(language=language, capability=capability, correction=correction)
+            + " Use the supplied LIVE PUBLIC WEB EVIDENCE as design and information context. "
+        )
+    else:
+        instruction = (
+            ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
+            + blueprint_instruction
+            + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
+            + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
+            + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
+            + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
+            + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
+            + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
+            + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
+            + "For research, lead with a clear summary and then provide the requested evidence. "
+            + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
+            + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
+            + "For poster or design requests, act as a senior creative team and do not claim an image was rendered unless a real creative provider returned one. "
+            + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
+            + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+        )
 
     if is_astra:
         specialist_agents.extend(item.role for item in quality_plan.specialists)
@@ -1125,17 +1161,28 @@ def execute_workspace_turn(
             max_output_tokens=(
                 700
                 if image_generation_requested
-                else settings.astra_free_lite_max_output_tokens
-                if lite_mode
-                else settings.astra_free_heavy_blueprint_max_output_tokens
-                if blueprint_only
-                else settings.astra_free_max_output_tokens
-                if free_plan
                 else settings.astra_code_repair_max_output_tokens
-                if is_astra and (mode == "coding" or _requested_code_languages(content))
-                else settings.astra_personal_max_output_tokens
-                if is_astra
-                else 1000
+                if website_bundle_requested
+                else adaptive_output_token_limit(
+                    text=content,
+                    capability=capability,
+                    mode=mode,
+                    configured_max=(
+                        settings.astra_free_lite_max_output_tokens
+                        if lite_mode
+                        else settings.astra_free_heavy_blueprint_max_output_tokens
+                        if blueprint_only
+                        else settings.astra_free_max_output_tokens
+                        if free_plan
+                        else settings.astra_code_repair_max_output_tokens
+                        if is_astra and (mode == "coding" or _requested_code_languages(content))
+                        else settings.astra_personal_max_output_tokens
+                        if is_astra
+                        else 1000
+                    ),
+                    lite_mode=lite_mode,
+                    blueprint_only=blueprint_only,
+                )
             ),
             request_metadata={
                 **turn_metadata,
@@ -1176,7 +1223,79 @@ def execute_workspace_turn(
         capability=capability,
     )
     generated_poster = None
+    generated_project_bundle = None
     image_rendered = False
+    asset_rendered = False
+    if is_astra and website_bundle_requested:
+        emit_run_event(
+            run_id,
+            code="website_bundle_generation",
+            label="Website Builder is creating complete editable source files",
+            category="builder",
+        )
+        answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            original_request=content,
+            instruction=instruction,
+            root_execution=execution,
+            idempotency_key=idempotency_key,
+            turn_metadata=turn_metadata,
+            run_id=run_id,
+        )
+        try:
+            generated_project_bundle = create_project_bundle_asset(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                conversation_id=conversation.id,
+                raw_answer=answer,
+                request_text=content,
+            )
+        except AstraProjectBundleError as exc:
+            execution.status = "failed"
+            execution.error_message = str(exc)[:500]
+            execution.completed_at = utc_now()
+            db.add(execution)
+            db.commit()
+            raise ResearchIntelligenceError(
+                "Astra could not complete the website source ZIP safely. No deployment was performed; please retry."
+            ) from exc
+        if language == "roman_ur":
+            answer = "Aapki complete editable website source ZIP ready hai. Neeche se download karke index.html open karein."
+        elif language == "ur":
+            answer = "آپ کی مکمل قابلِ ترمیم ویب سائٹ سورس ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کر کے index.html کھولیں۔"
+        elif language == "hi":
+            answer = "आपकी पूरी editable website source ZIP तैयार है। नीचे से डाउनलोड करके index.html खोलें।"
+        else:
+            answer = "Your complete editable website source ZIP is ready. Download it below and open index.html."
+        asset_rendered = True
+        quality_override = True
+        truncated = False
+        execution.output_text = answer
+        execution.execution_metadata = {
+            **dict(execution.execution_metadata or {}),
+            "reference_website_bundle_requested": True,
+            "reference_website_bundle_completed": True,
+            "generated_asset_kind": "website_source_zip",
+        }
+        execution.output_data = {
+            **dict(execution.output_data or {}),
+            "generated_asset": generated_project_bundle.public_metadata(),
+        }
+        db.add(execution)
+        db.commit()
+        db.refresh(execution)
+        quality_assessment = assess_public_answer(
+            request=content,
+            answer=answer,
+            language=language,
+            capability="chat",
+        )
+        set_run_partial_text(run_id, answer)
+
     if is_astra and image_generation_requested:
         emit_run_event(
             run_id,
@@ -1212,6 +1331,7 @@ def execute_workspace_turn(
         else:
             answer = "Your poster is ready. Preview it below and download the PNG."
         image_rendered = True
+        asset_rendered = True
         quality_override = True
         truncated = False
         execution.output_text = answer
@@ -1240,7 +1360,7 @@ def execute_workspace_turn(
             capability="chat",
         )
         set_run_partial_text(run_id, answer)
-    if is_astra and not image_rendered:
+    if is_astra and not asset_rendered:
         emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness and relevance", category="quality")
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
             db,
@@ -1304,21 +1424,29 @@ def execute_workspace_turn(
                         reasons=quality_assessment.reasons,
                     )
                     + " "
-                    + render_plan_instruction(quality_plan)
+                    + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                    + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                 ),
                 idempotency_key=(
                     f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
                 ),
-                max_output_tokens=(
-                    settings.astra_free_lite_max_output_tokens
-                    if lite_mode
-                    else settings.astra_free_heavy_blueprint_max_output_tokens
-                    if blueprint_only
-                    else settings.astra_free_max_output_tokens
-                    if free_plan
-                    else settings.astra_code_repair_max_output_tokens
-                    if mode == "coding" or _requested_code_languages(content)
-                    else settings.astra_personal_max_output_tokens
+                max_output_tokens=adaptive_output_token_limit(
+                    text=content,
+                    capability=capability,
+                    mode=mode,
+                    configured_max=(
+                        settings.astra_free_lite_max_output_tokens
+                        if lite_mode
+                        else settings.astra_free_heavy_blueprint_max_output_tokens
+                        if blueprint_only
+                        else settings.astra_free_max_output_tokens
+                        if free_plan
+                        else settings.astra_code_repair_max_output_tokens
+                        if mode == "coding" or _requested_code_languages(content)
+                        else settings.astra_personal_max_output_tokens
+                    ),
+                    lite_mode=lite_mode,
+                    blueprint_only=blueprint_only,
                 ),
                 request_metadata=retry_metadata,
                 context_text=context_text,
@@ -1368,16 +1496,16 @@ def execute_workspace_turn(
             quality_assessment = retry_assessment
 
         if not quality_assessment.passed:
-            # Never show a random or unrelated draft. A concise clarification is
-            # safer and more professional than pretending to understand.
+            # Never expose an unrelated draft or turn a normal conversation into
+            # a clarification loop. Return a concise retry-safe message instead.
             if language == "roman_ur":
-                answer = "Main aapki request ka ghalat matlab nahi lena chahta. Bara-e-karam apni asal baat ek seedhay jumlay mein dobara likh dein; main Roman Urdu mein relevant aur complete jawab dunga."
+                answer = "Main is request ka bharosemand jawab abhi tayyar nahi kar saka. Dobara try karein; main seedha aur relevant jawab dunga."
             elif language == "ur":
-                answer = "میں آپ کی بات کا غلط مطلب نہیں لینا چاہتا۔ براہِ کرم اپنی اصل درخواست ایک واضح جملے میں دوبارہ لکھ دیں؛ میں متعلقہ اور مکمل جواب دوں گا۔"
+                answer = "میں اس درخواست کا قابلِ اعتماد جواب ابھی تیار نہیں کر سکا۔ دوبارہ کوشش کریں؛ میں سیدھا اور متعلقہ جواب دوں گا۔"
             elif language == "hi":
-                answer = "मैं आपकी बात का गलत अर्थ नहीं लेना चाहता। कृपया अपनी असली बात एक स्पष्ट वाक्य में दोबारा लिखें; मैं प्रासंगिक और पूरा जवाब दूँगा।"
+                answer = "मैं इस अनुरोध का भरोसेमंद जवाब अभी तैयार नहीं कर सका। दोबारा कोशिश करें; मैं सीधा और प्रासंगिक जवाब दूँगा।"
             else:
-                answer = "I do not want to guess and give you an unrelated answer. Please restate the exact request in one clear sentence, and I will answer it directly and completely."
+                answer = "I could not prepare a reliable answer for this request yet. Please retry; I will respond directly and relevantly."
             quality_override = True
             truncated = False
             quality_assessment = assess_public_answer(
@@ -1428,8 +1556,14 @@ def execute_workspace_turn(
             "free_usage": None,
             "upgrade_nudge": None,
             "astra_capability": capability,
-            "generated_asset": generated_poster.public_metadata() if generated_poster else None,
-            "quality_gate_passed": quality_assessment.passed or image_rendered,
+            "generated_asset": (
+                generated_project_bundle.public_metadata()
+                if generated_project_bundle
+                else generated_poster.public_metadata()
+                if generated_poster
+                else None
+            ),
+            "quality_gate_passed": quality_assessment.passed or asset_rendered,
             "quality_score": quality_assessment.score,
             "quality_reasons": list(quality_assessment.reasons),
             "quality_attempt_count": quality_attempt_count,
@@ -1468,7 +1602,7 @@ def execute_workspace_turn(
             assistant_text=answer,
             max_chars=settings.astra_paid_history_max_chars if not free_plan else settings.astra_free_history_max_chars,
             language=language,
-            quality_passed=quality_assessment.passed or quality_override,
+            quality_passed=quality_assessment.passed or quality_override or asset_rendered,
             correction=correction,
         )
     conversation.last_execution_id = execution.id
