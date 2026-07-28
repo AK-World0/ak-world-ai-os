@@ -17,7 +17,7 @@ def test_language_only_message_never_invents_a_topic() -> None:
     assert explicit_language_preference(text) == "roman_ur"
     assert is_style_only_request(text)
     reply = deterministic_control_reply(text, "roman_ur")
-    assert reply == "Bilkul, ab main Roman Urdu mein jawab dunga. Batayein, aap kya kehna chahte hain?"
+    assert reply == "Bilkul, ab se main Roman Urdu mein seedha aur natural jawab dunga."
     result = assess_public_answer(
         request=text,
         answer=reply,
@@ -44,7 +44,7 @@ def test_correction_message_discards_previous_assumption() -> None:
     reply = deterministic_control_reply(text, "roman_ur")
     assert reply is not None
     assert "pichli reply" in reply
-    assert "ghalat assumption" in reply
+    assert "latest baat" in reply
 
 
 def test_saved_roman_urdu_preference_persists_without_forcing_private_brain() -> None:

@@ -84,7 +84,11 @@ function tableCells(line: string): string[] {
 }
 
 function renderText(value: string, segmentIndex: number): ReactNode[] {
-  const lines = value.replace(/\[CONTINUATION_REQUIRED\]\s*$/, "").split(/\r?\n/);
+  const normalized = value
+    .replace(/<\s*br\s*\/?>/gi, "\n")
+    .replace(/<\s*\/p\s*>\s*<\s*p\s*>/gi, "\n\n")
+    .replace(/<\s*\/?p\s*>/gi, "");
+  const lines = normalized.replace(/\[CONTINUATION_REQUIRED\]\s*$/, "").split(/\r?\n/);
   const output: ReactNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -213,7 +217,7 @@ function CodeBlock({ value, language, unclosed }: { value: string; language: str
           <button type="button" onClick={() => void copyCode()} aria-label="Copy code">{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "Copied" : "Copy"}</button>
         </div>
       </header>
-      {incomplete ? <div className={styles.incompleteCodeNotice}>This code did not finish cleanly. Use Try again to generate a complete replacement.</div> : null}
+      {incomplete ? <div className={styles.incompleteCodeNotice} data-reason="incomplete legacy response">This code did not finish cleanly. Use Try again to generate a complete replacement.</div> : null}
       <pre><code>{value}</code></pre>
     </section>
   );

@@ -658,11 +658,11 @@ def read_generated_asset(
         )
     )
     if item is None or item.expires_at <= datetime.now(UTC):
-        raise HTTPException(status_code=404, detail="Generated poster not found or expired")
+        raise HTTPException(status_code=404, detail="Generated asset not found or expired")
     try:
         payload = get_brain_storage().get_bytes(item.object_key)
     except BrainStorageError as exc:
-        raise HTTPException(status_code=404, detail="Generated poster is no longer available") from exc
+        raise HTTPException(status_code=404, detail="Generated asset is no longer available") from exc
 
     disposition = "attachment" if download else "inline"
     safe_name = item.original_filename.replace('"', "")

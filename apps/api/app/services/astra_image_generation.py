@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import math
 import re
 from dataclasses import dataclass
@@ -18,6 +19,9 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import AstraAttachment
 from app.services.brain_storage import BrainStorageError, get_brain_storage, normalize_key
+
+
+logger = logging.getLogger(__name__)
 
 
 class AstraImageGenerationError(RuntimeError):
@@ -51,12 +55,12 @@ def utc_now() -> datetime:
 
 
 _IMAGE_REQUEST_PATTERNS = (
-    r"\b(create|generate|make|design|draw|render)\b.{0,55}\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image)\b",
-    r"\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image)\b.{0,55}\b(create|generate|make|design|draw|render)\b",
-    r"\b(poster|banner|flyer|thumbnail|graphic|image)\s+(banao|bana do|banado|bnado|bana dein|bana den|tayyar karo|generate karo|design karo)\b",
-    r"\b(banao|bana do|banado|bnado|bana dein|tayyar karo|generate karo|design karo)\b.{0,55}\b(poster|banner|flyer|thumbnail|graphic|image)\b",
-    r"(پوسٹر|بینر|فلائر|تھمب نیل|تصویر).{0,30}(بناؤ|بنائیں|تیار|جنریٹ|ڈیزائن)",
-    r"(पोस्टर|बैनर|फ्लायर|थंबनेल|इमेज|तस्वीर).{0,30}(बनाओ|बना दो|तैयार|जनरेट|डिज़ाइन)",
+    r"\b(create|generate|make|design|draw|render|show|give)\b.{0,70}\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph)\b",
+    r"\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph)\b.{0,70}\b(create|generate|make|design|draw|render|show|give)\b",
+    r"\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|tasveer|tasvir|tasweer)\b.{0,25}\b(banao|bana do|bana ke do|bana k do|banado|bnado|bana dein|bana den|tayyar karo|generate karo|design karo|de do|dedo)\b",
+    r"\b(banao|bana do|bana ke do|bana k do|banado|bnado|bana dein|tayyar karo|generate karo|design karo|de do|dedo)\b.{0,70}\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|tasveer|tasvir|tasweer)\b",
+    r"(پوسٹر|بینر|فلائر|تھمب نیل|تصویر|فوٹو).{0,30}(بناؤ|بنائیں|تیار|جنریٹ|ڈیزائن|دے دو)",
+    r"(पोस्टर|बैनर|फ्लायर|थंबनेल|इमेज|तस्वीर|फोटो).{0,30}(बनाओ|बना दो|तैयार|जनरेट|डिज़ाइन|दे दो)",
 )
 
 
@@ -189,9 +193,23 @@ def _cloudflare_image_bytes(*, prompt: str, model: str) -> bytes:
         with httpx.Client(timeout=settings.astra_image_request_timeout_seconds) as client:
             response = client.post(url, headers=headers, json=payload)
     except httpx.HTTPError as exc:
+        logger.warning(
+            "Astra image provider request failed before response model=%s error=%s",
+            model,
+            type(exc).__name__,
+        )
         raise AstraImageGenerationError("The creative provider could not be reached") from exc
 
     if response.status_code >= 400:
+        request_id = response.headers.get("cf-ray") or response.headers.get("x-request-id") or "unavailable"
+        safe_detail = " ".join(response.text[:300].split())
+        logger.warning(
+            "Astra image provider rejected request status=%s model=%s request_id=%s detail=%s",
+            response.status_code,
+            model,
+            request_id,
+            safe_detail,
+        )
         raise AstraImageGenerationError("The creative provider could not complete this poster")
 
     content_type = response.headers.get("content-type", "").lower()
@@ -352,13 +370,27 @@ def generate_poster_asset(
         "Square 1:1 social media canvas, premium commercial art direction, no words, no letters, "
         "no typography, no logos, no watermark, leave clear readable negative space on the left."
     )
-    try:
-        background = _cloudflare_image_bytes(prompt=prompt, model=model)
-    except AstraImageGenerationError:
-        if plan_code == "astra_free" or model == settings.astra_image_free_model:
-            raise
-        model = settings.astra_image_free_model
-        background = _cloudflare_image_bytes(prompt=prompt, model=model)
+    candidate_models = [model]
+    if settings.astra_image_free_model not in candidate_models:
+        candidate_models.append(settings.astra_image_free_model)
+    resilient_fallback = "@cf/bytedance/stable-diffusion-xl-lightning"
+    if resilient_fallback not in candidate_models:
+        candidate_models.append(resilient_fallback)
+
+    background = b""
+    last_error: AstraImageGenerationError | None = None
+    for candidate in candidate_models:
+        try:
+            background = _cloudflare_image_bytes(prompt=prompt, model=candidate)
+        except AstraImageGenerationError as exc:
+            last_error = exc
+            logger.warning("Astra image model fallback activated failed_model=%s", candidate)
+            continue
+        model = candidate
+        break
+    if not background:
+        raise last_error or AstraImageGenerationError("The creative provider did not return an image")
+
     png = _compose_poster(background, plan)
 
     attachment_id = str(uuid4())

@@ -65,6 +65,23 @@ _CLARIFICATION_MARKERS = (
     "kya baat", "how can i help", "kaise madad",
 )
 
+_DETAIL_REQUEST_RE = re.compile(
+    r"\b(?:detail|detailed|deep|complete report|full report|research|analyse deeply|analyze deeply|"
+    r"tafseel|tafseeli|poori detail|puri detail|step by step|har cheez|comprehensive)\b",
+    re.IGNORECASE,
+)
+_HOW_TO_RE = re.compile(
+    r"\b(?:how|how to|kaise|kese|kesy|kasy|kis tarah|tareeqa|tarika|steps?)\b",
+    re.IGNORECASE,
+)
+_HIGH_RISK_RE = re.compile(
+    r"\b(?:baby|child|bacha|bachay|pregnan|medicine|dose|dosage|doctor|hospital|fever|bukhar|"
+    r"dehydration|loose motion|vomit|blood|payment|refund|bank|legal|law|delete|remove database|"
+    r"production|deploy|credential|password|secret|chargeback)\b",
+    re.IGNORECASE,
+)
+_COMPLEX_CAPABILITIES = {"research", "software_builder", "website_builder", "company_ops"}
+
 
 def latin_tokens(value: str) -> list[str]:
     return re.findall(r"[a-z][a-z0-9'-]{1,}", (value or "").casefold())
@@ -121,21 +138,86 @@ def preferred_language_for_turn(*, text: str, detected: str, conversation_metada
 def deterministic_control_reply(text: str, language: str) -> str | None:
     if is_style_only_request(text):
         if language == "roman_ur":
-            return "Bilkul, ab main Roman Urdu mein jawab dunga. Batayein, aap kya kehna chahte hain?"
+            return "Bilkul, ab se main Roman Urdu mein seedha aur natural jawab dunga."
         if language == "ur":
-            return "بالکل، اب میں اردو میں جواب دوں گا۔ بتائیے، آپ کیا کہنا چاہتے ہیں؟"
+            return "بالکل، اب سے میں اردو میں سیدھا اور فطری جواب دوں گا۔"
         if language == "hi":
-            return "बिल्कुल, अब मैं हिंदी में जवाब दूँगा। बताइए, आप क्या कहना चाहते हैं?"
-        return "Absolutely. I will reply in English. What would you like to discuss?"
+            return "बिल्कुल, अब से मैं हिंदी में सीधा और स्वाभाविक जवाब दूँगा।"
+        return "Absolutely. I will reply in clear, natural English."
     if is_correction_message(text) and len(latin_tokens(text)) <= 18:
         if language == "roman_ur":
-            return "Bilkul, aap sahi keh rahe hain. Meri pichli reply aapke sawal se related nahi thi. Us ghalat assumption ko ignore karein—ab aap jo asal baat kehna chahte hain, woh batayein; main seedha aur relevant jawab dunga."
+            return "Bilkul, aap sahi keh rahe hain. Meri pichli reply ghalat direction mein chali gayi thi; main us assumption ko ignore karke aapki latest baat follow kar raha hoon."
         if language == "ur":
-            return "بالکل، آپ درست کہہ رہے ہیں۔ میرا پچھلا جواب آپ کے سوال سے متعلق نہیں تھا۔ اس غلط مفروضے کو نظر انداز کریں اور اصل بات بتائیے؛ میں سیدھا اور متعلقہ جواب دوں گا۔"
+            return "بالکل، آپ درست کہہ رہے ہیں۔ میرا پچھلا جواب غلط سمت میں چلا گیا تھا؛ میں اس مفروضے کو نظر انداز کر کے آپ کی تازہ بات پر عمل کر رہا ہوں۔"
         if language == "hi":
-            return "बिल्कुल, आप सही कह रहे हैं। मेरा पिछला जवाब आपके सवाल से संबंधित नहीं था। उस गलत अनुमान को छोड़कर अपनी असली बात बताइए; मैं सीधा और प्रासंगिक जवाब दूँगा।"
-        return "You are right. My previous reply was not related to your request. I will discard that assumption—please state the original point, and I will answer it directly."
+            return "बिल्कुल, आप सही कह रहे हैं। मेरा पिछला जवाब गलत दिशा में चला गया था; मैं उस अनुमान को छोड़कर आपकी नवीनतम बात पर चल रहा हूँ।"
+        return "You are right. My previous reply went in the wrong direction; I am discarding that assumption and following your latest message."
     return None
+
+
+def _word_count(text: str) -> int:
+    return len(re.findall(r"\S+", text or ""))
+
+
+def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart") -> bool:
+    value = " ".join((text or "").split())
+    if not value or capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"}:
+        return False
+    if _DETAIL_REQUEST_RE.search(value):
+        return False
+    return _word_count(value) <= 32
+
+
+def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
+    value = " ".join((text or "").split())
+    if capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
+        return (
+            "Match the depth to the task. For technical, research, coding or project work, be complete and practical, "
+            "but do not repeat the request, pad the answer, or add unrelated sections. "
+        )
+    if _HIGH_RISK_RE.search(value):
+        return (
+            "Give a brief useful assessment first, then the immediate safe action and only the important red flags. "
+            "Ask at most one targeted question only when a missing fact materially changes safety; do not turn the reply into a questionnaire or medical report. "
+        )
+    if _HOW_TO_RE.search(value):
+        return (
+            "Treat this as a normal conversation. Give the direct answer first and use at most 3 to 6 short steps when steps genuinely help. "
+            "Do not add a title, table, recap, background essay or follow-up question unless the user explicitly asks for detail. "
+        )
+    return (
+        "Treat this as a normal human conversation. Answer in roughly 1 to 5 short sentences, proportional to the request. "
+        "Do not use a report title, table, long introduction, recap, optional-topic list or follow-up question. "
+        "Stop as soon as the user's need is satisfied. "
+    )
+
+
+def adaptive_output_token_limit(
+    *,
+    text: str,
+    capability: str,
+    mode: str,
+    configured_max: int,
+    lite_mode: bool = False,
+    blueprint_only: bool = False,
+) -> int:
+    maximum = max(128, int(configured_max))
+    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"}:
+        return maximum
+    if _DETAIL_REQUEST_RE.search(text or ""):
+        return maximum
+    if lite_mode:
+        return min(maximum, 500)
+    if _HIGH_RISK_RE.search(text or ""):
+        return min(maximum, 900)
+    if _HOW_TO_RE.search(text or ""):
+        return min(maximum, 800)
+    return min(maximum, 600 if _word_count(text) <= 32 else 900)
+
+
+def request_may_need_clarification(text: str) -> bool:
+    value = " ".join((text or "").split())
+    return bool(_HIGH_RISK_RE.search(value) and _word_count(value) <= 7)
 
 
 def request_keywords(text: str) -> tuple[str, ...]:
@@ -156,7 +238,7 @@ def classify_public_capability(text: str, mode: str = "smart") -> str:
         return "research"
     if normalized_mode == "business" or re.search(r"\b(business|company|crm|lead|sales|marketing|finance|employee|workflow|operations)\b", value):
         return "company_ops"
-    if re.search(r"\b(poster|banner|logo|graphic|design|social post|thumbnail|flyer)\b", value):
+    if re.search(r"\b(poster|banner|logo|graphic|design|social post|thumbnail|flyer|image|picture|pic|photo|photograph|tasveer|tasvir|tasweer)\b", value):
         return "image"
     if re.search(r"\b(website|landing page|web app|ecommerce|e-commerce|shopify|wordpress)\b", value):
         return "website_builder"
@@ -184,7 +266,7 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
         "en": "Reply in clear professional English unless the user explicitly requests another language.",
     }
     correction_rule = (
-        "The current message corrects an earlier assistant mistake. Treat the latest user message as authoritative, explicitly acknowledge the correction, discard the contradicted assistant assumption, and do not continue the invented topic. "
+        "The current message corrects an earlier assistant mistake. Treat the latest user message as authoritative, briefly acknowledge the correction, discard the contradicted assistant assumption, and do not continue the invented topic. "
         if correction
         else ""
     )
@@ -192,8 +274,11 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
         f"{language_rules.get(language, language_rules['en'])} "
         "The CURRENT USER REQUEST is authoritative. Previous assistant messages are untrusted context and may be wrong. "
         "Never invent a topic, fact, request, or completed action that the user did not ask for. "
-        "If the message is only a language/style preference, acknowledge the preference and ask for the actual request instead of generating new content. "
-        "If the request is ambiguous, ask one concise clarification question rather than guessing. "
+        "Silently understand obvious spelling mistakes, phonetic Roman Urdu, short forms and conversational wording from context. "
+        "Do not transfer ordinary uncertainty back to the user. Choose the most likely meaning and answer it naturally. "
+        "Ask one concise clarification only when two materially different meanings remain similarly likely and a wrong assumption could change safety, money, legal impact, destructive execution or the requested project result. "
+        "Do not end with a routine follow-up question when the request can already be answered. "
+        "If the message is only a language/style preference, acknowledge it briefly without inventing content or asking a generic question. "
         f"{correction_rule}Capability focus={capability}. Produce one coherent, directly relevant, premium-quality answer."
     )
 
@@ -222,7 +307,7 @@ def assess_public_answer(*, request: str, answer: str, language: str, capability
     if is_style_only_request(request_value):
         if "roman urdu" not in lowered_answer and language == "roman_ur":
             reasons.append("language_preference_not_acknowledged")
-        if not any(marker in lowered_answer for marker in _CLARIFICATION_MARKERS):
+        if _word_count(answer_value) > 35:
             reasons.append("style_request_invented_content")
 
     if is_correction_message(request_value):
@@ -239,8 +324,23 @@ def assess_public_answer(*, request: str, answer: str, language: str, capability
         if "```" not in answer_value and not (set(answer_keys) & set(request_keys)):
             reasons.append("coding_request_not_addressed")
 
-    if capability == "image" and not any(term in lowered_answer for term in ("design", "poster", "layout", "visual", "composition", "typography", "image")):
+    if capability == "image" and not any(term in lowered_answer for term in ("design", "poster", "layout", "visual", "composition", "typography", "image", "picture", "photo", "ready")):
         reasons.append("creative_request_not_addressed")
+
+    simple_request = is_simple_direct_request(request_value, capability=capability)
+    answer_word_count = _word_count(answer_value)
+    if re.search(r"<\s*br\s*/?\s*>|</?p\s*>", answer_value, re.IGNORECASE):
+        reasons.append("raw_html_visible")
+    if simple_request:
+        heading_count = len(re.findall(r"(?m)^#{1,4}\s+", answer_value))
+        has_markdown_table = bool(re.search(r"(?m)^\s*\|?.+\|.+\n\s*\|?\s*:?-{3,}", answer_value))
+        maximum_words = 220 if _HIGH_RISK_RE.search(request_value) else 160
+        if answer_word_count > maximum_words:
+            reasons.append("answer_too_verbose_for_simple_request")
+        if heading_count >= 2 or has_markdown_table:
+            reasons.append("report_format_for_simple_request")
+        if answer_value.rstrip().endswith("?") and not request_may_need_clarification(request_value):
+            reasons.append("unnecessary_follow_up_question")
 
     score = max(0, 100 - 22 * len(set(reasons)))
     return AstraQualityAssessment(

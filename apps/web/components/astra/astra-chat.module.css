@@ -2718,6 +2718,42 @@
   text-decoration: none;
 }
 
+
+
+.generatedFileAsset {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  min-height: 112px;
+}
+
+.generatedFileIcon {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  margin-left: 18px;
+  place-items: center;
+  border-radius: 16px;
+  background: #f2eee8;
+  color: #2d2925;
+}
+
+.generatedFileAsset figcaption {
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .generatedFileAsset {
+    grid-template-columns: 68px minmax(0, 1fr);
+  }
+
+  .generatedFileIcon {
+    width: 48px;
+    height: 48px;
+    margin-left: 12px;
+  }
+}
+
 @media (max-width: 640px) {
   .generatedAsset {
     border-radius: 14px;

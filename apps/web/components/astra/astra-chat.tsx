@@ -238,9 +238,12 @@ type GeneratedAsset = {
   id: string;
   filename: string;
   content_type: string;
-  width: number;
-  height: number;
+  asset_kind?: string;
+  width?: number;
+  height?: number;
   model?: string;
+  file_count?: number;
+  source_url?: string;
   preview_path?: string;
   download_path?: string;
   expires_at?: string;
@@ -510,11 +513,14 @@ function generatedAsset(metadata?: Record<string, unknown>): GeneratedAsset | nu
   if (!id) return null;
   return {
     id,
-    filename: typeof value.filename === "string" ? value.filename : "astra-poster.png",
-    content_type: typeof value.content_type === "string" ? value.content_type : "image/png",
-    width: typeof value.width === "number" ? value.width : 1024,
-    height: typeof value.height === "number" ? value.height : 1024,
+    filename: typeof value.filename === "string" ? value.filename : "astra-generated-asset",
+    content_type: typeof value.content_type === "string" ? value.content_type : "application/octet-stream",
+    asset_kind: typeof value.asset_kind === "string" ? value.asset_kind : undefined,
+    width: typeof value.width === "number" ? value.width : undefined,
+    height: typeof value.height === "number" ? value.height : undefined,
     model: typeof value.model === "string" ? value.model : undefined,
+    file_count: typeof value.file_count === "number" ? value.file_count : undefined,
+    source_url: typeof value.source_url === "string" ? value.source_url : undefined,
     preview_path: typeof value.preview_path === "string" ? value.preview_path : undefined,
     download_path: typeof value.download_path === "string" ? value.download_path : undefined,
     expires_at: typeof value.expires_at === "string" ? value.expires_at : undefined,
@@ -531,21 +537,36 @@ function AstraGeneratedAsset({
   const asset = generatedAsset(metadata);
   if (!asset || !workspaceSlug) return null;
   const base = `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(workspaceSlug)}`;
-  const preview = `${base}/${asset.preview_path ?? `generated-assets/${asset.id}`}`;
   const download = `${base}/${asset.download_path ?? `generated-assets/${asset.id}?download=1`}`;
+  const isImage = asset.content_type.startsWith("image/");
+  if (!isImage) {
+    return (
+      <figure className={`${styles.generatedAsset} ${styles.generatedFileAsset}`}>
+        <div className={styles.generatedFileIcon}><FileText size={34} weight="duotone" /></div>
+        <figcaption>
+          <div>
+            <strong>{asset.filename}</strong>
+            <small>{asset.file_count ? `${asset.file_count} editable files · ` : ""}Website source ZIP</small>
+          </div>
+          <a href={download} download={asset.filename}>Download ZIP</a>
+        </figcaption>
+      </figure>
+    );
+  }
+  const preview = `${base}/${asset.preview_path ?? `generated-assets/${asset.id}`}`;
   return (
     <figure className={styles.generatedAsset}>
       <img
         src={preview}
         alt="Astra generated poster"
-        width={asset.width}
-        height={asset.height}
+        width={asset.width ?? 1024}
+        height={asset.height ?? 1024}
         loading="lazy"
       />
       <figcaption>
         <div>
           <strong>{asset.filename}</strong>
-          <small>{asset.width} × {asset.height} PNG</small>
+          <small>{asset.width ?? 1024} × {asset.height ?? 1024} PNG</small>
         </div>
         <a href={download} download={asset.filename}>Download PNG</a>
       </figcaption>
@@ -829,7 +850,10 @@ export function AstraChat() {
   const paypalWalletRef = useRef<HTMLDivElement | null>(null);
   const paypalCardRef = useRef<HTMLDivElement | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const dictationRequestedRef = useRef(false);
+  const dictationRestartTimerRef = useRef<number | null>(null);
   const liveVoiceRef = useRef(false);
+  const liveDisconnectTimerRef = useRef<number | null>(null);
   const dictationBaseRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
@@ -1538,28 +1562,29 @@ export function AstraChat() {
     }
   }
 
+  function clearDictationRestartTimer() {
+    if (dictationRestartTimerRef.current !== null) {
+      window.clearTimeout(dictationRestartTimerRef.current);
+      dictationRestartTimerRef.current = null;
+    }
+  }
+
   function stopRecognition() {
-    recognitionRef.current?.abort();
+    dictationRequestedRef.current = false;
+    clearDictationRestartTimer();
+    const recognition = recognitionRef.current;
     recognitionRef.current = null;
+    recognition?.abort();
     setDictating(false);
   }
 
-  async function startDictation(permissionGranted = false) {
-    if (dictating) {
-      stopRecognition();
-      return;
-    }
-    if (!permissionGranted && !(await ensureMicrophonePermission("dictation"))) return;
+  function createAndStartRecognition(): void {
     const Constructor = recognitionConstructor();
-    if (!Constructor) {
-      setError("Voice typing is not supported in this browser. Use current Chrome, Edge, or Safari.");
-      return;
-    }
+    if (!Constructor || !dictationRequestedRef.current) return;
     const recognition = new Constructor();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = navigator.language || "en-US";
-    dictationBaseRef.current = composer.trim();
     recognition.onresult = (event) => {
       let finalText = "";
       let interimText = "";
@@ -1575,27 +1600,73 @@ export function AstraChat() {
     };
     recognition.onerror = (event) => {
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        dictationRequestedRef.current = false;
         setMicrophoneNotice({
           action: "dictation",
           title: "Microphone permission is blocked",
           body: "Allow microphone access for astraai.pro in your browser, then press Retry.",
         });
-      } else if (event.error !== "aborted" && event.error !== "no-speech") {
+      } else if (!["aborted", "no-speech", "network"].includes(event.error)) {
         setError("Voice typing stopped unexpectedly. Check your microphone and try again.");
       }
-      setDictating(false);
     };
     recognition.onend = () => {
-      recognitionRef.current = null;
-      setDictating(false);
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+      if (!dictationRequestedRef.current) {
+        setDictating(false);
+        return;
+      }
+      clearDictationRestartTimer();
+      dictationRestartTimerRef.current = window.setTimeout(() => {
+        dictationRestartTimerRef.current = null;
+        if (!dictationRequestedRef.current || recognitionRef.current) return;
+        try {
+          createAndStartRecognition();
+        } catch {
+          dictationRequestedRef.current = false;
+          setDictating(false);
+          setError("Voice typing could not reconnect. Press the microphone button to try again.");
+        }
+      }, 300);
     };
     recognitionRef.current = recognition;
     setDictating(true);
-    recognition.start();
+    try {
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      throw new Error("Voice typing could not start.");
+    }
+  }
+
+  async function startDictation(permissionGranted = false) {
+    if (dictationRequestedRef.current || dictating) {
+      stopRecognition();
+      return;
+    }
+    if (!permissionGranted && !(await ensureMicrophonePermission("dictation"))) return;
+    if (!recognitionConstructor()) {
+      setError("Voice typing is not supported in this browser. Use current Chrome, Edge, or Safari.");
+      return;
+    }
+    setError(null);
+    dictationBaseRef.current = composer.trim();
+    dictationRequestedRef.current = true;
+    try {
+      createAndStartRecognition();
+    } catch (caught) {
+      dictationRequestedRef.current = false;
+      setDictating(false);
+      setError(caught instanceof Error ? caught.message : "Voice typing could not start.");
+    }
   }
 
   function stopLiveVoice() {
     liveVoiceRef.current = false;
+    if (liveDisconnectTimerRef.current !== null) {
+      window.clearTimeout(liveDisconnectTimerRef.current);
+      liveDisconnectTimerRef.current = null;
+    }
     setLiveVoice(false);
     setVoiceStatus("idle");
     dataChannelRef.current?.close();
@@ -1789,14 +1860,41 @@ export function AstraChat() {
           // Ignore malformed supplemental events; WebRTC audio remains authoritative.
         }
       });
+      const clearLiveDisconnectGrace = () => {
+        if (liveDisconnectTimerRef.current !== null) {
+          window.clearTimeout(liveDisconnectTimerRef.current);
+          liveDisconnectTimerRef.current = null;
+        }
+      };
+      const endLiveVoiceWithError = () => {
+        if (!liveVoiceRef.current) return;
+        setError("Astra Live Voice connection ended. Start Live Voice again to reconnect.");
+        stopLiveVoice();
+      };
+      channel.addEventListener("open", clearLiveDisconnectGrace);
       channel.addEventListener("close", () => {
-        if (liveVoiceRef.current) stopLiveVoice();
+        if (!liveVoiceRef.current) return;
+        clearLiveDisconnectGrace();
+        liveDisconnectTimerRef.current = window.setTimeout(() => {
+          liveDisconnectTimerRef.current = null;
+          if (liveVoiceRef.current && channel.readyState === "closed") endLiveVoiceWithError();
+        }, 8_000);
       });
       peer.addEventListener("connectionstatechange", () => {
-        if (["failed", "disconnected", "closed"].includes(peer.connectionState) && liveVoiceRef.current) {
-          setError("Astra Live Voice connection ended. Start Live Voice again to reconnect.");
-          stopLiveVoice();
+        if (!liveVoiceRef.current) return;
+        if (["connected", "connecting", "new"].includes(peer.connectionState)) {
+          clearLiveDisconnectGrace();
+          return;
         }
+        if (peer.connectionState === "disconnected") {
+          clearLiveDisconnectGrace();
+          liveDisconnectTimerRef.current = window.setTimeout(() => {
+            liveDisconnectTimerRef.current = null;
+            if (liveVoiceRef.current && peer.connectionState === "disconnected") endLiveVoiceWithError();
+          }, 10_000);
+          return;
+        }
+        if (["failed", "closed"].includes(peer.connectionState)) endLiveVoiceWithError();
       });
 
       const offer = await peer.createOffer();
@@ -1912,7 +2010,7 @@ export function AstraChat() {
   }, [messages, sending, streamingText]);
 
   useEffect(() => () => {
-    recognitionRef.current?.abort();
+    stopRecognition();
     activeAbortRef.current?.abort();
     stopRunPolling();
     stopLiveVoice();
@@ -2419,7 +2517,7 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Astra is preparing your answer…</b></div></div>
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>
                     {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
