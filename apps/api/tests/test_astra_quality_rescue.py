@@ -41,10 +41,9 @@ def test_video_regression_rejects_unsolicited_earthworm_fact() -> None:
 def test_correction_message_discards_previous_assumption() -> None:
     text = "ham ny earthworm ka faida tu pocha nai"
     assert is_correction_message(text)
-    reply = deterministic_control_reply(text, "roman_ur")
-    assert reply is not None
-    assert "pichli reply" in reply
-    assert "latest baat" in reply
+    # The normal context-aware path must answer or act on the correction.
+    # A generic acknowledgement would leave the user's actual task unresolved.
+    assert deterministic_control_reply(text, "roman_ur") is None
 
 
 def test_saved_roman_urdu_preference_persists_without_forcing_private_brain() -> None:

@@ -54,13 +54,27 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+_IMAGE_NOUN_RE = re.compile(
+    r"\b(?:poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph|png|jpe?g|tasveer|tasvir|tasweer)\b",
+    re.IGNORECASE,
+)
 _IMAGE_REQUEST_PATTERNS = (
-    r"\b(create|generate|make|design|draw|render|show|give)\b.{0,70}\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph)\b",
-    r"\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph)\b.{0,70}\b(create|generate|make|design|draw|render|show|give)\b",
-    r"\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|tasveer|tasvir|tasweer)\b.{0,25}\b(banao|bana do|bana ke do|bana k do|banado|bnado|bana dein|bana den|tayyar karo|generate karo|design karo|de do|dedo)\b",
-    r"\b(banao|bana do|bana ke do|bana k do|banado|bnado|bana dein|tayyar karo|generate karo|design karo|de do|dedo)\b.{0,70}\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|tasveer|tasvir|tasweer)\b",
-    r"(پوسٹر|بینر|فلائر|تھمب نیل|تصویر|فوٹو).{0,30}(بناؤ|بنائیں|تیار|جنریٹ|ڈیزائن|دے دو)",
-    r"(पोस्टर|बैनर|फ्लायर|थंबनेल|इमेज|तस्वीर|फोटो).{0,30}(बनाओ|बना दो|तैयार|जनरेट|डिज़ाइन|दे दो)",
+    r"\b(create|generate|make|design|draw|render|show|give)\b.{0,80}\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph|png|jpe?g)\b",
+    r"\b(poster|banner|flyer|thumbnail|graphic|social post|social media post|image|picture|pic|photo|photograph|png|jpe?g)\b.{0,80}\b(create|generate|make|design|draw|render|show|give|need|want)\b",
+    r"\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|png|jpe?g|tasveer|tasvir|tasweer)\b.{0,45}\b(banao|bnao|bna|bnana|bana do|bna do|bana ke do|bana k do|banado|bnado|bana dein|bana den|tayyar karo|generate karo|generate krna|design karo|de do|dedo|chahiye|chaey|chaye)\b",
+    r"\b(banao|bnao|bna|bnana|bana do|bna do|bana ke do|bana k do|banado|bnado|bana dein|tayyar karo|generate karo|generate krna|design karo|de do|dedo|chahiye|chaey|chaye)\b.{0,80}\b(poster|banner|flyer|thumbnail|graphic|image|picture|pic|photo|png|jpe?g|tasveer|tasvir|tasweer)\b",
+    r"\b(?:code\s+(?:nahi|nai|ni)\s+(?:chahiye|chaey|chaye)|code\s+q\s+dy|code\s+kyun\s+de).{0,90}\b(?:png|image|picture|poster|photo|tasveer)\b",
+    r"\b(?:png|jpe?g)\b.{0,80}\b(?:image|picture|poster|photo|tasveer|generate|banao|bnao|chahiye|chaey|chaye)\b",
+    r"(پوسٹر|بینر|فلائر|تھمب نیل|تصویر|فوٹو).{0,40}(بناؤ|بنائیں|تیار|جنریٹ|ڈیزائن|دے دو|چاہیے)",
+    r"(पोस्टर|बैनर|फ्लायर|थंबनेल|इमेज|तस्वीर|फोटो).{0,40}(बनाओ|बना दो|तैयार|जनरेट|डिज़ाइन|दे दो|चाहिए)",
+)
+
+_POSTER_META_COPY_RE = re.compile(
+    r"\b(?:mean\s+k|matlab|free\s+(?:main|mein).{0,25}access\s+(?:nai|nahi|ni)|"
+    r"code\s+q|code\s+kyun|exact\s+jawab|sawal\s+ka\s+exact|q\s+nai\s+dy|"
+    r"kyun\s+nai\s+de|pasand\s+(?:nai|nahi|ni)|paid\s+plan\s+ko|"
+    r"mujh(?:e)?\s+(?:png|image|poster)\s+(?:chahiye|chaey|chaye))\b",
+    re.IGNORECASE,
 )
 
 
@@ -68,13 +82,27 @@ def is_explicit_image_generation_request(text: str) -> bool:
     value = " ".join((text or "").strip().lower().split())
     if not value:
         return False
+
+    # A short visual noun inside an active conversation means the user wants the asset,
+    # not a lecture about it. Pure informational requests remain text tasks.
+    tokens = re.findall(r"[a-z0-9]+", value)
+    if len(tokens) <= 3 and _IMAGE_NOUN_RE.search(value):
+        return not re.search(r"\b(?:kya\s+hai|what\s+is|meaning|matlab\s+kya|bare\s+mein\s+bata)\b", value)
+
+    # "No code, give me PNG" is an explicit asset request even though code is mentioned.
+    if re.search(r"\bcode\b.{0,35}\b(?:nahi|nai|ni|q|kyun)\b", value) and _IMAGE_NOUN_RE.search(value):
+        return True
+
     if re.search(r"\b(html|css|svg|code|template|brief|prompt)\b", value) and re.search(
         r"\b(give|provide|write|generate|banao|do|dein)\b", value
     ):
-        # Explicit code/brief requests remain coding or text tasks.
         if re.search(r"\b(html|css|svg)\s+(code|file|template)\b|\bdesign brief\b|\bimage prompt\b", value):
             return False
     return any(re.search(pattern, value, re.IGNORECASE) for pattern in _IMAGE_REQUEST_PATTERNS)
+
+
+def poster_copy_is_meta_conversation(value: str) -> bool:
+    return bool(_POSTER_META_COPY_RE.search(" ".join((value or "").split())))
 
 
 def poster_planner_instruction(language: str) -> str:
@@ -125,8 +153,15 @@ def parse_poster_plan(raw: str, request: str) -> dict[str, Any]:
                 data = {}
 
     request_text = " ".join((request or "").split()).strip()
-    fallback_headline = request_text[:42].rstrip(" ,.;:-") or "Professional Poster"
-    fallback_body = request_text[42:152].strip(" ,.;:-") or "Clear, premium and professionally presented."
+    if poster_copy_is_meta_conversation(request_text):
+        fallback_headline = "Professional Social Media Poster"
+        fallback_body = "Premium, clear and customer-ready visual communication."
+    elif re.search(r"\bastra(?:\s+ai|ai\.pro)?\b", request_text, re.IGNORECASE):
+        fallback_headline = "Astra AI for Smarter Work"
+        fallback_body = "Create images, videos and intelligent business workflows with one AI platform."
+    else:
+        fallback_headline = request_text[:42].rstrip(" ,.;:-") or "Professional Social Media Poster"
+        fallback_body = request_text[42:152].strip(" ,.;:-") or "Clear, premium and professionally presented."
 
     bullets_value = data.get("bullets")
     bullets = []
@@ -142,13 +177,29 @@ def parse_poster_plan(raw: str, request: str) -> dict[str, Any]:
     if not colour.match(dark):
         dark = "#071A3D"
 
+    headline = _clean_text(data.get("headline"), maximum=42, fallback=fallback_headline)
+    subheadline = _clean_text(data.get("subheadline"), maximum=105, fallback=fallback_body)
+    cta = _clean_text(data.get("cta"), maximum=28, fallback="Learn More")
+    footer = _clean_text(data.get("footer"), maximum=70)
+
+    # Never turn the user's frustration, access question or meta-conversation into poster copy.
+    if poster_copy_is_meta_conversation(headline):
+        headline = fallback_headline
+    if poster_copy_is_meta_conversation(subheadline):
+        subheadline = fallback_body
+    bullets = [item for item in bullets if not poster_copy_is_meta_conversation(item)]
+    if poster_copy_is_meta_conversation(cta):
+        cta = "Learn More"
+    if poster_copy_is_meta_conversation(footer):
+        footer = "Professional design • Ready to download"
+
     return {
-        "headline": _clean_text(data.get("headline"), maximum=42, fallback=fallback_headline),
+        "headline": headline,
         "eyebrow": _clean_text(data.get("eyebrow"), maximum=24, fallback="PREMIUM SERVICE"),
-        "subheadline": _clean_text(data.get("subheadline"), maximum=105, fallback=fallback_body),
+        "subheadline": subheadline,
         "bullets": bullets,
-        "cta": _clean_text(data.get("cta"), maximum=28, fallback="Learn More"),
-        "footer": _clean_text(data.get("footer"), maximum=70),
+        "cta": cta,
+        "footer": footer,
         "background_prompt": _clean_text(
             data.get("background_prompt"),
             maximum=650,
