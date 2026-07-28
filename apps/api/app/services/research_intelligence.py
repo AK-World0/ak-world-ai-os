@@ -88,6 +88,213 @@ _REFERENCE_WEBSITE_PREVIEW_RE = re.compile(
     re.IGNORECASE,
 )
 
+_POSTER_NOUN_RE = re.compile(
+    r"(?:\b(?:poster|banner|flyer|thumbnail|social media post|social post|graphic|image|picture|pic|photo|png|jpe?g|tasveer|tasvir|tasweer)\b|"
+    r"پوسٹر|بینر|فلائر|تصویر|فوٹو|पोस्टर|बैनर|फ्लायर|इमेज|तस्वीर|फोटो)",
+    re.IGNORECASE,
+)
+_POSTER_WAIT_RE = re.compile(
+    r"\b(?:ruko|ruky|ruk|wait|pehle\s+(?:meri|hamari)\s+baat\s+suno|ham\s+btaty|hum\s+batate|details\s+(?:deta|deti|denge|bhejta|bhejti))\b",
+    re.IGNORECASE,
+)
+_POSTER_FRUSTRATION_RE = re.compile(
+    r"\b(?:code\s+q|code\s+kyun|exact\s+jawab|sawal\s+ka\s+exact|q\s+nai\s+dy|"
+    r"kyun\s+nai\s+de|free\s+(?:main|mein).{0,30}access|paid\s+plan\s+ko|"
+    r"(?:pasand|psnd)\s+(?:nai|nahi|ni)|apni\s+(?:hi\s+)?(?:kar|kr)\s+r)\b",
+    re.IGNORECASE,
+)
+_POSTER_DESIGN_DETAIL_RE = re.compile(
+    r"\b(?:social media|facebook|instagram|linkedin|brand|company|business|service|product|"
+    r"headline|heading|text|copy|colour|color|blue|orange|white|black|logo|contact|number|"
+    r"website|url|cta|call to action|professional|premium|realistic|human|photoshop|illustrator|"
+    r"modern|futuristic|minimal|vibrant|size|square|portrait|landscape|1080|astra)\b",
+    re.IGNORECASE,
+)
+_POSTER_REVISION_DETAIL_RE = re.compile(
+    r"\b(?:colour|color|blue|orange|white|black|logo|contact|number|website|headline|text|"
+    r"style|look|modern|premium|realistic|human|photoshop|illustrator|minimal|vibrant|"
+    r"left|right|remove|add|change|replace|bada|chota|dark|light)\b",
+    re.IGNORECASE,
+)
+
+
+def _poster_words(text: str) -> list[str]:
+    return re.findall(r"\w+", (text or "").casefold(), flags=re.UNICODE)
+
+
+def _poster_brief_candidate(text: str) -> bool:
+    value = " ".join((text or "").split())
+    if not value or _POSTER_WAIT_RE.search(value):
+        return False
+    if _POSTER_FRUSTRATION_RE.search(value) and not _POSTER_REVISION_DETAIL_RE.search(value):
+        return False
+    words = _poster_words(value)
+    if len(words) < 7:
+        return False
+    return bool(
+        _POSTER_NOUN_RE.search(value)
+        and (
+            len(words) >= 14
+            or _POSTER_DESIGN_DETAIL_RE.search(value)
+            or re.search(r"https?://|www\.", value, re.IGNORECASE)
+        )
+    )
+
+
+def resolve_poster_request_from_history(
+    current_text: str,
+    prior_user_messages: list[str],
+    *,
+    metadata_requested: bool = False,
+) -> tuple[str, str]:
+    """Return (action, authoritative_brief).
+
+    action is one of: none, wait, collect_details,
+    collect_revision, generate.
+
+    The latest user correction controls the next action,
+    while complaints and meta-conversation can never replace
+    the authoritative creative brief.
+    """
+    current = " ".join(
+        (current_text or "").split()
+    ).strip()
+
+    prior = [
+        " ".join((item or "").split()).strip()
+        for item in prior_user_messages
+        if (item or "").strip()
+    ]
+
+    active = any(
+        _POSTER_NOUN_RE.search(item)
+        for item in prior[-8:]
+    )
+
+    explicit = bool(
+        metadata_requested
+        or is_explicit_image_generation_request(current)
+    )
+
+    frustrated = bool(
+        _POSTER_FRUSTRATION_RE.search(current)
+    )
+
+    revision_details = bool(
+        _POSTER_REVISION_DETAIL_RE.search(current)
+    )
+
+    followup = bool(
+        active
+        and (
+            _POSTER_NOUN_RE.search(current)
+            or frustrated
+            or revision_details
+            or is_correction_message(current)
+        )
+    )
+
+    if not explicit and not followup:
+        return "none", ""
+
+    if _POSTER_WAIT_RE.search(current):
+        return "wait", ""
+
+    prior_brief = next(
+        (
+            item
+            for item in reversed(prior)
+            if _poster_brief_candidate(item)
+        ),
+        "",
+    )
+
+    # User dislikes the previous poster but has not yet
+    # provided concrete design changes.
+    if frustrated and not revision_details:
+        if not prior_brief:
+            return "collect_details", ""
+
+        if re.search(
+            r"\b(?:pasand|psnd)\s+"
+            r"(?:nai|nahi|ni)\b",
+            current,
+            re.IGNORECASE,
+        ):
+            return "collect_revision", prior_brief
+
+        # Other frustration such as "code kyun de rahe ho"
+        # means: use the valid previous creative brief and
+        # produce the requested actual image.
+        return "generate", prior_brief
+
+    # A concrete revision must update the previous brief.
+    # It must not replace the whole brief or become visible
+    # poster copy by itself.
+    if (
+        prior_brief
+        and revision_details
+        and current != prior_brief
+    ):
+        resolved = (
+            f"{prior_brief}\n\n"
+            f"LATEST REVISION INSTRUCTION: {current}. "
+            "Apply this revision, but never use complaint, "
+            "access discussion or meta-conversation as "
+            "visible poster headline, bullet or CTA."
+        )
+        return "generate", resolved
+
+    if _poster_brief_candidate(current):
+        return "generate", current
+
+    if prior_brief:
+        return "generate", prior_brief
+
+    return "collect_details", ""
+
+
+def _poster_turn_state(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    content: str,
+    metadata_requested: bool,
+) -> tuple[str, str]:
+    rows = list(
+        db.scalars(
+            select(AIWorkspaceMessage)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.conversation_id == conversation_id,
+                AIWorkspaceMessage.role == "user",
+            )
+            .order_by(AIWorkspaceMessage.created_at.desc())
+            .limit(24)
+        ).all()
+    )
+    rows.reverse()
+    return resolve_poster_request_from_history(
+        content,
+        [item.content for item in rows],
+        metadata_requested=metadata_requested,
+    )
+
+
+def _poster_details_instruction(*, language: str, action: str) -> str:
+    if language == "roman_ur":
+        if action == "wait":
+            return "Reply with one friendly sentence only: Theek hai, main wait kar raha hoon; poster ka topic, exact text, colours, logo/contact details aur preferred size bhej dein, phir main actual PNG bana dunga. Do not mention paid plans."
+        if action == "collect_revision":
+            return "Reply with one friendly sentence only: Samajh gaya, previous poster discard hai; colour, style, text ya layout ki jo changes chahiye woh bhej dein, main revised PNG bana dunga. Do not mention paid plans."
+        return "Reply with one friendly sentence only: Bilkul, poster ka topic, exact text, colours, logo/contact details aur preferred size bhej dein; main Free allowance se actual PNG bana dunga. Do not mention paid plans."
+    if action == "wait":
+        return "Reply with one friendly sentence saying you will wait for the poster topic, exact text, colours, logo/contact details and preferred size, then create the actual PNG. Do not mention paid plans."
+    if action == "collect_revision":
+        return "Reply with one friendly sentence saying the previous poster is discarded and asking for the exact colour, style, text or layout changes before creating the revised PNG. Do not mention paid plans."
+    return "Reply with one friendly sentence asking for the poster topic, exact text, colours, logo/contact details and preferred size, then promise the actual PNG within the current plan allowance. Do not mention paid plans."
+
 
 def _free_preview_reply(
     *,
@@ -932,13 +1139,19 @@ def execute_workspace_turn(
         conversation_metadata=dict(conversation.conversation_metadata or {}),
     )
     correction = is_correction_message(content)
-    explicit_image_request = bool(
-        is_astra
-        and (
-            turn_metadata.get("image_generation_requested")
-            or is_explicit_image_generation_request(content)
+    poster_action, poster_request_text = (
+        _poster_turn_state(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            content=content,
+            metadata_requested=bool(turn_metadata.get("image_generation_requested")),
         )
+        if is_astra
+        else ("none", "")
     )
+    explicit_image_request = bool(is_astra and poster_action != "none")
+    poster_details_needed = poster_action in {"wait", "collect_details", "collect_revision"}
     reference_website_intent = bool(
         is_astra
         and (
@@ -963,22 +1176,37 @@ def execute_workspace_turn(
         if is_astra
         else "chat"
     )
-    image_generation_requested = explicit_image_request and capability == "image"
+    image_generation_requested = bool(
+        explicit_image_request
+        and capability == "image"
+        and poster_action == "generate"
+        and poster_request_text
+    )
     lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
     quality_plan = build_agent_execution_plan(
         capability=capability,
         quality_mode="balanced",
         input_text=content,
     )
-    blueprint_only = bool(free_plan and (turn_metadata.get("free_blueprint_only") or free_reference_preview_requested))
+    blueprint_only = bool(
+        free_plan
+        and not explicit_image_request
+        and (turn_metadata.get("free_blueprint_only") or free_reference_preview_requested)
+    )
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
         "astra_capability": capability,
         "astra_correction_detected": correction,
         "astra_quality_mode": "balanced",
-        "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
+        "astra_usage_category": (
+            "image"
+            if image_generation_requested
+            else str(turn_metadata.get("astra_usage_category") or "text")
+        ),
         "image_generation_requested": image_generation_requested,
+        "poster_action": poster_action,
+        "poster_details_needed": poster_details_needed,
         "reference_website_bundle_requested": website_bundle_requested,
         "astra_free_service_tier": "lite" if lite_mode else "full",
     })
@@ -1017,6 +1245,14 @@ def execute_workspace_turn(
         "Never invent completed external actions.\n\n"
         f"CONVERSATION HISTORY:\n{history}\n\nCURRENT USER REQUEST (AUTHORITATIVE):\n{content.strip()}"
     )
+    if image_generation_requested:
+        input_text = (
+            "Create one ACTUAL PNG poster. The AUTHORITATIVE CREATIVE BRIEF below controls all visible copy and art direction. "
+            "The latest chat message may be a correction or complaint; never print complaint, access, plan, code or meta-conversation text on the poster. "
+            "Return the poster planner JSON only; do not return SVG, HTML, code, a visual blueprint, a textual mock-up or upgrade copy.\n\n"
+            f"AUTHORITATIVE CREATIVE BRIEF:\n{poster_request_text}\n\n"
+            f"LATEST USER MESSAGE FOR REVISION CONTEXT ONLY:\n{content.strip()}"
+        )
 
     context_text: str | None = None
     context_sections: list[str] = []
@@ -1084,7 +1320,7 @@ def execute_workspace_turn(
         }
 
     direct_web_urls = extract_urls(content)
-    if is_astra and web_research_requested(content, mode=mode):
+    if is_astra and not explicit_image_request and web_research_requested(content, mode=mode):
         if free_plan and not direct_web_urls:
             # Free includes one user-provided website visit, not open-ended web search/deep research.
             context_metadata.update({
@@ -1192,8 +1428,14 @@ def execute_workspace_turn(
             or mode in {"research", "coding", "business"}
         )
     )
-    if image_generation_requested:
-        instruction = poster_planner_instruction(language) + " "
+    if poster_details_needed:
+        instruction = _poster_details_instruction(language=language, action=poster_action)
+    elif image_generation_requested:
+        instruction = (
+            poster_planner_instruction(language)
+            + " The output will be rendered immediately as a real PNG within the user's available image allowance. "
+            + "Never mention Free preview, paid plan, SVG, code, layout structure or textual mock-up. "
+        )
     elif website_bundle_requested:
         instruction = (
             project_bundle_instruction(language)
@@ -1395,7 +1637,7 @@ def execute_workspace_turn(
             category="image",
         )
         try:
-            poster_plan = parse_poster_plan(answer, content)
+            poster_plan = parse_poster_plan(answer, poster_request_text)
             generated_poster = generate_poster_asset(
                 db,
                 tenant_id=tenant_id,
@@ -1468,7 +1710,7 @@ def execute_workspace_turn(
         answer = normalize_astra_identity_response(content, answer)
 
         control_reply = deterministic_control_reply(content, language)
-        if control_reply is not None:
+        if control_reply is not None and not explicit_image_request:
             answer = control_reply
             quality_override = True
 

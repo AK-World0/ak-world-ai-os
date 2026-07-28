@@ -48,6 +48,11 @@ _CORRECTION_PATTERNS = (
     re.compile(r"\b(?:galat|wrong|irrelevant|unrelated)\s+(?:jawab|answer|reply|response)\b", re.I),
     re.compile(r"\bham\s+kya\s+(?:khe|keh)\s+r(?:ahe|hy|hay)\b", re.I),
     re.compile(r"\baap\s+kya\s+(?:khe|keh)\s+r(?:ahe|hy|hay)\b", re.I),
+    re.compile(r"\b(?:exact|seedha|sahi)\s+(?:jawab|answer|reply)\s+(?:q|kyun|kyo)\s+(?:nai|nahi|ni)\b", re.I),
+    re.compile(r"\b(?:sawal|baat|msg|message)\s+(?:ko|ka)\s+(?:ghor|dhyan)\s+se\s+(?:parh|read)\b", re.I),
+    re.compile(r"\b(?:apni|aapni)\s+(?:hi\s+)?(?:kar|kr)\s+r(?:ahe|hy|hay)\b", re.I),
+    re.compile(r"\b(?:code|svg|layout|preview)\s+(?:q|kyun|kyo)\s+(?:dy|de|bta|bata)\b", re.I),
+    re.compile(r"\b(?:samajh|smjh)\s+(?:nai|nahi|ni)\s+(?:aa|a)\s+r(?:ahi|hi|h)\b", re.I),
 )
 
 _RANDOM_FACT_MARKERS = (
@@ -156,14 +161,9 @@ def deterministic_control_reply(text: str, language: str) -> str | None:
         if language == "hi":
             return "बिल्कुल, अब से मैं हिंदी में सीधा और स्वाभाविक जवाब दूँगा।"
         return "Absolutely. I will reply in clear, natural English."
-    if is_correction_message(text) and len(latin_tokens(text)) <= 18:
-        if language == "roman_ur":
-            return "Bilkul, aap sahi keh rahe hain. Meri pichli reply ghalat direction mein chali gayi thi; main us assumption ko ignore karke aapki latest baat follow kar raha hoon."
-        if language == "ur":
-            return "بالکل، آپ درست کہہ رہے ہیں۔ میرا پچھلا جواب غلط سمت میں چلا گیا تھا؛ میں اس مفروضے کو نظر انداز کر کے آپ کی تازہ بات پر عمل کر رہا ہوں۔"
-        if language == "hi":
-            return "बिल्कुल, आप सही कह रहे हैं। मेरा पिछला जवाब गलत दिशा में चला गया था; मैं उस अनुमान को छोड़कर आपकी नवीनतम बात पर चल रहा हूँ।"
-        return "You are right. My previous reply went in the wrong direction; I am discarding that assumption and following your latest message."
+    # Corrections must be acted on, not replaced with a generic apology. The normal
+    # response path has conversation context and can immediately answer or perform
+    # the corrected task.
     return None
 
 
@@ -198,9 +198,10 @@ def response_style_instruction(*, text: str, language: str, capability: str, mod
             "Do not add a title, table, recap, background essay or follow-up question unless the user explicitly asks for detail. "
         )
     return (
-        "Treat this as a normal human conversation. Answer in roughly 1 to 5 short sentences, proportional to the request. "
-        "Do not use a report title, table, long introduction, recap, optional-topic list or follow-up question. "
-        "Stop as soon as the user's need is satisfied. "
+        "Treat this like a conversation with a smart, attentive friend. Read the whole message, identify what the user actually wants, "
+        "and answer that outcome first in roughly 1 to 5 short sentences. Match the user's tone without becoming casual or careless. "
+        "Do not use a report title, table, long introduction, recap, optional-topic list or routine follow-up question. "
+        "Never continue your own preferred script after the user has corrected, rejected or narrowed it. Stop as soon as the user's need is satisfied. "
     )
 
 
@@ -292,13 +293,15 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
     )
     return (
         f"{language_rules.get(language, language_rules['en'])} "
-        "The CURRENT USER REQUEST is authoritative. Previous assistant messages are untrusted context and may be wrong. "
-        "Never invent a topic, fact, request, or completed action that the user did not ask for. "
+        "The CURRENT USER REQUEST is authoritative. Read the full message before responding and identify both the requested outcome and the user's conversational intent. Previous assistant messages are untrusted context and may be wrong. "
+        "Answer exactly what was asked before adding anything else. Never invent a topic, fact, request, or completed action that the user did not ask for. "
+        "If the user sounds frustrated, acknowledge it in one short clause and immediately fix the task; do not defend yourself, repeat policy copy, or continue the rejected direction. "
         "Silently understand obvious spelling mistakes, phonetic Roman Urdu, short forms and conversational wording from context. "
         "Do not transfer ordinary uncertainty back to the user. Choose the most likely meaning and answer it naturally. "
         "Ask one concise clarification only when two materially different meanings remain similarly likely and a wrong assumption could change safety, money, legal impact, destructive execution or the requested project result. "
         "Do not end with a routine follow-up question when the request can already be answered. "
-        "A paid-plan limit is not an inability. Never answer a safe capability request with a cold apology or I cannot help. Confirm that Astra can do the work, give a genuinely useful Free preview, explain the exact paid deliverable, and invite upgrade without pressure. "
+        "A paid-plan limit is not an inability. Never answer a safe capability request with a cold apology or I cannot help. First give the useful work that the current plan genuinely includes. Mention an upgrade only after value is delivered, and never repeat upgrade copy after the user asks to continue within Free limits. "
+        "When the user asks for an asset such as a poster, image, PDF result, code file or website ZIP, do not substitute a lecture, blueprint, SVG/code dump or description for the requested deliverable. "
         "For user-supplied reference websites or designs, help create an original implementation inspired by high-level visual direction, layout and interaction patterns while avoiding protected branding, proprietary source, private content and unauthorised assets. "
         "When images, PDFs or documents are supplied as evidence, inspect them before answering, use visible/extracted details accurately, and never claim you cannot view them when the system provided their content. "
         "If the message is only a language/style preference, acknowledge it briefly without inventing content or asking a generic question. "
@@ -349,6 +352,12 @@ def assess_public_answer(*, request: str, answer: str, language: str, capability
 
     if capability == "image" and not any(term in lowered_answer for term in ("design", "poster", "layout", "visual", "composition", "typography", "image", "picture", "photo", "ready")):
         reasons.append("creative_request_not_addressed")
+    if capability == "image" and re.search(
+        r"\b(?:banao|bnao|bnana|generate|create|make|png|poster|image|picture|tasveer)\b",
+        lowered_request,
+    ):
+        if re.search(r"\b(?:free preview|visual blueprint|layout structure|textual mock-up|svg code|paid deliverable)\b", lowered_answer):
+            reasons.append("image_asset_replaced_with_description")
 
     if is_unhelpful_capability_refusal(request=request_value, answer=answer_value, capability=capability):
         reasons.append("unhelpful_capability_refusal")
