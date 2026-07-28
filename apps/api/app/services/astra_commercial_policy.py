@@ -134,7 +134,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "soft_nudge": "Your full-quality Free allowance is getting close to its daily transition. Astra Lite will continue automatically afterwards.",
             "strong_nudge": "Astra Lite will start soon so your conversation can continue without a sudden stop.",
             "lite_active": "Astra Lite is now active. Full-quality Free access returns when your rolling allowance resets.",
-            "heavy_blueprint": "This is a substantial project. Astra can complete it with premium models and agents; on Free, I will give you a useful smart blueprint instead of pretending to execute the full build.",
+            "heavy_blueprint": "Astra can complete this project. On Free, I will first give you a useful preview, structure and execution approach so you can judge the quality; complete editable files, advanced tools and downloadable deliverables unlock on a paid plan.",
         },
         "roman_ur": {
             "capacity_unavailable": "Astra is waqt yeh response complete nahi kar saka. Aapki Free allowance use nahi hui; thori dair baad dobara try karein.",
@@ -145,7 +145,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "soft_nudge": "Aapki full-quality Free allowance transition ke qareeb hai. Iske baad Astra Lite automatically conversation jari rakhega.",
             "strong_nudge": "Astra Lite jald active hoga taake conversation achanak band na ho.",
             "lite_active": "Astra Lite ab active hai. Rolling allowance reset hone par full-quality Free access wapas aa jayega.",
-            "heavy_blueprint": "Yeh ek heavy project hai. Astra premium models aur agents ke saath isay complete kar sakta hai; Free Plan mein main fake execution ke bajaye iska useful smart blueprint dunga.",
+            "heavy_blueprint": "Yeh kaam Astra complete kar sakta hai. Free Plan mein main pehle useful preview, structure aur execution approach dunga taake aap quality dekh saken; complete editable files, advanced tools aur downloadable deliverables paid plan mein unlock hoti hain.",
         },
         "ur": {
             "capacity_unavailable": "آسٹرا اس وقت یہ جواب مکمل نہیں کر سکا۔ آپ کی فری حد استعمال نہیں ہوئی؛ کچھ دیر بعد دوبارہ کوشش کریں۔",
@@ -156,7 +156,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "soft_nudge": "آپ کی فل کوالٹی فری حد منتقلی کے قریب ہے۔ اس کے بعد آسٹرا لائٹ خودکار طور پر بات چیت جاری رکھے گا۔",
             "strong_nudge": "آسٹرا لائٹ جلد فعال ہو گا تاکہ بات چیت اچانک بند نہ ہو۔",
             "lite_active": "آسٹرا لائٹ اب فعال ہے۔ رولنگ حد ری سیٹ ہونے پر فل کوالٹی فری رسائی واپس آ جائے گی۔",
-            "heavy_blueprint": "یہ ایک ہیوی پراجیکٹ ہے۔ آسٹرا پریمیم ماڈلز اور ایجنٹس کے ساتھ اسے مکمل کر سکتا ہے؛ فری پلان میں میں مکمل بلڈ کا دعویٰ کرنے کے بجائے ایک مفید اسمارٹ بلیوپرنٹ دوں گا۔",
+            "heavy_blueprint": "آسٹرا یہ کام مکمل کر سکتا ہے۔ فری پلان میں پہلے مفید پری ویو، اسٹرکچر اور عمل کا طریقہ دیا جائے گا تاکہ آپ معیار دیکھ سکیں؛ مکمل قابلِ ترمیم فائلیں، ایڈوانسڈ ٹولز اور ڈاؤن لوڈ ایبل نتائج پیڈ پلان میں ملتے ہیں۔",
         },
         "hi": {
             "capacity_unavailable": "Astra अभी यह उत्तर पूरा नहीं कर सका। आपकी Free सीमा उपयोग नहीं हुई; थोड़ी देर बाद दोबारा प्रयास करें।",
@@ -167,7 +167,7 @@ def localized_message(language: str, key: str, *, reset_at: datetime, remaining:
             "soft_nudge": "आपकी full-quality Free सीमा बदलाव के करीब है। इसके बाद Astra Lite अपने आप बातचीत जारी रखेगा।",
             "strong_nudge": "Astra Lite जल्द सक्रिय होगा ताकि बातचीत अचानक बंद न हो।",
             "lite_active": "Astra Lite अब सक्रिय है। रोलिंग सीमा रीसेट होने पर full-quality Free access वापस आएगा।",
-            "heavy_blueprint": "यह एक भारी प्रोजेक्ट है। Astra प्रीमियम मॉडल्स और एजेंट्स के साथ इसे पूरा कर सकता है; Free Plan में मैं पूरा बिल्ड करने का झूठा दावा करने के बजाय उपयोगी स्मार्ट ब्लूप्रिंट दूँगा।",
+            "heavy_blueprint": "Astra यह काम पूरा कर सकता है। Free Plan में पहले उपयोगी preview, structure और execution approach मिलेगा ताकि आप quality देख सकें; complete editable files, advanced tools और downloadable deliverables paid plan में unlock होते हैं।",
         },
     }
     return messages.get(language, messages["en"])[key]

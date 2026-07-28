@@ -82,6 +82,18 @@ _HIGH_RISK_RE = re.compile(
 )
 _COMPLEX_CAPABILITIES = {"research", "software_builder", "website_builder", "company_ops"}
 
+_UNHELPFUL_CAPABILITY_REFUSAL_RE = re.compile(
+    r"(?:\bi(?:'|’)m\s+sorry\b.{0,80}\b(?:can(?:not|'t)|unable)\b|"
+    r"\bi\s+(?:can(?:not|'t)|am unable to)\s+(?:help|assist|do|complete|create|build)\b|"
+    r"\b(?:cannot|can't|unable to)\s+(?:help|assist|do|complete|create|build)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+_SAFE_CAPABILITY_REQUEST_RE = re.compile(
+    r"\b(?:website|web\s*site|landing page|seo|audit|poster|banner|image|picture|photo|pdf|"
+    r"document|summary|summarize|analyse|analyze|research|code|app|software|design|reference)\b",
+    re.IGNORECASE,
+)
+
 
 def latin_tokens(value: str) -> list[str]:
     return re.findall(r"[a-z][a-z0-9'-]{1,}", (value or "").casefold())
@@ -220,6 +232,14 @@ def request_may_need_clarification(text: str) -> bool:
     return bool(_HIGH_RISK_RE.search(value) and _word_count(value) <= 7)
 
 
+def is_unhelpful_capability_refusal(*, request: str, answer: str, capability: str) -> bool:
+    if capability not in {"website_builder", "image", "research", "software_builder", "company_ops", "chat"}:
+        return False
+    if not _SAFE_CAPABILITY_REQUEST_RE.search(request or ""):
+        return False
+    return bool(_UNHELPFUL_CAPABILITY_REFUSAL_RE.search(answer or ""))
+
+
 def request_keywords(text: str) -> tuple[str, ...]:
     counts: dict[str, int] = {}
     for token in latin_tokens(text):
@@ -278,6 +298,9 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
         "Do not transfer ordinary uncertainty back to the user. Choose the most likely meaning and answer it naturally. "
         "Ask one concise clarification only when two materially different meanings remain similarly likely and a wrong assumption could change safety, money, legal impact, destructive execution or the requested project result. "
         "Do not end with a routine follow-up question when the request can already be answered. "
+        "A paid-plan limit is not an inability. Never answer a safe capability request with a cold apology or I cannot help. Confirm that Astra can do the work, give a genuinely useful Free preview, explain the exact paid deliverable, and invite upgrade without pressure. "
+        "For user-supplied reference websites or designs, help create an original implementation inspired by high-level visual direction, layout and interaction patterns while avoiding protected branding, proprietary source, private content and unauthorised assets. "
+        "When images, PDFs or documents are supplied as evidence, inspect them before answering, use visible/extracted details accurately, and never claim you cannot view them when the system provided their content. "
         "If the message is only a language/style preference, acknowledge it briefly without inventing content or asking a generic question. "
         f"{correction_rule}Capability focus={capability}. Produce one coherent, directly relevant, premium-quality answer."
     )
@@ -326,6 +349,9 @@ def assess_public_answer(*, request: str, answer: str, language: str, capability
 
     if capability == "image" and not any(term in lowered_answer for term in ("design", "poster", "layout", "visual", "composition", "typography", "image", "picture", "photo", "ready")):
         reasons.append("creative_request_not_addressed")
+
+    if is_unhelpful_capability_refusal(request=request_value, answer=answer_value, capability=capability):
+        reasons.append("unhelpful_capability_refusal")
 
     simple_request = is_simple_direct_request(request_value, capability=capability)
     answer_word_count = _word_count(answer_value)
