@@ -38,6 +38,9 @@ SECRET_FIELD_MAP: dict[tuple[str, str], str] = {
     ("ai:cloudflare", "api_token"): "cloudflare_api_token",
     ("ai:cloudflare", "account_id"): "cloudflare_account_id",
     ("ai:openrouter", "api_key"): "openrouter_api_key",
+    ("ai:nara", "api_key"): "nara_api_key",
+    ("ai:agentrouter", "api_key"): "agentrouter_api_key",
+    ("ai:bluesminds", "api_key"): "bluesminds_api_key",
     # Legacy PayPal scope remains readable for the existing Sandbox installation.
     ("paypal", "client_id"): "paypal_client_id",
     ("paypal", "client_secret"): "paypal_client_secret",
@@ -98,6 +101,21 @@ PROVIDER_SETTING_MAP: dict[str, dict[str, str]] = {
         "enabled": "openrouter_enabled",
         "model_key": "openrouter_model",
         "api_base_url": "openrouter_api_base_url",
+    },
+    "nara-adapter": {
+        "enabled": "nara_enabled",
+        "model_key": "nara_model",
+        "api_base_url": "nara_api_base_url",
+    },
+    "agentrouter-adapter": {
+        "enabled": "agentrouter_enabled",
+        "model_key": "agentrouter_model",
+        "api_base_url": "agentrouter_api_base_url",
+    },
+    "bluesminds-adapter": {
+        "enabled": "bluesminds_enabled",
+        "model_key": "bluesminds_model",
+        "api_base_url": "bluesminds_api_base_url",
     },
 }
 
@@ -373,6 +391,9 @@ def runtime_settings(
                 "zen_enabled",
                 "cloudflare_workers_ai_enabled",
                 "openrouter_enabled",
+                "nara_enabled",
+                "agentrouter_enabled",
+                "bluesminds_enabled",
             )
         )
         if any_external:

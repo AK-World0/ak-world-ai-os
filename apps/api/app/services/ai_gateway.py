@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger, Tenant
 from app.services.ai_provider_adapters import (
+    AnthropicCompatibleMessagesAdapter,
     AnthropicMessagesAdapter,
     GoogleGenerateContentAdapter,
     OpenAICompatibleChatAdapter,
@@ -199,6 +200,15 @@ class MockSafeTextAdapter:
         )
 
 
+def _agentrouter_uses_anthropic_messages(model: str) -> bool:
+    return model.strip().lower().startswith("claude-")
+
+
+def _openai_compatible_v1_base(api_base_url: str) -> str:
+    base = api_base_url.rstrip("/")
+    return base if base.endswith("/v1") else f"{base}/v1"
+
+
 def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
     settings = runtime_settings(db) if db is not None else get_settings()
     adapters: dict[str, AIAdapter] = {"mock_safe_text": MockSafeTextAdapter()}
@@ -243,6 +253,34 @@ def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
             api_key=settings.openrouter_api_key, model=settings.openrouter_model,
             request_overrides={"provider": openrouter_provider_policy},
         )
+    if settings.ai_external_providers_enabled and settings.nara_enabled:
+        adapters["nara_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="NaraRouter", api_base_url=settings.nara_api_base_url,
+            api_key=settings.nara_api_key, model=settings.nara_model,
+        )
+    if settings.ai_external_providers_enabled and settings.agentrouter_enabled:
+        if _agentrouter_uses_anthropic_messages(settings.agentrouter_model):
+            adapters["agentrouter_anthropic_messages"] = AnthropicCompatibleMessagesAdapter(
+                settings,
+                provider_name="AgentRouter",
+                api_base_url=settings.agentrouter_api_base_url,
+                api_key=settings.agentrouter_api_key,
+                model=settings.agentrouter_model,
+                auth_mode="bearer",
+            )
+        else:
+            adapters["agentrouter_chat_completions"] = OpenAICompatibleChatAdapter(
+                settings,
+                provider_name="AgentRouter",
+                api_base_url=_openai_compatible_v1_base(settings.agentrouter_api_base_url),
+                api_key=settings.agentrouter_api_key,
+                model=settings.agentrouter_model,
+            )
+    if settings.ai_external_providers_enabled and settings.bluesminds_enabled:
+        adapters["bluesminds_chat_completions"] = OpenAICompatibleChatAdapter(
+            settings, provider_name="BluesMinds", api_base_url=settings.bluesminds_api_base_url,
+            api_key=settings.bluesminds_api_key, model=settings.bluesminds_model,
+        )
     return adapters
 
 
@@ -264,6 +302,15 @@ def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, st
             settings.cloudflare_account_id and settings.cloudflare_api_token and settings.cloudflare_model
         ),
         "openrouter": settings.ai_external_providers_enabled and settings.openrouter_enabled and bool(settings.openrouter_api_key and settings.openrouter_model),
+        "nara": settings.ai_external_providers_enabled and settings.nara_enabled and bool(
+            settings.nara_api_key and settings.nara_api_base_url and settings.nara_model
+        ),
+        "agentrouter": settings.ai_external_providers_enabled and settings.agentrouter_enabled and bool(
+            settings.agentrouter_api_key and settings.agentrouter_api_base_url and settings.agentrouter_model
+        ),
+        "bluesminds": settings.ai_external_providers_enabled and settings.bluesminds_enabled and bool(
+            settings.bluesminds_api_key and settings.bluesminds_api_base_url and settings.bluesminds_model
+        ),
     }
     return [
         (
@@ -301,6 +348,45 @@ def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, st
         (
             "openrouter-adapter", "OpenRouter", "openrouter_chat_completions", "active" if readiness["openrouter"] else "disabled", True,
             {"credentials_required": True, "configured": readiness["openrouter"], "api_family": "openai_compatible_chat", "free_pool_candidate": True},
+        ),
+        (
+            "nara-adapter", "NaraRouter", "nara_chat_completions", "active" if readiness["nara"] else "disabled", True,
+            {
+                "credentials_required": True,
+                "configured": readiness["nara"],
+                "api_family": "openai_compatible_chat",
+                "free_pool_candidate": True,
+                "quota_fallback_on_429": True,
+                "provider_role": "free-efficient-and-specialist",
+            },
+        ),
+        (
+            "agentrouter-adapter",
+            "AgentRouter",
+            "agentrouter_anthropic_messages" if _agentrouter_uses_anthropic_messages(settings.agentrouter_model) else "agentrouter_chat_completions",
+            "active" if readiness["agentrouter"] else "disabled",
+            True,
+            {
+                "credentials_required": True,
+                "configured": readiness["agentrouter"],
+                "api_family": (
+                    "anthropic_messages"
+                    if _agentrouter_uses_anthropic_messages(settings.agentrouter_model)
+                    else "openai_compatible_chat"
+                ),
+                "free_pool_candidate": False,
+                "provider_role": "premium-frontier",
+            },
+        ),
+        (
+            "bluesminds-adapter", "BluesMinds", "bluesminds_chat_completions", "active" if readiness["bluesminds"] else "disabled", True,
+            {
+                "credentials_required": True,
+                "configured": readiness["bluesminds"],
+                "api_family": "openai_compatible_chat",
+                "free_pool_candidate": True,
+                "provider_role": "specialist-and-fallback",
+            },
         ),
     ]
 
@@ -473,6 +559,18 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
         (
             "openrouter", "openrouter-adapter", settings.openrouter_model, settings.openrouter_enabled, settings.openrouter_context_window,
             settings.openrouter_input_cost_microusd_per_1k, settings.openrouter_output_cost_microusd_per_1k,
+        ),
+        (
+            "nara", "nara-adapter", settings.nara_model, settings.nara_enabled, settings.nara_context_window,
+            settings.nara_input_cost_microusd_per_1k, settings.nara_output_cost_microusd_per_1k,
+        ),
+        (
+            "agentrouter", "agentrouter-adapter", settings.agentrouter_model, settings.agentrouter_enabled, settings.agentrouter_context_window,
+            settings.agentrouter_input_cost_microusd_per_1k, settings.agentrouter_output_cost_microusd_per_1k,
+        ),
+        (
+            "bluesminds", "bluesminds-adapter", settings.bluesminds_model, settings.bluesminds_enabled, settings.bluesminds_context_window,
+            settings.bluesminds_input_cost_microusd_per_1k, settings.bluesminds_output_cost_microusd_per_1k,
         ),
     ]
     for short_key, provider_key, model_key, provider_enabled, context_window, input_rate, output_rate in external_specs:
@@ -1003,6 +1101,10 @@ def execute_safe_text_analysis(
             "zen_chat_completions",
             "cloudflare_workers_ai_chat_completions",
             "openrouter_chat_completions",
+            "nara_chat_completions",
+            "agentrouter_chat_completions",
+            "agentrouter_anthropic_messages",
+            "bluesminds_chat_completions",
             "mock_safe_text",
         }:
             errors.append(f"{provider.provider_key}: image input unsupported")

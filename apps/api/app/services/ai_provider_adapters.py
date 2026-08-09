@@ -395,6 +395,176 @@ class AnthropicMessagesAdapter:
         )
 
 
+class AnthropicCompatibleMessagesAdapter:
+    """Anthropic Messages-compatible gateway adapter with configurable URL/auth.
+
+    This is separate from the direct Anthropic adapter because third-party routers
+    commonly use a Bearer token and may accept either a root URL or a /v1 URL.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+        auth_mode: str = "bearer",
+    ) -> None:
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+        self.auth_mode = auth_mode
+
+    def _endpoint(self) -> str:
+        base = self.api_base_url.rstrip("/")
+        if base.endswith("/v1"):
+            return f"{base}/messages"
+        return f"{base}/v1/messages"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": self.settings.anthropic_version,
+        }
+        if self.auth_mode == "x-api-key":
+            headers["x-api-key"] = self.api_key
+        else:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(f"{self.provider_name} tool execution is not enabled in this adapter")
+        started = time.perf_counter()
+        message_content: Any = input_text
+        if image_inputs:
+            blocks: list[dict[str, Any]] = []
+            for image in image_inputs:
+                blocks.append({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image["media_type"],
+                        "data": image["data_base64"],
+                    },
+                })
+            blocks.append({"type": "text", "text": input_text})
+            message_content = blocks
+
+        body: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": max_output_tokens,
+            "messages": [{"role": "user", "content": message_content}],
+            "stream": stream_callback is not None,
+        }
+        if instruction:
+            body["system"] = instruction
+
+        endpoint = self._endpoint()
+        headers = self._headers()
+        response_id: str | None = None
+        stop_reason = ""
+        usage: dict[str, Any] = {}
+        chunks: list[str] = []
+
+        if stream_callback is None:
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                response = client.post(endpoint, headers=headers, json=body)
+            payload = _json_or_error(response, self.provider_name)
+            response_id = str(payload.get("id") or "") or None
+            stop_reason = str(payload.get("stop_reason") or "")
+            usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+            text_parts = [
+                str(item.get("text") or "")
+                for item in payload.get("content") or []
+                if isinstance(item, dict) and item.get("type") == "text"
+            ]
+            text = "".join(text_parts).strip()
+        else:
+            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+                with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                    if response.is_error:
+                        response.read()
+                        _json_or_error(response, self.provider_name)
+                    for line in response.iter_lines():
+                        event = _sse_json(line)
+                        if event is None:
+                            continue
+                        event_type = str(event.get("type") or "")
+                        if event_type == "error" or isinstance(event.get("error"), dict):
+                            detail = event.get("error")
+                            if isinstance(detail, dict):
+                                message = str(detail.get("message") or detail)
+                            else:
+                                message = str(detail or event)
+                            raise ProviderAdapterError(
+                                f"{self.provider_name} streaming request failed: {message[:500]}"
+                            )
+                        if event_type == "message_start":
+                            message = event.get("message") if isinstance(event.get("message"), dict) else {}
+                            response_id = str(message.get("id") or response_id or "") or None
+                            event_usage = message.get("usage")
+                            if isinstance(event_usage, dict):
+                                usage.update(event_usage)
+                        elif event_type == "content_block_delta":
+                            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                            delta_text = str(delta.get("text") or "") if delta.get("type") == "text_delta" else ""
+                            if delta_text:
+                                chunks.append(delta_text)
+                                stream_callback(delta_text)
+                        elif event_type == "message_delta":
+                            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                            reason = str(delta.get("stop_reason") or "")
+                            if reason:
+                                stop_reason = reason
+                            event_usage = event.get("usage")
+                            if isinstance(event_usage, dict):
+                                usage.update(event_usage)
+            text = "".join(chunks).strip()
+
+        if not text:
+            raise ProviderAdapterError(f"{self.provider_name} returned no text output")
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + (instruction or ""))
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+        truncated = stop_reason.strip().lower() in {"max_tokens", "length", "max_output_tokens"}
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": response_id,
+                "adapter_mode": (
+                    "anthropic_compatible_messages_stream"
+                    if stream_callback is not None
+                    else "anthropic_compatible_messages"
+                ),
+                "streamed": stream_callback is not None,
+                "stop_reason": stop_reason,
+                "truncated": truncated,
+                "incomplete_reason": "max_output_tokens" if truncated else None,
+                "usage_estimated": not bool(usage),
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
+        )
+
+
 class GoogleGenerateContentAdapter:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings

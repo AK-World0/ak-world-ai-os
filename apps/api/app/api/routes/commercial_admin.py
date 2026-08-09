@@ -75,6 +75,7 @@ from app.services.platform_secrets import (
     paypal_plan_setting_key,
     paypal_secret_scope,
     runtime_settings,
+    secret_value,
     setting_value,
     upsert_platform_secret,
     upsert_setting,
@@ -564,9 +565,11 @@ def update_runtime(
                 status_code=409,
                 detail="Google identity verification and Turnstile must be enabled before PayPal billing",
             )
-        # Manual email/password registration remains protected by Turnstile.
-        # Paid checkout still requires verified Google identity through the
-        # dedicated payment-identity guard below.
+        if payload.password_registration_enabled:
+            raise HTTPException(
+                status_code=409,
+                detail="Password registration must remain disabled before PayPal billing can be enabled",
+            )
         if not payload.require_google_identity_for_payment:
             raise HTTPException(
                 status_code=409,
@@ -1114,6 +1117,9 @@ def test_secret_scope(
                 "ai:groq": "groq-adapter",
                 "ai:cloudflare": "cloudflare-adapter",
                 "ai:openrouter": "openrouter-adapter",
+                "ai:nara": "nara-adapter",
+                "ai:agentrouter": "agentrouter-adapter",
+                "ai:bluesminds": "bluesminds-adapter",
             }.get(scope)
             if not provider_key:
                 raise ValueError("Unsupported AI provider scope")
@@ -1240,7 +1246,20 @@ def update_provider(
         raise HTTPException(status_code=404, detail="Provider not found")
     metadata = dict(provider.provider_metadata or {})
     if payload.enabled and provider.external_execution and not bool(metadata.get("configured")):
-        raise HTTPException(status_code=409, detail="Configure the provider credentials before enabling it")
+        new_router_scope = {
+            "nara-adapter": "ai:nara",
+            "agentrouter-adapter": "ai:agentrouter",
+            "bluesminds-adapter": "ai:bluesminds",
+        }.get(provider.provider_key)
+        credential_ready = bool(
+            new_router_scope
+            and secret_value(db, new_router_scope, "api_key")
+            and payload.api_base_url.strip()
+            and payload.model_key.strip()
+        )
+        if not credential_ready:
+            raise HTTPException(status_code=409, detail="Configure the provider credentials before enabling it")
+        metadata["configured"] = True
     metadata.update({
         "owner_enabled": payload.enabled,
         "api_base_url": payload.api_base_url.strip(),
@@ -1367,12 +1386,14 @@ def update_routing(
     access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
 ) -> RoutingControlRead:
     _require_platform_admin(access)
-    allowed = {"groq", "google", "cloudflare", "openrouter", "openai_free", "openai", "anthropic", "internal"}
+    allowed = {
+        "groq", "google", "cloudflare", "openrouter", "openai_free",
+        "openai", "anthropic", "internal",
+        "nara", "agentrouter", "bluesminds",
+    }
     order = list(dict.fromkeys(value.strip() for value in payload.free_provider_order if value.strip()))
     if any(value not in allowed for value in order) or payload.paid_primary_provider not in allowed:
         raise HTTPException(status_code=422, detail="Routing contains an unsupported provider key")
-    if order != ["groq", "google", "cloudflare", "openrouter", "openai_free"]:
-        raise HTTPException(status_code=422, detail="Free routing must preserve the approved commercial provider order")
     upsert_setting(
         db,
         key="ai.routing",

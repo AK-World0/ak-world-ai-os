@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     ai_gateway_timeout_seconds: int = Field(default=180, ge=10, le=600)
     ai_max_input_chars: int = Field(default=120000, ge=12000, le=500000)
     ai_external_providers_enabled: bool = False
-    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "cloudflare", "zen", "openrouter"] = "internal"
+    ai_primary_text_provider: Literal["internal", "openai", "anthropic", "google", "groq", "cloudflare", "zen", "openrouter", "nara", "agentrouter", "bluesminds"] = "internal"
     ai_agent_provider_execution_enabled: bool = False
     ai_agent_max_total_cost_microusd: int = Field(default=250_000, ge=1, le=100_000_000)
     ai_agent_max_calls_per_run: int = Field(default=3, ge=1, le=3)
@@ -129,6 +129,33 @@ class Settings(BaseSettings):
     openrouter_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
     openrouter_data_collection: Literal["allow", "deny"] = "deny"
     openrouter_require_zdr: bool = False
+
+    # Astra multi-router provider gateway. API keys are loaded from the encrypted
+    # Owner Control Center vault; base URLs/model IDs remain owner-configurable.
+    nara_enabled: bool = False
+    nara_api_key: str = ""
+    nara_api_base_url: str = "https://router.bynara.id/v1"
+    nara_model: str = ""
+    nara_context_window: int = Field(default=0, ge=0)
+    nara_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    nara_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+
+    agentrouter_enabled: bool = False
+    agentrouter_api_key: str = ""
+    agentrouter_api_base_url: str = "https://agentrouter.org"
+    agentrouter_model: str = ""
+    agentrouter_context_window: int = Field(default=0, ge=0)
+    agentrouter_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    agentrouter_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+
+    bluesminds_enabled: bool = False
+    bluesminds_api_key: str = ""
+    bluesminds_api_base_url: str = ""
+    bluesminds_model: str = ""
+    bluesminds_context_window: int = Field(default=0, ge=0)
+    bluesminds_input_cost_microusd_per_1k: int = Field(default=0, ge=0)
+    bluesminds_output_cost_microusd_per_1k: int = Field(default=0, ge=0)
+
     astra_free_provider_order: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["groq", "google", "cloudflare", "openrouter", "openai_free"])
     public_base_url: str = "http://localhost:3000"
     astra_public_base_url: str = "http://localhost:3000"
@@ -419,6 +446,9 @@ class Settings(BaseSettings):
                 ),
                 "zen": self.zen_enabled and bool(self.zen_api_key and self.zen_model),
                 "openrouter": self.openrouter_enabled and bool(self.openrouter_api_key and self.openrouter_model),
+                "nara": self.nara_enabled and bool(self.nara_api_key and self.nara_api_base_url and self.nara_model),
+                "agentrouter": self.agentrouter_enabled and bool(self.agentrouter_api_key and self.agentrouter_api_base_url and self.agentrouter_model),
+                "bluesminds": self.bluesminds_enabled and bool(self.bluesminds_api_key and self.bluesminds_api_base_url and self.bluesminds_model),
             }
             # Paid providers must have explicit rates. Verified free-tier providers may
             # use zero configured rates while their account has no paid billing enabled.
@@ -430,6 +460,12 @@ class Settings(BaseSettings):
                 "cloudflare": self.cloudflare_input_cost_microusd_per_1k >= 0 and self.cloudflare_output_cost_microusd_per_1k >= 0,
                 "zen": self.zen_input_cost_microusd_per_1k >= 0 and self.zen_output_cost_microusd_per_1k >= 0,
                 "openrouter": self.openrouter_input_cost_microusd_per_1k >= 0 and self.openrouter_output_cost_microusd_per_1k >= 0,
+                # Nara and BluesMinds can expose genuinely zero-priced/free-pool models, so
+                # zero is a valid configured rate. AgentRouter is a paid premium route and
+                # must retain explicit positive rates when selected as the global primary.
+                "nara": self.nara_input_cost_microusd_per_1k >= 0 and self.nara_output_cost_microusd_per_1k >= 0,
+                "agentrouter": self.agentrouter_input_cost_microusd_per_1k > 0 and self.agentrouter_output_cost_microusd_per_1k > 0,
+                "bluesminds": self.bluesminds_input_cost_microusd_per_1k >= 0 and self.bluesminds_output_cost_microusd_per_1k >= 0,
             }
             if self.ai_primary_text_provider == "internal":
                 raise ValueError("AI_PRIMARY_TEXT_PROVIDER must select an external provider when AI_EXTERNAL_PROVIDERS_ENABLED=true")
@@ -503,7 +539,19 @@ class Settings(BaseSettings):
             )
         if self.openrouter_enabled and (not self.openrouter_api_key or not self.openrouter_model):
             raise ValueError("OPENROUTER_ENABLED requires OPENROUTER_API_KEY and OPENROUTER_MODEL")
-        allowed_free_providers = {"groq", "google", "cloudflare", "zen", "openrouter", "openai_free"}
+        for provider_name, enabled, api_key, api_base_url, model in (
+            ("NARA", self.nara_enabled, self.nara_api_key, self.nara_api_base_url, self.nara_model),
+            ("AGENTROUTER", self.agentrouter_enabled, self.agentrouter_api_key, self.agentrouter_api_base_url, self.agentrouter_model),
+            ("BLUESMINDS", self.bluesminds_enabled, self.bluesminds_api_key, self.bluesminds_api_base_url, self.bluesminds_model),
+        ):
+            if enabled and (not api_key or not api_base_url or not model):
+                raise ValueError(
+                    f"{provider_name}_ENABLED requires API key, API base URL and model"
+                )
+        allowed_free_providers = {
+            "groq", "google", "cloudflare", "zen", "openrouter", "openai_free",
+            "nara", "agentrouter", "bluesminds",
+        }
         if not self.astra_free_provider_order or any(item not in allowed_free_providers for item in self.astra_free_provider_order):
             raise ValueError("ASTRA_FREE_PROVIDER_ORDER contains an unsupported provider")
         if len(set(self.astra_free_provider_order)) != len(self.astra_free_provider_order):
