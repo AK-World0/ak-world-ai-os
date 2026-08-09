@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger, Tenant
 from app.services.ai_provider_adapters import (
+    AgentRouterClaudeCodeAdapter,
     AnthropicCompatibleMessagesAdapter,
     AnthropicMessagesAdapter,
     GoogleGenerateContentAdapter,
@@ -260,7 +261,7 @@ def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
         )
     if settings.ai_external_providers_enabled and settings.agentrouter_enabled:
         if _agentrouter_uses_anthropic_messages(settings.agentrouter_model):
-            adapters["agentrouter_anthropic_messages"] = AnthropicCompatibleMessagesAdapter(
+            adapters["agentrouter_anthropic_messages"] = AgentRouterClaudeCodeAdapter(
                 settings,
                 provider_name="AgentRouter",
                 api_base_url=settings.agentrouter_api_base_url,

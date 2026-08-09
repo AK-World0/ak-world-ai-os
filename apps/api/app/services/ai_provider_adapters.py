@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import json
 import time
+import tempfile
+import subprocess
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -391,6 +395,206 @@ class AnthropicMessagesAdapter:
             data={"provider_response_id": payload.get("id"), "adapter_mode": "anthropic_messages_api", "stop_reason": payload.get("stop_reason"), "truncated": payload.get("stop_reason") == "max_tokens"},
             input_tokens=int(usage.get("input_tokens") or 0),
             output_tokens=int(usage.get("output_tokens") or 0),
+            latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
+        )
+
+
+class AgentRouterClaudeCodeAdapter:
+    """AgentRouter Claude transport executed through the official Claude Code client."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+        auth_mode: str = "bearer",
+    ) -> None:
+        if auth_mode != "bearer":
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code transport requires bearer-token authentication"
+            )
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+
+    def _redact(self, value: str) -> str:
+        cleaned = value or ""
+        if self.api_key:
+            cleaned = cleaned.replace(self.api_key, "[REDACTED]")
+        return cleaned[:1000]
+
+    @staticmethod
+    def _payload(stdout: str) -> dict[str, Any]:
+        cleaned = stdout.strip()
+        if not cleaned:
+            raise ProviderAdapterError("AgentRouter Claude Code returned empty stdout")
+        candidates = [cleaned, *reversed([line for line in cleaned.splitlines() if line.strip()])]
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                return payload
+        raise ProviderAdapterError("AgentRouter Claude Code returned invalid JSON output")
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code tool execution is disabled in this governed adapter"
+            )
+        if image_inputs:
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code image input is not enabled in this adapter"
+            )
+        if not input_text.strip():
+            raise ProviderAdapterError("AgentRouter Claude Code requires non-empty input")
+
+        started = time.perf_counter()
+        base_url = self.api_base_url.rstrip("/") + "/"
+
+        with tempfile.TemporaryDirectory(prefix="astra-agentrouter-claude-") as temp_name:
+            temp_root = Path(temp_name)
+            home = temp_root / "home"
+            config_dir = temp_root / "claude"
+            work_dir = temp_root / "work"
+            home.mkdir(mode=0o700)
+            config_dir.mkdir(mode=0o700)
+            work_dir.mkdir(mode=0o700)
+
+            command = [
+                "claude",
+                "--bare",
+                "-p",
+                "--model",
+                self.model,
+                "--output-format",
+                "json",
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--tools",
+                "",
+            ]
+
+            system_prompt = temp_root / "system-prompt.txt"
+            system_prompt.write_text(
+                instruction.strip()
+                if instruction and instruction.strip()
+                else (
+                    "Answer the user's request directly, accurately, and concisely. "
+                    "Do not use tools or make external changes."
+                ),
+                encoding="utf-8",
+            )
+            system_prompt.chmod(0o600)
+            command.extend(["--system-prompt-file", str(system_prompt)])
+
+            env = os.environ.copy()
+            # Force the gateway's verified Bearer-token path. Do not inherit an
+            # unrelated direct-Anthropic key from the API container.
+            env.pop("ANTHROPIC_API_KEY", None)
+            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            env.update({
+                "HOME": str(home),
+                "CLAUDE_CONFIG_DIR": str(config_dir),
+                "ANTHROPIC_BASE_URL": base_url,
+                "ANTHROPIC_AUTH_TOKEN": self.api_key,
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1, int(max_output_tokens))),
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+                "DISABLE_AUTOUPDATER": "1",
+                "DISABLE_TELEMETRY": "1",
+                "DISABLE_ERROR_REPORTING": "1",
+            })
+
+            try:
+                completed = subprocess.run(
+                    command,
+                    input=input_text,
+                    text=True,
+                    capture_output=True,
+                    cwd=work_dir,
+                    env=env,
+                    timeout=self.settings.ai_gateway_timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Claude Code request timed out"
+                ) from exc
+            except OSError as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Claude Code client could not start: "
+                    f"{self._redact(str(exc))}"
+                ) from exc
+
+        if completed.returncode != 0:
+            detail = self._redact(
+                (completed.stderr or "").strip()
+                or (completed.stdout or "").strip()
+                or f"exit code {completed.returncode}"
+            )
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code request failed: {detail}"
+            )
+
+        try:
+            payload = self._payload(completed.stdout or "")
+        except ProviderAdapterError as exc:
+            raise ProviderAdapterError(self._redact(str(exc))) from exc
+
+        if bool(payload.get("is_error")):
+            detail = self._redact(str(payload.get("result") or payload.get("error") or "unknown error"))
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code returned an error: {detail}"
+            )
+
+        text = str(payload.get("result") or "").strip()
+        if not text:
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code returned no text output"
+            )
+
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        input_tokens = int(usage.get("input_tokens") or usage.get("inputTokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or usage.get("outputTokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + (instruction or ""))
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+
+        if stream_callback is not None:
+            stream_callback(text)
+
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": payload.get("session_id"),
+                "session_id": payload.get("session_id"),
+                "adapter_mode": "agentrouter_claude_code_cli",
+                "streamed": stream_callback is not None,
+                "stream_bridge": "single_chunk" if stream_callback is not None else None,
+                "stop_reason": "completed",
+                "truncated": False,
+                "claude_code_total_cost_usd": payload.get("total_cost_usd"),
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )
 
