@@ -262,9 +262,12 @@ def usage_snapshot(db: Session, *, tenant_id: str, user_id: str) -> AstraUsageSn
         category_times[category].append(message.created_at)
 
     if plan_code == "astra_free":
+        # Free text chat is intentionally not capped by a fixed daily message count.
+        # Heavy/high-value work is governed contextually by is_heavy_free_request(),
+        # while scarce tools such as website/file/image analysis retain separate limits.
         limits = {
-            "text": settings.astra_free_daily_text_requests,
-            "text_full_quality": settings.astra_free_full_quality_requests,
+            "text": None,
+            "text_full_quality": None,
             "website": settings.astra_free_daily_website_analyses,
             "file": settings.astra_free_daily_file_analyses,
             "image": settings.astra_free_daily_image_generations,
@@ -343,20 +346,15 @@ def ensure_request_available(
 
 
 def upgrade_nudge(*, language: str, snapshot: AstraUsageSnapshot) -> str | None:
-    settings = get_settings()
-    if snapshot.plan_code != "astra_free":
-        return None
-    if snapshot.lite_active:
-        return localized_message(language, "lite_active", reset_at=snapshot.reset_at)
-    if snapshot.text_used >= settings.astra_free_strong_upgrade_after:
-        return localized_message(language, "strong_nudge", reset_at=snapshot.reset_at)
-    if snapshot.text_used >= settings.astra_free_soft_upgrade_after:
-        return localized_message(language, "soft_nudge", reset_at=snapshot.reset_at)
-    return None
+    del language
+    # Count-based upgrade nudges are retired. Product surfaces may still show a
+    # lightweight first-success prompt and contextual heavy-project upgrade guidance.
+    return None if snapshot.plan_code == "astra_free" else None
 
 
 def free_service_tier(snapshot: AstraUsageSnapshot) -> Literal["full", "lite"]:
-    return "lite" if snapshot.lite_active else "full"
+    del snapshot
+    return "full"
 
 
 def _openai_cost_rows(db: Session, *, user_id: str | None, since: datetime) -> list[int]:

@@ -1118,11 +1118,7 @@ export function AstraChat() {
         ? "power"
         : used === 1
           ? "first"
-          : used >= (config?.free_strong_upgrade_after ?? 9)
-            ? "strong"
-            : used >= (config?.free_soft_upgrade_after ?? 7)
-              ? "soft"
-              : null;
+          : null;
     if (!tier) return;
     const windowKey = usage?.window_started_at ?? "current";
     const reminderKey = `${windowKey}:${tier}`;
@@ -1135,7 +1131,7 @@ export function AstraChat() {
       // The reminder remains non-blocking even when session storage is unavailable.
     }
     setUpgradeToast({ title: upgradeToastTitle(language, tier), body, tier });
-  }, [account?.workspace.plan_code, config?.free_soft_upgrade_after, config?.free_strong_upgrade_after]);
+  }, [account?.workspace.plan_code]);
 
   const sendAuthenticated = useCallback(async (
     input: string,

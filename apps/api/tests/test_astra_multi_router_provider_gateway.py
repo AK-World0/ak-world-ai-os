@@ -58,7 +58,7 @@ def test_agentrouter_and_bluesminds_provider_specs_are_supported() -> None:
     specs = {row[0]: row for row in _provider_specs(settings)}
     assert specs["agentrouter-adapter"][3] == "active"
     assert specs["agentrouter-adapter"][2] == "agentrouter_anthropic_messages"
-    assert specs["agentrouter-adapter"][5]["api_family"] == "anthropic_messages"
+    assert specs["agentrouter-adapter"][5]["api_family"] == "claude_code_cli"
     assert specs["bluesminds-adapter"][3] == "active"
     assert specs["bluesminds-adapter"][2] == "bluesminds_chat_completions"
 

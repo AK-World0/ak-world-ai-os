@@ -43,6 +43,7 @@ from app.schemas.commercial import (
     PlanControlUpdate,
     ProviderControlRead,
     ProviderControlUpdate,
+    ProviderModelDiscoveryRead,
     ProviderTestRead,
     RefundRequestReview,
     RoutingControlRead,
@@ -54,6 +55,13 @@ from app.schemas.commercial import (
     SettlementTransferRead,
 )
 from app.services.ai_gateway import configured_adapters, ensure_ai_catalog
+from app.services.ai_provider_control import (
+    HEALTH_GATED_PROVIDER_KEYS,
+    PROVIDER_SECRET_SCOPES,
+    discover_provider_models,
+    provider_health_metadata,
+    sanitize_provider_error,
+)
 from app.services.audit import record_audit_event
 from app.services.commercial_billing import commercial_metrics
 from app.services.commercial_security import record_risk_event
@@ -1226,6 +1234,15 @@ def providers(
                 last_test_status=str(metadata.get("last_test_status") or "untested"),
                 last_tested_at=(datetime.fromisoformat(str(metadata["last_tested_at"])) if metadata.get("last_tested_at") else None),
                 last_error=str(metadata.get("last_error") or ""),
+                health_state=str(metadata.get("health_state") or ("healthy" if metadata.get("last_test_status") == "passed" else "unknown")),
+                quota_state=str(metadata.get("quota_state") or "unknown"),
+                failure_kind=str(metadata.get("failure_kind") or ""),
+                routing_ready=bool(metadata.get("routing_ready", provider.status == "active")),
+                discovered_models=[str(value) for value in (metadata.get("discovered_models") or []) if str(value).strip()],
+                discovered_models_at=(datetime.fromisoformat(str(metadata["discovered_models_at"])) if metadata.get("discovered_models_at") else None),
+                model_discovery_status=str(metadata.get("model_discovery_status") or "untested"),
+                model_discovery_error=str(metadata.get("model_discovery_error") or ""),
+                model_discovery_source=str(metadata.get("model_discovery_source") or ""),
                 usage_count_30d=int(usage_count or 0),
                 cost_microusd_30d=int(cost or 0),
             )
@@ -1241,16 +1258,14 @@ def update_provider(
     access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
 ) -> ProviderControlRead:
     _require_platform_admin(access)
+    ensure_ai_catalog(db, access.membership.tenant)
     provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key))
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider not found")
     metadata = dict(provider.provider_metadata or {})
+    previous_api_base_url = str(metadata.get("api_base_url") or "")
     if payload.enabled and provider.external_execution and not bool(metadata.get("configured")):
-        new_router_scope = {
-            "nara-adapter": "ai:nara",
-            "agentrouter-adapter": "ai:agentrouter",
-            "bluesminds-adapter": "ai:bluesminds",
-        }.get(provider.provider_key)
+        new_router_scope = PROVIDER_SECRET_SCOPES.get(provider.provider_key)
         credential_ready = bool(
             new_router_scope
             and secret_value(db, new_router_scope, "api_key")
@@ -1272,6 +1287,23 @@ def update_provider(
         .where(AIModelCatalog.provider_id == provider.id)
         .order_by(AIModelCatalog.updated_at.desc())
     )
+    previous_model_key = model.model_key if model is not None else ""
+    configuration_changed = bool(
+        previous_model_key != payload.model_key.strip()
+        or previous_api_base_url.rstrip("/") != payload.api_base_url.strip().rstrip("/")
+    )
+    if configuration_changed and provider.provider_key in HEALTH_GATED_PROVIDER_KEYS:
+        metadata.update({
+            "last_test_status": "untested",
+            "last_tested_at": None,
+            "last_error": "",
+            "health_state": "unknown",
+            "quota_state": "unknown",
+            "failure_kind": "",
+            "consecutive_failures": 0,
+            "routing_ready": False,
+        })
+        provider.provider_metadata = metadata
     if model is None:
         model = AIModelCatalog(
             provider_id=provider.id,
@@ -1287,6 +1319,9 @@ def update_provider(
     model.max_output_tokens = payload.max_output_tokens
     model.input_cost_microusd_per_1k = payload.input_cost_microusd_per_1k
     model.output_cost_microusd_per_1k = payload.output_cost_microusd_per_1k
+    db.flush()
+    ensure_ai_catalog(db, access.membership.tenant)
+    provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key)) or provider
     _audit(
         db,
         access,
@@ -1313,6 +1348,7 @@ def test_provider(
     access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
 ) -> ProviderTestRead:
     _require_platform_admin(access)
+    ensure_ai_catalog(db, access.membership.tenant)
     provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key))
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider not found")
@@ -1322,6 +1358,7 @@ def test_provider(
         .order_by(AIModelCatalog.updated_at.desc())
     )
     started = datetime.now(UTC)
+    provider_secret = secret_value(db, PROVIDER_SECRET_SCOPES.get(provider.provider_key, ""), "api_key") if provider.provider_key in PROVIDER_SECRET_SCOPES else ""
     try:
         adapter = configured_adapters(db).get(provider.adapter_type)
         if adapter is None:
@@ -1339,14 +1376,13 @@ def test_provider(
         ok = False
         preview = ""
         latency_ms = max(0, int((datetime.now(UTC) - started).total_seconds() * 1000))
-        error = str(exc)[:1000]
+        error = sanitize_provider_error(str(exc), secret=provider_secret or "")
     metadata = dict(provider.provider_metadata or {})
-    metadata.update({
-        "last_test_status": "passed" if ok else "failed",
-        "last_tested_at": datetime.now(UTC).isoformat(),
-        "last_error": error,
-    })
+    metadata.update(provider_health_metadata(ok=ok, previous=metadata, error=error))
+    metadata["last_tested_at"] = datetime.now(UTC).isoformat()
     provider.provider_metadata = metadata
+    db.flush()
+    ensure_ai_catalog(db, access.membership.tenant)
     _audit(
         db,
         access,
@@ -1363,6 +1399,65 @@ def test_provider(
         response_preview=preview if ok else error,
         latency_ms=latency_ms,
         tested_at=datetime.now(UTC),
+    )
+
+
+@router.post("/providers/{provider_key}/discover-models", response_model=ProviderModelDiscoveryRead)
+def discover_models(
+    provider_key: str,
+    db: DbSession,
+    access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
+) -> ProviderModelDiscoveryRead:
+    _require_platform_admin(access)
+    ensure_ai_catalog(db, access.membership.tenant)
+    provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key))
+    if provider is None:
+        raise HTTPException(status_code=404, detail="Provider not found")
+    model = db.scalar(
+        select(AIModelCatalog)
+        .where(AIModelCatalog.provider_id == provider.id)
+        .order_by(AIModelCatalog.updated_at.desc())
+    )
+    metadata = dict(provider.provider_metadata or {})
+    scope = PROVIDER_SECRET_SCOPES.get(provider.provider_key, "")
+    api_key = secret_value(db, scope, "api_key") if scope else ""
+    result = discover_provider_models(
+        provider_key=provider.provider_key,
+        api_base_url=str(metadata.get("api_base_url") or ""),
+        api_key=api_key or "",
+        current_model=model.model_key if model else "",
+        timeout_seconds=min(30.0, float(runtime_settings(db).ai_gateway_timeout_seconds)),
+    )
+    discovered_at = datetime.now(UTC)
+    metadata.update({
+        "discovered_models": result.models,
+        "discovered_models_at": discovered_at.isoformat(),
+        "model_discovery_status": "passed" if result.ok else "failed",
+        "model_discovery_error": "" if result.ok else result.message[:1000],
+        "model_discovery_source": result.source,
+    })
+    provider.provider_metadata = metadata
+    _audit(
+        db,
+        access,
+        action="commercial.provider.models_discovered",
+        resource_type="ai_provider",
+        resource_id=provider.id,
+        metadata={
+            "provider_key": provider.provider_key,
+            "ok": result.ok,
+            "model_count": len(result.models),
+            "source": result.source,
+        },
+    )
+    db.commit()
+    return ProviderModelDiscoveryRead(
+        ok=result.ok,
+        provider_key=provider.provider_key,
+        models=result.models,
+        source=result.source,
+        message=result.message,
+        discovered_at=discovered_at,
     )
 
 

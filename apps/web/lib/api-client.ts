@@ -9,6 +9,29 @@ export class ApiClientError extends Error {
   }
 }
 
+function readableApiDetail(value: unknown): string | null {
+  if (typeof value === "string") return value.trim() || null;
+  if (Array.isArray(value)) {
+    const messages = value.map((item) => readableApiDetail(item)).filter((item): item is string => Boolean(item));
+    return messages.length ? messages.join(" · ") : null;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["message", "error", "detail", "msg"]) {
+      const nested = readableApiDetail(record[key]);
+      if (nested) return nested;
+    }
+    try {
+      const encoded = JSON.stringify(record);
+      return encoded && encoded !== "{}" ? encoded : null;
+    } catch {
+      return null;
+    }
+  }
+  if (value === null || value === undefined) return null;
+  return String(value);
+}
+
 export async function apiFetch<T>(input: string, init?: RequestInit): Promise<T> {
   const hasBody = Boolean(init?.body);
   const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
@@ -29,9 +52,9 @@ export async function apiFetch<T>(input: string, init?: RequestInit): Promise<T>
   if (!response.ok) {
     const detail =
       payload && typeof payload === "object" && "detail" in payload
-        ? String((payload as { detail?: unknown }).detail ?? "Request failed")
-        : `Request failed with status ${response.status}`;
-    throw new ApiClientError(detail, response.status, payload);
+        ? readableApiDetail((payload as { detail?: unknown }).detail)
+        : readableApiDetail(payload);
+    throw new ApiClientError(detail ?? `Request failed with status ${response.status}`, response.status, payload);
   }
 
   return payload as T;

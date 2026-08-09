@@ -11,6 +11,7 @@ import type {
   CommercialPaymentTransactionRead,
   CommercialPlanControlRead,
   CommercialProviderControlRead,
+  CommercialProviderModelDiscoveryRead,
   CommercialRoutingControlRead,
   CommercialRuntimeRead,
   CommercialSystemHealthRead,
@@ -29,7 +30,7 @@ type Tab = "overview" | "billing" | "providers" | "security" | "customers" | "he
 type SecretDrafts = Record<string, string>;
 
 const tenantStatuses = ["trialing", "active", "past_due", "suspended", "cancelled"] as const;
-const paidPrimaryOptions = ["openai", "anthropic", "google", "groq", "cloudflare", "openrouter", "internal"];
+const paidPrimaryOptions = ["agentrouter", "nara", "bluesminds", "openai", "anthropic", "google", "groq", "cloudflare", "openrouter", "internal"];
 const inputClass =
   "h-10 w-full rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--ak-brand-500)]";
 const checkboxClass = "h-4 w-4 rounded border-[var(--border-strong)]";
@@ -277,6 +278,16 @@ export default function PlatformAdminPage() {
     await perform(`provider-test:${provider.provider_key}`, async () => {
       await apiFetch(`${commercialBase}/providers/${encodeURIComponent(provider.provider_key)}/test`, { method: "POST" });
     }, `${provider.display_name} connection test completed.`);
+  }
+
+  async function discoverProviderModels(provider: CommercialProviderControlRead) {
+    await perform(`provider-models:${provider.provider_key}`, async () => {
+      const result = await apiFetch<CommercialProviderModelDiscoveryRead>(
+        `${commercialBase}/providers/${encodeURIComponent(provider.provider_key)}/discover-models`,
+        { method: "POST" }
+      );
+      if (!result.ok) throw new Error(result.message);
+    }, `${provider.display_name} model discovery completed.`);
   }
 
   async function saveRouting() {
@@ -599,17 +610,17 @@ export default function PlatformAdminPage() {
 
     {tab === "providers" ? <>
       <Card>
-        <CardHeader title="Provider routing" description="The Free order is commercially locked. Paid primary can be changed after a provider passes its connection test." action={<Button size="sm" onClick={() => void saveRouting()} disabled={acting === "routing"}>Save routing</Button>} />
+        <CardHeader title="Provider routing" description="Free routing keeps verified new providers first while preserving the legacy fallback chain. Paid primary should stay on a provider that has passed its connection test." action={<Button size="sm" onClick={() => void saveRouting()} disabled={acting === "routing"}>Save routing</Button>} />
         {routing ? <div className="grid gap-5 p-5 md:grid-cols-2"><div><p className="text-xs font-semibold">Free provider order</p><div className="mt-3 flex flex-wrap gap-2">{routing.free_provider_order.map((item, index) => <Badge key={item} tone="brand">{index + 1}. {item}</Badge>)}</div></div><label className="space-y-2"><span className="text-xs font-semibold">Paid primary provider</span><select className={inputClass} value={routing.paid_primary_provider} onChange={(e) => setRouting({ ...routing, paid_primary_provider: e.target.value })}>{paidPrimaryOptions.map((item) => <option key={item} value={item}>{item}</option>)}</select></label></div> : null}
       </Card>
       <div className="grid gap-5 xl:grid-cols-2">
         {providers.map((provider) => <Card key={provider.provider_key}>
-          <CardHeader title={provider.display_name} description={`${provider.adapter_type} · ${provider.usage_count_30d} calls / 30 days · $${(provider.cost_microusd_30d / 1_000_000).toFixed(4)} cost`} action={<div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void testProvider(provider)} disabled={acting === `provider-test:${provider.provider_key}`}>Test</Button><Button size="sm" onClick={() => void saveProvider(provider)} disabled={acting === `provider:${provider.provider_key}`}>Save</Button></div>} />
+          <CardHeader title={provider.display_name} description={`${provider.adapter_type} · ${provider.usage_count_30d} calls / 30 days · $${(provider.cost_microusd_30d / 1_000_000).toFixed(4)} cost`} action={<div className="flex flex-wrap gap-2"><Button size="sm" variant="secondary" onClick={() => void discoverProviderModels(provider)} disabled={acting === `provider-models:${provider.provider_key}`}>Discover models</Button><Button size="sm" variant="secondary" onClick={() => void testProvider(provider)} disabled={acting === `provider-test:${provider.provider_key}`}>Test</Button><Button size="sm" onClick={() => void saveProvider(provider)} disabled={acting === `provider:${provider.provider_key}`}>Save</Button></div>} />
           <div className="space-y-4 p-5">
-            <div className="flex flex-wrap gap-2"><Badge tone={provider.configured ? "success" : "warning"}>{provider.configured ? "Configured" : "Missing credentials"}</Badge><Badge tone={statusTone(provider.last_test_status)}>{provider.last_test_status}</Badge><Badge>{provider.status}</Badge></div>
+            <div className="flex flex-wrap gap-2"><Badge tone={provider.configured ? "success" : "warning"}>{provider.configured ? "Configured" : "Missing credentials"}</Badge><Badge tone={statusTone(provider.last_test_status)}>{provider.last_test_status}</Badge><Badge tone={statusTone(provider.health_state)}>{provider.health_state}</Badge><Badge tone={provider.routing_ready ? "success" : "warning"}>{provider.routing_ready ? "Routing ready" : "Routing held"}</Badge>{provider.quota_state !== "unknown" ? <Badge tone={statusTone(provider.quota_state)}>{`Quota ${provider.quota_state}`}</Badge> : null}</div>
             <label className="flex items-center gap-2 text-sm"><input className={checkboxClass} type="checkbox" checked={provider.owner_enabled} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, owner_enabled: e.target.checked } : row))} /> {provider.owner_enabled ? "Enabled" : "Disabled / archived"}</label>
             <div className="grid gap-3 md:grid-cols-2">
-              <label className="space-y-2"><span className="text-xs font-semibold">Model</span><input className={inputClass} value={provider.model_key ?? ""} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, model_key: e.target.value } : row))} /></label>
+              <label className="space-y-2"><span className="text-xs font-semibold">Model</span><input className={inputClass} list={`provider-models-${provider.provider_key}`} value={provider.model_key ?? ""} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, model_key: e.target.value } : row))} /><datalist id={`provider-models-${provider.provider_key}`}>{provider.discovered_models.map((model) => <option key={model} value={model} />)}</datalist>{provider.discovered_models.length ? <span className="block text-[11px] text-[var(--text-tertiary)]">{provider.discovered_models.length} discovered model(s) · {dateLabel(provider.discovered_models_at)}</span> : null}</label>
               <label className="space-y-2"><span className="text-xs font-semibold">API base URL</span><input className={inputClass} value={provider.api_base_url ?? ""} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, api_base_url: e.target.value } : row))} /></label>
               {[
                 ["Context window", "context_window"],
@@ -618,7 +629,8 @@ export default function PlatformAdminPage() {
                 ["Output cost μUSD/1K", "output_cost_microusd_per_1k"]
               ].map(([label, key]) => <label key={key} className="space-y-2"><span className="text-xs font-semibold">{label}</span><input className={inputClass} type="number" min={0} value={String(provider[key as keyof CommercialProviderControlRead] ?? 0)} onChange={(e) => setProviders((rows) => rows.map((row) => row.provider_key === provider.provider_key ? { ...row, [key]: Number(e.target.value) } : row))} /></label>)}
             </div>
-            {provider.last_error ? <Notice tone="danger" title="Last provider error">{provider.last_error}</Notice> : <p className="text-xs text-[var(--text-tertiary)]">Last tested: {dateLabel(provider.last_tested_at)}</p>}
+            {provider.last_error ? <Notice tone="danger" title={`Last provider error${provider.failure_kind ? ` · ${provider.failure_kind}` : ""}`}>{provider.last_error}</Notice> : <p className="text-xs text-[var(--text-tertiary)]">Last tested: {dateLabel(provider.last_tested_at)}</p>}
+            {provider.model_discovery_error ? <Notice tone="warning" title="Model discovery">{provider.model_discovery_error}</Notice> : null}
           </div>
         </Card>)}
       </div>

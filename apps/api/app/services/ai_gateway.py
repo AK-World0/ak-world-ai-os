@@ -22,6 +22,7 @@ from app.services.ai_provider_adapters import (
     OpenAIResponsesAdapter,
 )
 from app.services.audit import record_audit_event
+from app.services.ai_provider_control import HEALTH_GATED_PROVIDER_KEYS, provider_capabilities
 from app.services.platform_secrets import runtime_settings
 from app.services.astra_attachments import current_plan_code
 from app.services.astra_commercial_policy import openai_emergency_budget_available
@@ -371,7 +372,12 @@ def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, st
                 "credentials_required": True,
                 "configured": readiness["agentrouter"],
                 "api_family": (
-                    "anthropic_messages"
+                    "claude_code_cli"
+                    if _agentrouter_uses_anthropic_messages(settings.agentrouter_model)
+                    else "openai_compatible_chat"
+                ),
+                "transport": (
+                    "official_claude_code"
                     if _agentrouter_uses_anthropic_messages(settings.agentrouter_model)
                     else "openai_compatible_chat"
                 ),
@@ -476,6 +482,47 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
     providers: dict[str, AIProvider] = {}
     for key, name, adapter, provider_status, external, metadata in _provider_specs(settings):
         item = db.scalar(select(AIProvider).where(AIProvider.provider_key == key))
+        current_metadata = dict(item.provider_metadata or {}) if item is not None else {}
+        owner_fields = {
+            field_key: value
+            for field_key, value in current_metadata.items()
+            if field_key in {
+                "owner_enabled",
+                "api_base_url",
+                "last_test_status",
+                "last_tested_at",
+                "last_error",
+                "health_state",
+                "quota_state",
+                "failure_kind",
+                "consecutive_failures",
+                "routing_ready",
+                "discovered_models",
+                "discovered_models_at",
+                "model_discovery_status",
+                "model_discovery_error",
+                "model_discovery_source",
+            }
+        }
+        merged_metadata = {
+            **current_metadata,
+            **metadata,
+            "capabilities": provider_capabilities(key),
+            **owner_fields,
+        }
+        owner_enabled = bool(merged_metadata.get("owner_enabled", provider_status == "active"))
+        merged_metadata["owner_enabled"] = owner_enabled
+        if key in HEALTH_GATED_PROVIDER_KEYS:
+            routing_ready = bool(
+                owner_enabled
+                and merged_metadata.get("configured")
+                and merged_metadata.get("last_test_status") == "passed"
+            )
+            merged_metadata["routing_ready"] = routing_ready
+            provider_status = "active" if routing_ready else "disabled"
+        elif "owner_enabled" in current_metadata:
+            provider_status = "active" if owner_enabled and merged_metadata.get("configured") else "disabled"
+
         if item is None:
             item = AIProvider(
                 provider_key=key,
@@ -483,28 +530,11 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
                 adapter_type=adapter,
                 status=provider_status,
                 external_execution=external,
-                provider_metadata=metadata,
+                provider_metadata=merged_metadata,
             )
             db.add(item)
             db.flush()
         else:
-            current_metadata = dict(item.provider_metadata or {})
-            owner_enabled = current_metadata.get("owner_enabled")
-            owner_fields = {
-                key: value
-                for key, value in current_metadata.items()
-                if key in {
-                    "owner_enabled",
-                    "api_base_url",
-                    "last_test_status",
-                    "last_tested_at",
-                    "last_error",
-                }
-            }
-            merged_metadata = {**current_metadata, **metadata, **owner_fields}
-            if owner_enabled is not None:
-                merged_metadata["owner_enabled"] = bool(owner_enabled)
-                provider_status = "active" if bool(owner_enabled) and metadata.get("configured") else "disabled"
             item.display_name = name
             item.adapter_type = adapter
             item.status = provider_status
@@ -584,7 +614,12 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             provider=provider,
             model_key=model_key,
             display_name=model_key,
-            capability_class="production_text",
+            capability_class=(
+                "fast_low_cost_text" if short_key == "nara"
+                else "premium_reasoning" if short_key == "agentrouter"
+                else "specialist_text" if short_key == "bluesminds"
+                else "production_text"
+            ),
             status="active" if active else "disabled",
             context_window=context_window,
             max_output_tokens=max(

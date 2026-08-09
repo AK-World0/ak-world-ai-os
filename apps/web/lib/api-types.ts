@@ -1430,8 +1430,26 @@ export interface CommercialProviderControlRead {
   last_test_status: string;
   last_tested_at: string | null;
   last_error: string;
+  health_state: string;
+  quota_state: string;
+  failure_kind: string;
+  routing_ready: boolean;
+  discovered_models: string[];
+  discovered_models_at: string | null;
+  model_discovery_status: string;
+  model_discovery_error: string;
+  model_discovery_source: string;
   usage_count_30d: number;
   cost_microusd_30d: number;
+}
+
+export interface CommercialProviderModelDiscoveryRead {
+  ok: boolean;
+  provider_key: string;
+  models: string[];
+  source: string;
+  message: string;
+  discovered_at: string;
 }
 
 export interface CommercialRoutingControlRead {
