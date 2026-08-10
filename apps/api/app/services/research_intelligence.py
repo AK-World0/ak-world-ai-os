@@ -46,7 +46,20 @@ from app.services.astra_project_memory import (
     semantic_task_type,
     update_project_memory,
 )
-from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
+from app.services.agent_quality_engine import (
+    build_agent_execution_plan,
+    build_critic_input,
+    build_revision_input,
+    render_plan_instruction,
+)
+from app.services.astra_experience_intelligence import (
+    multimodal_analysis_instruction,
+    parse_quality_judge,
+    quality_judge_instruction,
+    resolve_multimodal_capability,
+    serious_work_instruction,
+    should_run_independent_quality_judge,
+)
 from app.services.astra_quality import (
     adaptive_output_token_limit,
     assess_public_answer,
@@ -65,7 +78,7 @@ from app.services.astra_commercial_policy import (
     upgrade_nudge,
     usage_snapshot,
 )
-from app.services.ai_gateway import execute_safe_text_analysis
+from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis
 from app.services.astra_runs import RunTextPublisher, emit_run_event, is_cancel_requested, set_run_partial_text
 from app.services.astra_web import build_astra_web_context, extract_urls, web_research_requested
 from app.services.audit import record_audit_event
@@ -1367,6 +1380,50 @@ def execute_workspace_turn(
             "attachments": attachment_metadata,
         }
 
+        multimodal_route = resolve_multimodal_capability(
+            request=content,
+            initial_capability=capability,
+            attachment_metadata=attachment_metadata,
+            image_generation_requested=image_generation_requested,
+        )
+        if multimodal_route.capability != capability:
+            capability = multimodal_route.capability
+            quality_mode = adaptive_quality_mode(
+                capability=capability,
+                free_plan=free_plan,
+                input_text=content,
+            )
+            quality_plan = build_agent_execution_plan(
+                capability=capability,
+                quality_mode=quality_mode,
+                input_text=content,
+            )
+            task_type = semantic_task_type(
+                capability=capability,
+                use_company_brain=use_company_brain,
+            )
+        context_metadata.update({
+            "astra_multimodal_auto_routed": True,
+            "astra_multimodal_route_reason": multimodal_route.reason,
+            "astra_multimodal_image_count": multimodal_route.image_count,
+            "astra_multimodal_document_count": multimodal_route.document_count,
+            "astra_multimodal_code_file_count": multimodal_route.code_file_count,
+            "astra_capability": capability,
+            "astra_quality_mode": quality_mode,
+        })
+        user_message.message_metadata = {
+            **dict(user_message.message_metadata or {}),
+            "astra_capability": capability,
+            "astra_quality_mode": quality_mode,
+            "astra_multimodal_route_reason": multimodal_route.reason,
+            "quality_plan": {
+                "capability": quality_plan.capability,
+                "complexity": quality_plan.complexity,
+                "specialists": [item.role for item in quality_plan.specialists],
+                "acceptance_criteria": list(quality_plan.acceptance_criteria),
+            },
+        }
+
     direct_web_urls = extract_urls(content)
     if is_astra and not explicit_image_request and web_research_requested(content, mode=mode):
         if free_plan and not direct_web_urls:
@@ -1492,6 +1549,8 @@ def execute_workspace_turn(
             + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
+            + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
+            + (serious_work_instruction(capability=capability, request=content) if is_astra else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
             + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
@@ -1592,11 +1651,17 @@ def execute_workspace_turn(
     quality_attempt_count = 1
     quality_rejected_provider_keys: list[str] = []
     quality_override = False
+    quality_judge_ran = False
+    quality_judge_passed: bool | None = None
+    quality_judge_verdict = "NOT_RUN"
+    quality_judge_issues: list[str] = []
+    quality_judge_execution_ids: list[str] = []
     quality_assessment = assess_public_answer(
         request=content,
         answer=answer,
         language=language,
         capability=capability,
+        source_count=len(context_output_data.get("astra_web_sources") or []),
     )
     generated_poster = None
     generated_project_bundle = None
@@ -1775,6 +1840,7 @@ def execute_workspace_turn(
             answer=answer,
             language=language,
             capability=capability,
+            source_count=len(context_output_data.get("astra_web_sources") or []),
         )
         excluded_provider_keys = {provider.provider_key}
         max_quality_attempts = 3
@@ -1814,6 +1880,8 @@ def execute_workspace_turn(
                     )
                     + " "
                     + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                    + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
+                    + (serious_work_instruction(capability=capability, request=content) if is_astra else "")
                     + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                 ),
                 idempotency_key=(
@@ -1869,6 +1937,7 @@ def execute_workspace_turn(
                 answer=retry_answer,
                 language=language,
                 capability=capability,
+                source_count=len(context_output_data.get("astra_web_sources") or []),
             )
             aggregate_total_tokens += retry_tokens
             aggregate_cost_microusd += retry_cost
@@ -1883,6 +1952,146 @@ def execute_workspace_turn(
                 quality_assessment = retry_assessment
                 break
             quality_assessment = retry_assessment
+
+        if quality_assessment.passed and should_run_independent_quality_judge(
+            free_plan=free_plan,
+            quality_mode=quality_mode,
+            capability=capability,
+            asset_rendered=asset_rendered,
+            milestone_mode=milestone_mode,
+        ):
+            quality_judge_ran = True
+            emit_run_event(
+                run_id,
+                code="independent_quality_judge",
+                label="Independent Quality Judge is reviewing the result",
+                category="quality",
+            )
+            try:
+                judge_execution, _judge_model, _judge_provider = execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type="text.safe_analysis",
+                    input_text=build_critic_input(
+                        user_request=content,
+                        draft=answer,
+                        plan=quality_plan,
+                    ),
+                    instruction=quality_judge_instruction(),
+                    idempotency_key=f"{(idempotency_key or execution.id)[:135]}:judge"[:180],
+                    max_output_tokens=420,
+                    request_metadata={
+                        **turn_metadata,
+                        "surface": "astra-ai",
+                        "conversation_id": conversation.id,
+                        "external_actions": False,
+                        "internal_quality_judge": True,
+                        "excluded_provider_keys": [provider.provider_key],
+                        "astra_capability": capability,
+                        "astra_quality_mode": quality_mode,
+                    },
+                    request_cost_ceiling_microusd=None,
+                )
+                quality_judge_execution_ids.append(judge_execution.id)
+                aggregate_total_tokens += int(judge_execution.total_tokens or 0)
+                aggregate_cost_microusd += int(judge_execution.cost_microusd or 0)
+                judge_decision = parse_quality_judge(judge_execution.output_text or "")
+                quality_judge_passed = judge_decision.passed
+                quality_judge_verdict = judge_decision.verdict
+                quality_judge_issues = list(judge_decision.issues)
+
+                if not judge_decision.passed:
+                    emit_run_event(
+                        run_id,
+                        code="quality_revision",
+                        label="Senior specialist is applying the quality review",
+                        category="quality",
+                    )
+                    revision_execution, revision_model, revision_provider = execute_safe_text_analysis(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        input_text=build_revision_input(
+                            user_request=content,
+                            draft=answer,
+                            critique="; ".join(judge_decision.issues) or (judge_execution.output_text or "Material quality issue"),
+                            plan=quality_plan,
+                        ),
+                        instruction=(
+                            instruction
+                            + " Apply the independent Quality Judge feedback completely. "
+                            + "Return only the corrected final answer; do not mention the judge, critique, providers, or internal orchestration."
+                        ),
+                        idempotency_key=f"{(idempotency_key or execution.id)[:130]}:judge-revision"[:180],
+                        max_output_tokens=(
+                            settings.astra_code_repair_max_output_tokens
+                            if capability in {"software_builder", "website_builder"}
+                            else settings.astra_personal_max_output_tokens
+                        ),
+                        request_metadata={
+                            **turn_metadata,
+                            "surface": "astra-ai",
+                            "conversation_id": conversation.id,
+                            "external_actions": False,
+                            "internal_quality_revision": True,
+                            "quality_judge_issues": quality_judge_issues,
+                            "astra_capability": capability,
+                            "astra_quality_mode": quality_mode,
+                        },
+                        context_text=context_text,
+                        context_metadata=context_metadata,
+                        context_output_data=context_output_data,
+                        image_inputs=image_inputs,
+                        stream_callback=None,
+                    )
+                    revised_answer, revised_truncated, revised_segments, revised_tokens, revised_cost = _complete_astra_answer(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        original_request=content,
+                        instruction=instruction,
+                        root_execution=revision_execution,
+                        idempotency_key=f"{(idempotency_key or execution.id)[:130]}:judge-revision"[:180],
+                        turn_metadata={
+                            **turn_metadata,
+                            "internal_quality_revision": True,
+                        },
+                        run_id=run_id,
+                    )
+                    revised_answer = normalize_astra_identity_response(content, revised_answer)
+                    revised_assessment = assess_public_answer(
+                        request=content,
+                        answer=revised_answer,
+                        language=language,
+                        capability=capability,
+                        source_count=len(context_output_data.get("astra_web_sources") or []),
+                    )
+                    aggregate_total_tokens += revised_tokens
+                    aggregate_cost_microusd += revised_cost
+                    quality_judge_execution_ids.extend(item.id for item in revised_segments)
+                    if revised_assessment.passed:
+                        answer = revised_answer
+                        truncated = revised_truncated
+                        execution = revision_execution
+                        model = revision_model
+                        provider = revision_provider
+                        continuation_executions = revised_segments
+                        quality_assessment = revised_assessment
+                        quality_judge_passed = True
+                        quality_judge_verdict = "REPAIRED"
+                    else:
+                        quality_assessment = revised_assessment
+                        quality_judge_passed = False
+                        quality_judge_verdict = "REPAIR_FAILED"
+            except AIGatewayError:
+                # The independent judge is a quality enhancement, not a new availability dependency.
+                # Preserve the already-passed deterministic result if the independent review route is unavailable.
+                quality_judge_passed = None
+                quality_judge_verdict = "UNAVAILABLE"
+                quality_judge_issues = ["independent_quality_judge_unavailable"]
 
         if not quality_assessment.passed:
             # A plan limitation must still demonstrate capability and usefulness.
@@ -1908,6 +2117,7 @@ def execute_workspace_turn(
                 answer=answer,
                 language=language,
                 capability=capability,
+                source_count=len(context_output_data.get("astra_web_sources") or []),
             )
 
         set_run_partial_text(run_id, answer)
@@ -1969,6 +2179,12 @@ def execute_workspace_turn(
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
+            "independent_quality_judge_ran": quality_judge_ran,
+            "independent_quality_judge_passed": quality_judge_passed,
+            "independent_quality_judge_verdict": quality_judge_verdict,
+            "independent_quality_judge_issues": quality_judge_issues,
+            "independent_quality_judge_execution_ids": quality_judge_execution_ids,
+            "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
             "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
         },
     )
@@ -2054,6 +2270,10 @@ def execute_workspace_turn(
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
+            "independent_quality_judge_ran": quality_judge_ran,
+            "independent_quality_judge_passed": quality_judge_passed,
+            "independent_quality_judge_verdict": quality_judge_verdict,
+            "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
             "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
             "external_actions": False,
         },

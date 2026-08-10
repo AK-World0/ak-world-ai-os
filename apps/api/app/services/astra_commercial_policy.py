@@ -104,7 +104,7 @@ def detect_language(text: str) -> str:
 
     roman_words = {
         "acha", "achha", "ap", "aap", "ab", "agar", "aj", "aaj", "answer", "apka", "apki",
-        "bat", "baat", "bata", "batao", "batay", "bataye", "chahiye", "dain", "dein", "dena",
+        "bat", "baat", "bata", "batao", "bataho", "batay", "bataye", "chahiye", "dain", "dein", "dena",
         "ham", "hum", "hamara", "hamari", "hai", "hain", "ho", "hoga", "hogi", "hua", "hui",
         "iska", "iske", "isko", "ka", "kar", "karein", "karna", "karo", "kaise", "kahan", "kia",
         "kiya", "kya", "krna", "kro", "lekin", "main", "mein", "mera", "meri", "mujhe", "na",
