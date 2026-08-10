@@ -36,6 +36,16 @@ from app.services.astra_project_bundle import (
     project_bundle_instruction,
 )
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.astra_project_memory import (
+    adaptive_quality_mode,
+    free_project_gate_message,
+    milestone_instruction,
+    project_context_text,
+    project_for_conversation,
+    research_source_instruction,
+    semantic_task_type,
+    update_project_memory,
+)
 from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
 from app.services.astra_quality import (
     adaptive_output_token_limit,
@@ -52,7 +62,6 @@ from app.services.astra_quality import (
 )
 from app.services.astra_commercial_policy import (
     detect_language,
-    localized_message,
     upgrade_nudge,
     usage_snapshot,
 )
@@ -1183,22 +1192,28 @@ def execute_workspace_turn(
         and poster_request_text
     )
     lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
-    quality_plan = build_agent_execution_plan(
+    quality_mode = adaptive_quality_mode(
         capability=capability,
-        quality_mode="balanced",
+        free_plan=free_plan,
         input_text=content,
     )
-    blueprint_only = bool(
+    quality_plan = build_agent_execution_plan(
+        capability=capability,
+        quality_mode=quality_mode,
+        input_text=content,
+    )
+    milestone_mode = bool(
         free_plan
         and not explicit_image_request
-        and (turn_metadata.get("free_blueprint_only") or free_reference_preview_requested)
+        and (turn_metadata.get("free_project_milestone") or free_reference_preview_requested)
     )
+    blueprint_only = False
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
         "astra_capability": capability,
         "astra_correction_detected": correction,
-        "astra_quality_mode": "balanced",
+        "astra_quality_mode": quality_mode,
         "astra_usage_category": (
             "image"
             if image_generation_requested
@@ -1261,7 +1276,40 @@ def execute_workspace_turn(
     image_inputs: list[dict[str, str]] = []
     attachment_metadata: list[dict[str, Any]] = []
     specialist_agents: list[str] = []
-    task_type = "text.safe_analysis"
+    task_type = semantic_task_type(
+        capability=capability,
+        use_company_brain=use_company_brain,
+    )
+    project = (
+        project_for_conversation(
+            db,
+            tenant_id=tenant_id,
+            conversation=conversation,
+        )
+        if is_astra
+        else None
+    )
+
+    if project is not None:
+        project_context = project_context_text(
+            project,
+            max_chars=2200 if free_plan else 4200,
+        )
+        if project_context:
+            emit_run_event(
+                run_id,
+                code="project_memory_context",
+                label="Reviewing Project Memory",
+                category="context",
+            )
+            context_sections.append(
+                "DURABLE ASTRA PROJECT CONTEXT:\n" + project_context
+            )
+            context_metadata.update({
+                "astra_project_memory_used": True,
+                "astra_project_id": project.id,
+                "astra_project_name": project.name,
+            })
 
     if is_astra and settings.astra_memory_enabled:
         memory = relevant_memory_text(
@@ -1413,14 +1461,8 @@ def execute_workspace_turn(
         )[:available_context_chars]
 
     blueprint_instruction = ""
-    if blueprint_only:
-        blueprint_instruction = (
-            localized_message(language, "heavy_blueprint", reset_at=utc_now())
-            + " Never begin with an apology, refusal, or wording that suggests Astra lacks the capability. "
-            + "First prove understanding with a useful Free preview. For a reference website, provide a concise design/functionality audit and the exact paid deliverable; if the URL is missing, ask the user to paste it using a direct statement, not a question. "
-            + "For other substantial work, give a practical architecture, phases, deliverables, risks, and the exact premium execution path. "
-            + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
-        )
+    if milestone_mode:
+        blueprint_instruction = milestone_instruction(language) + " "
     include_specialist_plan = bool(
         is_astra
         and (
@@ -1456,6 +1498,7 @@ def execute_workspace_turn(
             + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
             + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
             + "For research, lead with a clear summary and then provide the requested evidence. "
+            + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) + " " if capability == "research" else "")
             + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
             + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
             + "For poster or design requests, act as a senior creative team and do not claim an image was rendered unless a real creative provider returned one. "
@@ -1468,7 +1511,7 @@ def execute_workspace_turn(
         context_metadata.update({
             "astra_specialist_agents": list(dict.fromkeys(specialist_agents)),
             "astra_capability": capability,
-            "astra_quality_mode": "balanced",
+            "astra_quality_mode": quality_mode,
             "astra_quality_acceptance_criteria": list(quality_plan.acceptance_criteria),
             "astra_correction_detected": correction,
         })
@@ -1523,7 +1566,7 @@ def execute_workspace_turn(
                 "conversation_id": conversation.id,
                 "external_actions": False,
                 "astra_capability": capability,
-                "astra_quality_mode": "balanced",
+                "astra_quality_mode": quality_mode,
                 "astra_correction_detected": correction,
             },
             context_text=context_text,
@@ -1755,7 +1798,7 @@ def execute_workspace_turn(
                 "quality_rejection_reasons": list(quality_assessment.reasons),
                 "excluded_provider_keys": sorted(excluded_provider_keys),
                 "astra_capability": capability,
-                "astra_quality_mode": "balanced",
+                "astra_quality_mode": quality_mode,
             }
             retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
                 db,
@@ -1899,7 +1942,12 @@ def execute_workspace_turn(
             "web_sources": list(context_output_data.get("astra_web_sources") or []),
             "specialist_agents": list(context_metadata.get("astra_specialist_agents") or []),
             "response_plan_code": plan_code,
-            "free_blueprint_only": blueprint_only,
+            "free_blueprint_only": False,
+            "free_project_milestone": milestone_mode,
+            "free_project_milestone_persisted": bool(turn_metadata.get("free_project_milestone_persisted")),
+            "astra_project_id": project.id if project is not None else None,
+            "astra_project_name": project.name if project is not None else None,
+            "astra_task_type": task_type,
             "astra_language": language,
             "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
             "astra_free_service_tier": "lite" if lite_mode else "full",
@@ -1921,14 +1969,18 @@ def execute_workspace_turn(
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
-            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
+            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
         },
     )
     db.add(assistant_message)
     db.flush()
     if is_astra:
         current_usage = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id)
-        nudge = upgrade_nudge(language=language, snapshot=current_usage)
+        nudge = (
+            free_project_gate_message(language)
+            if milestone_mode
+            else upgrade_nudge(language=language, snapshot=current_usage)
+        )
         assistant_message.message_metadata = {
             **dict(assistant_message.message_metadata or {}),
             "free_usage": current_usage.public_dict(),
@@ -1957,6 +2009,19 @@ def execute_workspace_turn(
             quality_passed=quality_assessment.passed or quality_override or asset_rendered,
             correction=correction,
         )
+    if is_astra:
+        update_project_memory(
+            conversation=conversation,
+            project=project,
+            user_text=content,
+            assistant_text=answer,
+            quality_passed=quality_assessment.passed or quality_override or asset_rendered,
+            correction=correction,
+            milestone_completed=milestone_mode,
+            language=language,
+        )
+        if project is not None:
+            db.add(project)
     conversation.last_execution_id = execution.id
     conversation.updated_at = utc_now()
     db.add(conversation)
@@ -1980,12 +2045,16 @@ def execute_workspace_turn(
             "aggregate_total_tokens": aggregate_total_tokens,
             "aggregate_cost_microusd": aggregate_cost_microusd,
             "astra_capability": capability,
+            "astra_task_type": task_type,
+            "astra_project_id": project.id if project is not None else None,
+            "astra_project_memory_used": bool(context_metadata.get("astra_project_memory_used")),
+            "free_project_milestone": milestone_mode,
             "quality_gate_passed": quality_assessment.passed or image_rendered,
             "quality_score": quality_assessment.score,
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
-            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
+            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
             "external_actions": False,
         },
     )

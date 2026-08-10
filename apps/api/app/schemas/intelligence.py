@@ -14,6 +14,7 @@ ExecutiveHorizon = Literal["daily", "weekly", "monthly", "quarterly"]
 class AIWorkspaceConversationCreate(BaseModel):
     title: str = Field(default="New intelligence conversation", min_length=2, max_length=220)
     mode: ConversationMode = "chat"
+    project_id: str | None = Field(default=None, min_length=1, max_length=36)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

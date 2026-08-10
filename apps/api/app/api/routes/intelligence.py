@@ -63,6 +63,12 @@ from app.services.astra_commercial_policy import (
 from app.services.astra_runs import AstraRunStateError, begin_run, finish_run, read_run, request_cancel
 from app.services.astra_quality import should_auto_route_company_brain
 from app.services.astra_image_generation import is_explicit_image_generation_request
+from app.services.astra_project_memory import (
+    bind_project_metadata,
+    free_project_decision,
+    free_project_gate_message,
+    project_for_conversation,
+)
 
 router = APIRouter(prefix="/workspaces/{workspace}/intelligence", tags=["intelligence-workspace"])
 
@@ -340,13 +346,22 @@ def create_workspace_conversation(
     db: DbSession,
     access: Annotated[WorkspaceAccess, Depends(require_permission("ai.execute"))],
 ) -> AIWorkspaceConversationRead:
+    try:
+        conversation_metadata = bind_project_metadata(
+            db,
+            tenant_id=access.membership.tenant_id,
+            project_id=payload.project_id,
+            metadata=payload.metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Project not found") from exc
     item = create_conversation(
         db,
         tenant_id=access.membership.tenant_id,
         user_id=access.user.id,
         title=payload.title,
         mode=payload.mode,
-        metadata=payload.metadata,
+        metadata=conversation_metadata,
     )
     return _conversation_read(db, item)
 
@@ -480,6 +495,37 @@ def create_conversation_message(
                 "usage": exc.snapshot.public_dict(),
             },
         ) from exc
+    heavy_free_request = bool(
+        (not image_generation_requested)
+        and is_heavy_free_request(
+            content=payload.content,
+            mode=str(payload.metadata.get("agent_mode") or "smart"),
+            attachment_count=len(payload.attachment_ids),
+            use_company_brain=effective_company_brain,
+        )
+        and free_snapshot.plan_code == "astra_free"
+    )
+    project = project_for_conversation(
+        db,
+        tenant_id=access.membership.tenant_id,
+        conversation=conversation,
+    )
+    project_decision = free_project_decision(
+        conversation=conversation,
+        project=project,
+        free_plan=free_snapshot.plan_code == "astra_free" and not image_generation_requested,
+        heavy_request=heavy_free_request,
+    )
+    if project_decision.gated:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "ASTRA_FREE_PROJECT_COMPLETION_REQUIRES_UPGRADE",
+                "message": free_project_gate_message(language),
+                "usage": free_snapshot.public_dict(),
+                "project_id": project_decision.project_id,
+            },
+        )
     request_metadata = {
         **dict(payload.metadata or {}),
         "astra_language": language,
@@ -487,12 +533,10 @@ def create_conversation_message(
         "astra_free_usage_before": free_snapshot.public_dict(),
         "astra_free_service_tier": free_service_tier(free_snapshot),
         "image_generation_requested": image_generation_requested,
-        "free_blueprint_only": (not image_generation_requested) and is_heavy_free_request(
-            content=payload.content,
-            mode=str(payload.metadata.get("agent_mode") or "smart"),
-            attachment_count=len(payload.attachment_ids),
-            use_company_brain=effective_company_brain,
-        ) and free_snapshot.plan_code == "astra_free",
+        "free_blueprint_only": False,
+        "free_project_milestone": project_decision.milestone,
+        "free_project_milestone_persisted": project_decision.persisted,
+        "astra_project_id": project.id if project is not None else None,
         "company_brain_auto_selected": auto_company_brain,
     }
     run_id = str(request_metadata.get("astra_run_id") or "").strip()

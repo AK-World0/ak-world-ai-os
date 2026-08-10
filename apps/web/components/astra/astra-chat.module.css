@@ -1166,6 +1166,38 @@
   line-height: 1.45;
 }
 
+.projectOpenButton {
+  justify-self: start;
+  margin-top: 3px;
+  border: 1px solid rgba(43, 111, 238, 0.28);
+  border-radius: 999px;
+  background: rgba(43, 111, 238, 0.08);
+  color: var(--astra-accent, #2b6fee);
+  padding: 7px 11px;
+  font-size: 10px;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.projectOpenButton:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.projectContextPill {
+  gap: 7px;
+}
+
+.projectContextPill button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  padding: 0 0 0 3px;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .featureModal .authSubmit {
   width: auto;
   min-width: 110px;

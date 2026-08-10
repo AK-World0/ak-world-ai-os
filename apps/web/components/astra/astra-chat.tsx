@@ -139,6 +139,7 @@ type ConversationSummary = {
   title: string;
   mode: string;
   status: string;
+  metadata: Record<string, unknown>;
   message_count: number;
   created_at: string;
   updated_at: string;
@@ -339,11 +340,14 @@ type AstraProject = {
   status: string;
   priority: string;
   progress: number;
+  metadata: Record<string, unknown>;
   task_count: number;
   completed_task_count: number;
   created_at: string;
   updated_at: string;
 };
+
+type ActiveAstraProject = Pick<AstraProject, "id" | "name">;
 
 const GUEST_TRANSCRIPT_KEY = "astra-ai-guest-transcript-v1";
 const GUEST_KEY = "astra-ai-guest-key-v1";
@@ -826,6 +830,7 @@ export function AstraChat() {
   const [projectDescription, setProjectDescription] = useState("");
   const [projectSaving, setProjectSaving] = useState(false);
   const [projectError, setProjectError] = useState<string | null>(null);
+  const [activeProject, setActiveProject] = useState<ActiveAstraProject | null>(null);
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
   const [upgradeToast, setUpgradeToast] = useState<UpgradeToast | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
@@ -1016,6 +1021,13 @@ export function AstraChat() {
         `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/conversations/${encodeURIComponent(conversation.id)}/messages?limit=200`
       );
       setConversationId(conversation.id);
+      const boundProjectId = typeof conversation.metadata?.astra_project_id === "string"
+        ? String(conversation.metadata.astra_project_id)
+        : "";
+      const boundProjectName = typeof conversation.metadata?.astra_project_name === "string"
+        ? String(conversation.metadata.astra_project_name)
+        : "Astra Project";
+      setActiveProject(boundProjectId ? { id: boundProjectId, name: boundProjectName } : null);
       setMessages(items
         .filter((item) => !(item.role === "user" && item.metadata?.ui_hidden === true))
         .map((item) => ({
@@ -1096,13 +1108,14 @@ export function AstraChat() {
       body: JSON.stringify({
         title: input.length > 72 ? `${input.slice(0, 69)}...` : input,
         mode: "chat",
+        project_id: activeProject?.id ?? null,
         metadata: { surface: "astra-ai", persistent_history: true, external_actions_requested: false }
       })
     });
     conversationIdRef.current = created.id;
     setConversationId(created.id);
     return created.id;
-  }, [account]);
+  }, [account, activeProject?.id]);
 
   const showUpgradeReminder = useCallback((
     body: string,
@@ -1189,7 +1202,11 @@ export function AstraChat() {
         nudge,
         refreshedUsage,
         typeof turn.assistant_message.metadata?.astra_language === "string" ? String(turn.assistant_message.metadata.astra_language) : "en",
-        { blueprint: turn.assistant_message.metadata?.free_blueprint_only === true },
+        {
+          blueprint:
+            turn.assistant_message.metadata?.free_blueprint_only === true
+            || turn.assistant_message.metadata?.free_project_milestone === true,
+        },
       );
     }
     await loadConversations(account.workspace.slug);
@@ -1282,6 +1299,24 @@ export function AstraChat() {
         setMessages((current) => [...current, recovered]);
         updateStreamingText("");
         if (complete) return recovered;
+      }
+      if (
+        caught instanceof AstraRequestError
+        && caught.status === 403
+        && caught.code === "ASTRA_FREE_PROJECT_COMPLETION_REQUIRES_UPGRADE"
+      ) {
+        setError(null);
+        setUpgradeToast({
+          title: detectUiLanguage(input) === "roman_ur"
+            ? "Project milestone complete hai"
+            : "Project milestone complete",
+          body: caught.message,
+          tier: "power",
+        });
+        if (caught.usage) {
+          setAccount((current) => current ? { ...current, usage: caught.usage } : current);
+        }
+        return null;
       }
       if (
         caught instanceof AstraRequestError
@@ -2301,6 +2336,30 @@ export function AstraChat() {
     }
   }
 
+  function startProjectChat(project: AstraProject) {
+    setActiveProject({ id: project.id, name: project.name });
+    setConversationId(null);
+    conversationIdRef.current = null;
+    setMessages([]);
+    setComposer("");
+    setAttachments([]);
+    updateStreamingText("");
+    setError(null);
+    setProjectsOpen(false);
+    setMobileMenu(false);
+  }
+
+  function leaveProject() {
+    setActiveProject(null);
+    setConversationId(null);
+    conversationIdRef.current = null;
+    setMessages([]);
+    setComposer("");
+    setAttachments([]);
+    updateStreamingText("");
+    setError(null);
+  }
+
   async function createProject(event: FormEvent) {
     event.preventDefault();
     if (!account || !projectName.trim() || projectSaving) return;
@@ -2459,6 +2518,7 @@ export function AstraChat() {
               <div className={styles.composerCard}>
                 <textarea ref={composerRef} rows={3} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
+                {activeProject ? <div className={`${styles.sourceActive} ${styles.projectContextPill}`}><Briefcase size={14} /> Project: {activeProject.name}<button type="button" onClick={leaveProject}>Leave</button></div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.composerToolbar}>
                   <div className={styles.composerLeftTools}>
@@ -2523,6 +2583,7 @@ export function AstraChat() {
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
                 <textarea ref={composerRef} rows={2} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
+                {activeProject ? <div className={`${styles.sourceActive} ${styles.projectContextPill}`}><Briefcase size={14} /> Project: {activeProject.name}<button type="button" onClick={leaveProject}>Leave</button></div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
                 <div className={styles.threadTools}>
                   <div className={styles.sourceMenuWrap}>
@@ -2587,7 +2648,7 @@ export function AstraChat() {
           <button type="button" className={styles.modalClose} onClick={() => setProjectsOpen(false)}><X size={18} /></button>
           <div className={styles.modalBrand}><span><Briefcase size={18} weight="fill" /></span>Astra Projects</div>
           <h2>Keep important work organized</h2>
-          <p className={styles.projectsLead}>These are real persistent project records in your personal Astra workspace, backed by the same tenant-scoped Projects API used by Business OS.</p>
+          <p className={styles.projectsLead}>Open a project to give new chats shared Project Memory, decisions and progress. Standalone chats remain separate.</p>
           <form className={styles.projectForm} onSubmit={createProject}>
             <input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="Project name" minLength={3} required />
             <input value={projectDescription} onChange={(event) => setProjectDescription(event.target.value)} placeholder="Short description (optional)" />
@@ -2598,6 +2659,9 @@ export function AstraChat() {
             {projectsLoading ? <p>Loading projects...</p> : projects.length ? projects.map((project) => <article key={project.id}>
               <div><strong>{project.name}</strong><span>{project.status.replaceAll("_", " ")} · {project.task_count} tasks</span></div>
               <small>{project.description || "No description yet."}</small>
+              <button type="button" className={styles.projectOpenButton} onClick={() => startProjectChat(project)} disabled={activeProject?.id === project.id}>
+                {activeProject?.id === project.id ? "Active project" : "Open project"}
+              </button>
             </article>) : <p>No projects yet. Create your first project above.</p>}
           </div>
         </section>
