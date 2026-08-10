@@ -235,6 +235,58 @@ type UpgradeToast = {
   tier: "first" | "soft" | "strong" | "limit" | "power";
 };
 
+type AstraAgentMode =
+  | "smart"
+  | "smart_fast"
+  | "smart_think"
+  | "research_deep"
+  | "coding_quick_fix"
+  | "coding_build"
+  | "coding_debug"
+  | "coding_architect"
+  | "files_analyze"
+  | "business";
+
+type AstraModeOption = {
+  key: AstraAgentMode;
+  label: string;
+  description: string;
+  premium?: boolean;
+};
+
+const ASTRA_MODE_GROUPS: Array<{ label: string; options: AstraModeOption[] }> = [
+  {
+    label: "Chat",
+    options: [
+      { key: "smart", label: "Astra Smart", description: "Automatically choose the right approach" },
+      { key: "smart_fast", label: "Fast", description: "Quick focused everyday answers" },
+      { key: "smart_think", label: "Think", description: "More deliberate reasoning" },
+    ],
+  },
+  {
+    label: "Research",
+    options: [
+      { key: "research_deep", label: "Deep Research", description: "Verified multi-source research", premium: true },
+    ],
+  },
+  {
+    label: "Coding",
+    options: [
+      { key: "coding_quick_fix", label: "Quick Fix", description: "Focused diagnosis and repair" },
+      { key: "coding_build", label: "Build", description: "Complete runnable implementation" },
+      { key: "coding_debug", label: "Debug & Review", description: "Root-cause analysis and code review" },
+      { key: "coding_architect", label: "Architect", description: "Complex system architecture", premium: true },
+    ],
+  },
+  {
+    label: "Files & Business",
+    options: [
+      { key: "files_analyze", label: "Analyze Files", description: "Route uploaded files to the right specialist" },
+      { key: "business", label: "Business", description: "Operations, growth and decisions" },
+    ],
+  },
+];
+
 type GeneratedAsset = {
   id: string;
   filename: string;
@@ -550,7 +602,7 @@ function AstraGeneratedAsset({
         <figcaption>
           <div>
             <strong>{asset.filename}</strong>
-            <small>{asset.file_count ? `${asset.file_count} editable files · ` : ""}Website source ZIP</small>
+            <small>{asset.file_count ? `${asset.file_count} editable files · ` : ""}{asset.asset_kind === "source_code_zip" ? "Source project ZIP" : "Website source ZIP"}</small>
           </div>
           <a href={download} download={asset.filename}>Download ZIP</a>
         </figcaption>
@@ -834,7 +886,7 @@ export function AstraChat() {
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
   const [upgradeToast, setUpgradeToast] = useState<UpgradeToast | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
-  const [agentMode, setAgentMode] = useState<"smart" | "research" | "coding" | "business">("smart");
+  const [agentMode, setAgentMode] = useState<AstraAgentMode>("smart");
   const [mobileMenu, setMobileMenu] = useState(false);
   const [attachmentPolicy, setAttachmentPolicy] = useState<AstraAttachmentPolicy | null>(null);
   const [attachments, setAttachments] = useState<AstraAttachment[]>([]);
@@ -2426,7 +2478,7 @@ export function AstraChat() {
   }, [session]);
 
   const planLabel = account?.workspace.plan_name ?? "Free";
-  const agentLabel = { smart: "Astra Smart", research: "Research Agent", coding: "Coding Agent", business: "Business Agent" }[agentMode];
+  const agentLabel = ASTRA_MODE_GROUPS.flatMap((group) => group.options).find((item) => item.key === agentMode)?.label ?? "Astra Smart";
   const showDetailedProgress = false; // Internal execution events stay private; users see one professional status.
 
   return (
@@ -2537,13 +2589,11 @@ export function AstraChat() {
                     <div className={styles.modelWrap}>
                       <button type="button" className={styles.modelButton} onClick={() => setModelMenu((value) => !value)}>{agentLabel} <span>Active</span> <CaretDown size={13} /></button>
                       {modelMenu ? <div className={styles.modelMenu}>
-                        {([
-                          ["smart", "Astra Smart", "Balanced everyday intelligence"],
-                          ["research", "Research Agent", "Evidence-aware analysis and comparison"],
-                          ["coding", "Coding Agent", "Complete code, debugging and technical plans"],
-                          ["business", "Business Agent", "Operations, growth and decisions"],
-                        ] as const).map(([key, label, description]) => <button type="button" key={key} onClick={() => { setAgentMode(key); setModelMenu(false); }}><span><strong>{label}</strong><small>{description}</small></span>{agentMode === key ? <CheckCircle size={16} /> : null}</button>)}
-                        <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Available with upgraded Astra plans</small></span></button>
+                        {ASTRA_MODE_GROUPS.map((group) => <div className={styles.modelMenuGroup} key={group.label}>
+                          <div className={styles.modelMenuGroupLabel}>{group.label}</div>
+                          {group.options.map((option) => <button type="button" key={option.key} onClick={() => { setAgentMode(option.key); setModelMenu(false); }}><span><strong>{option.label}{option.premium && account?.workspace.plan_code === "astra_free" ? " ★" : ""}</strong><small>{option.description}</small></span>{agentMode === option.key ? <CheckCircle size={16} /> : null}</button>)}
+                        </div>)}
+                        <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Unlock premium depth, larger projects and Live Voice</small></span></button>
                       </div> : null}
                     </div>
                     <button type="button" className={`${styles.sendButton} ${sending ? styles.stopButton : ""}`} disabled={sending ? stoppingGeneration : ((!composer.trim() && !attachments.length) || uploadingAttachment)} onClick={() => void sendMessage()} aria-label={sending ? "Stop generating" : "Send message"} title={sending ? "Stop generating" : "Send message"}>{sending ? <StopCircle size={19} weight="fill" /> : <ArrowUp size={19} weight="bold" />}</button>

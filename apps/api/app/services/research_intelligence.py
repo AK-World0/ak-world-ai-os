@@ -32,10 +32,14 @@ from app.services.astra_image_generation import (
 from app.services.astra_project_bundle import (
     AstraProjectBundleError,
     create_project_bundle_asset,
+    create_source_project_bundle_asset,
     is_reference_website_bundle_request,
+    is_source_project_bundle_request,
     project_bundle_instruction,
+    project_source_bundle_instruction,
 )
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
     adaptive_quality_mode,
     free_project_gate_message,
@@ -778,7 +782,7 @@ def _continuation_policy(*, plan_code: str, mode: str, is_code: bool, settings: 
         max_segments = settings.astra_auto_continue_max_segments
     elif is_code:
         max_segments = min(8, settings.astra_auto_continue_max_segments)
-    elif mode == "research":
+    elif mode_family(mode) == "research":
         max_segments = min(4, settings.astra_auto_continue_max_segments)
     else:
         max_segments = min(3, settings.astra_auto_continue_max_segments)
@@ -960,7 +964,7 @@ def _complete_astra_answer(
     run_id: str | None,
 ) -> tuple[str, bool, list[Any], int, int]:
     settings = get_settings()
-    mode = str(turn_metadata.get("agent_mode") or "smart")
+    mode = normalize_agent_mode(turn_metadata.get("agent_mode"))
     requested_code = bool(_requested_code_languages(original_request))
     plan_code = current_plan_code(db, tenant_id)
     policy = _continuation_policy(
@@ -1153,7 +1157,10 @@ def execute_workspace_turn(
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
     plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
     free_plan = plan_code == "astra_free"
-    mode = str(turn_metadata.get("agent_mode") or "smart")
+    requested_mode = str(turn_metadata.get("agent_mode") or "smart")
+    mode = normalize_agent_mode(requested_mode)
+    turn_metadata["agent_mode"] = mode
+    turn_metadata["agent_mode_requested"] = requested_mode
     detected_language = str(turn_metadata.get("astra_language") or detect_language(content))
     language = preferred_language_for_turn(
         text=content,
@@ -1205,10 +1212,21 @@ def execute_workspace_turn(
         and poster_request_text
     )
     lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
+    source_project_bundle_requested = bool(
+        is_astra
+        and not free_plan
+        and not website_bundle_requested
+        and is_source_project_bundle_request(
+            content,
+            plan_code=plan_code,
+            capability=capability,
+        )
+    )
     quality_mode = adaptive_quality_mode(
         capability=capability,
         free_plan=free_plan,
         input_text=content,
+        mode=mode,
     )
     quality_plan = build_agent_execution_plan(
         capability=capability,
@@ -1236,6 +1254,8 @@ def execute_workspace_turn(
         "poster_action": poster_action,
         "poster_details_needed": poster_details_needed,
         "reference_website_bundle_requested": website_bundle_requested,
+        "source_project_bundle_requested": source_project_bundle_requested,
+        "astra_agent_mode": mode,
         "astra_free_service_tier": "lite" if lite_mode else "full",
     })
     emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
@@ -1392,6 +1412,7 @@ def execute_workspace_turn(
                 capability=capability,
                 free_plan=free_plan,
                 input_text=content,
+                mode=mode,
             )
             quality_plan = build_agent_execution_plan(
                 capability=capability,
@@ -1411,11 +1432,25 @@ def execute_workspace_turn(
             "astra_capability": capability,
             "astra_quality_mode": quality_mode,
         })
+        if (
+            is_astra
+            and not free_plan
+            and not website_bundle_requested
+            and not source_project_bundle_requested
+            and is_source_project_bundle_request(
+                content,
+                plan_code=plan_code,
+                capability=capability,
+            )
+        ):
+            source_project_bundle_requested = True
+            turn_metadata["source_project_bundle_requested"] = True
         user_message.message_metadata = {
             **dict(user_message.message_metadata or {}),
             "astra_capability": capability,
             "astra_quality_mode": quality_mode,
             "astra_multimodal_route_reason": multimodal_route.reason,
+            "source_project_bundle_requested": source_project_bundle_requested,
             "quality_plan": {
                 "capability": quality_plan.capability,
                 "complexity": quality_plan.complexity,
@@ -1464,6 +1499,7 @@ def execute_workspace_turn(
                 "astra_web_search_provider": web_context.provider,
                 "astra_web_searched": web_context.searched,
                 "astra_web_crawled_pages": web_context.crawled_pages,
+                "astra_web_query_count": web_context.query_count,
             })
             context_output_data["astra_web_sources"] = web_sources
             user_message.message_metadata = {
@@ -1511,11 +1547,17 @@ def execute_workspace_turn(
 
     available_context_chars = max(0, settings.ai_max_input_chars - len(input_text) - 1000)
     if context_sections and available_context_chars:
-        per_section = max(1000, available_context_chars // len(context_sections))
-        context_text = "\n\n".join(
-            _clip_context(section, per_section)
-            for section in context_sections
-        )[:available_context_chars]
+        packed_context = pack_context_sections(
+            context_sections,
+            max_chars=available_context_chars,
+        )
+        context_text = packed_context.text or None
+        context_metadata.update({
+            "astra_context_section_count": packed_context.section_count,
+            "astra_context_characters": packed_context.characters,
+            "astra_context_fingerprint": packed_context.fingerprint,
+            "astra_context_packed": True,
+        })
 
     blueprint_instruction = ""
     if milestone_mode:
@@ -1524,7 +1566,7 @@ def execute_workspace_turn(
         is_astra
         and (
             capability in {"research", "software_builder", "website_builder", "company_ops"}
-            or mode in {"research", "coding", "business"}
+            or mode_family(mode) in {"research", "coding", "business"}
         )
     )
     if poster_details_needed:
@@ -1541,6 +1583,14 @@ def execute_workspace_turn(
             + " "
             + quality_instruction(language=language, capability=capability, correction=correction)
             + " Use the supplied LIVE PUBLIC WEB EVIDENCE as design and information context. "
+        )
+    elif source_project_bundle_requested:
+        instruction = (
+            project_source_bundle_instruction(language, capability=capability)
+            + " "
+            + quality_instruction(language=language, capability=capability, correction=correction)
+            + " "
+            + serious_work_instruction(capability=capability, request=content)
         )
     else:
         instruction = (
@@ -1577,8 +1627,16 @@ def execute_workspace_turn(
 
     mode_labels = {
         "smart": "Thinking through your request",
+        "smart_fast": "Preparing a fast focused answer",
+        "smart_think": "Thinking carefully through your request",
         "research": "Reviewing evidence and thinking",
+        "research_deep": "Running deep multi-source research",
         "coding": "Planning and writing the complete solution",
+        "coding_quick_fix": "Diagnosing the smallest safe fix",
+        "coding_build": "Building the complete solution",
+        "coding_debug": "Debugging and reviewing the implementation",
+        "coding_architect": "Architecting the complete system",
+        "files_analyze": "Analyzing the supplied files",
         "business": "Applying business analysis",
     }
     emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Thinking through your request"), category=mode)
@@ -1597,7 +1655,7 @@ def execute_workspace_turn(
                 700
                 if image_generation_requested
                 else settings.astra_code_repair_max_output_tokens
-                if website_bundle_requested
+                if website_bundle_requested or source_project_bundle_requested
                 else adaptive_output_token_limit(
                     text=content,
                     capability=capability,
@@ -1610,7 +1668,7 @@ def execute_workspace_turn(
                         else settings.astra_free_max_output_tokens
                         if free_plan
                         else settings.astra_code_repair_max_output_tokens
-                        if is_astra and (mode == "coding" or _requested_code_languages(content))
+                        if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
                         else settings.astra_personal_max_output_tokens
                         if is_astra
                         else 1000
@@ -1667,11 +1725,16 @@ def execute_workspace_turn(
     generated_project_bundle = None
     image_rendered = False
     asset_rendered = False
-    if is_astra and website_bundle_requested:
+    if is_astra and (website_bundle_requested or source_project_bundle_requested):
+        bundle_is_reference_website = website_bundle_requested
         emit_run_event(
             run_id,
-            code="website_bundle_generation",
-            label="Website Builder is creating complete editable source files",
+            code="website_bundle_generation" if bundle_is_reference_website else "source_project_bundle_generation",
+            label=(
+                "Website Builder is creating complete editable source files"
+                if bundle_is_reference_website
+                else "Build Agent is creating the complete editable source package"
+            ),
             category="builder",
         )
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
@@ -1687,14 +1750,25 @@ def execute_workspace_turn(
             run_id=run_id,
         )
         try:
-            generated_project_bundle = create_project_bundle_asset(
-                db,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                conversation_id=conversation.id,
-                raw_answer=answer,
-                request_text=content,
-            )
+            if bundle_is_reference_website:
+                generated_project_bundle = create_project_bundle_asset(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    conversation_id=conversation.id,
+                    raw_answer=answer,
+                    request_text=content,
+                )
+            else:
+                generated_project_bundle = create_source_project_bundle_asset(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    conversation_id=conversation.id,
+                    raw_answer=answer,
+                    request_text=content,
+                    capability=capability,
+                )
         except AstraProjectBundleError as exc:
             execution.status = "failed"
             execution.error_message = str(exc)[:500]
@@ -1702,25 +1776,43 @@ def execute_workspace_turn(
             db.add(execution)
             db.commit()
             raise ResearchIntelligenceError(
-                "Astra could not complete the website source ZIP safely. No deployment was performed; please retry."
+                (
+                    "Astra could not complete the website source ZIP safely. No deployment was performed; please retry."
+                    if bundle_is_reference_website
+                    else "Astra could not complete the editable source project ZIP safely. No deployment was performed; please retry."
+                )
             ) from exc
-        if language == "roman_ur":
-            answer = "Aapki complete editable website source ZIP ready hai. Neeche se download karke index.html open karein."
-        elif language == "ur":
-            answer = "آپ کی مکمل قابلِ ترمیم ویب سائٹ سورس ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کر کے index.html کھولیں۔"
-        elif language == "hi":
-            answer = "आपकी पूरी editable website source ZIP तैयार है। नीचे से डाउनलोड करके index.html खोलें।"
+
+        if bundle_is_reference_website:
+            if language == "roman_ur":
+                answer = "Aapki complete editable website source ZIP ready hai. Neeche se download karke index.html open karein."
+            elif language == "ur":
+                answer = "آپ کی مکمل قابلِ ترمیم ویب سائٹ سورس ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کر کے index.html کھولیں۔"
+            elif language == "hi":
+                answer = "आपकी पूरी editable website source ZIP तैयार है। नीचे से डाउनलोड करके index.html खोलें।"
+            else:
+                answer = "Your complete editable website source ZIP is ready. Download it below and open index.html."
         else:
-            answer = "Your complete editable website source ZIP is ready. Download it below and open index.html."
+            if language == "roman_ur":
+                answer = "Aapka complete editable source project ZIP ready hai. Neeche se download karein; README.md mein setup aur validation steps hain."
+            elif language == "ur":
+                answer = "آپ کا مکمل قابلِ ترمیم سورس پروجیکٹ ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کریں؛ README.md میں setup اور validation steps موجود ہیں۔"
+            elif language == "hi":
+                answer = "आपका पूरा editable source project ZIP तैयार है। नीचे से डाउनलोड करें; README.md में setup और validation steps हैं।"
+            else:
+                answer = "Your complete editable source project ZIP is ready. Download it below; README.md contains setup and validation steps."
+
         asset_rendered = True
         quality_override = True
         truncated = False
         execution.output_text = answer
         execution.execution_metadata = {
             **dict(execution.execution_metadata or {}),
-            "reference_website_bundle_requested": True,
-            "reference_website_bundle_completed": True,
-            "generated_asset_kind": "website_source_zip",
+            "reference_website_bundle_requested": bundle_is_reference_website,
+            "reference_website_bundle_completed": bundle_is_reference_website,
+            "source_project_bundle_requested": source_project_bundle_requested,
+            "source_project_bundle_completed": source_project_bundle_requested,
+            "generated_asset_kind": generated_project_bundle.asset_kind,
         }
         execution.output_data = {
             **dict(execution.output_data or {}),
@@ -1899,7 +1991,7 @@ def execute_workspace_turn(
                         else settings.astra_free_max_output_tokens
                         if free_plan
                         else settings.astra_code_repair_max_output_tokens
-                        if mode == "coding" or _requested_code_languages(content)
+                        if mode_family(mode) == "coding" or _requested_code_languages(content)
                         else settings.astra_personal_max_output_tokens
                     ),
                     lite_mode=lite_mode,

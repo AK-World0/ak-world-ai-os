@@ -17,7 +17,8 @@ _RESEARCH_RE = re.compile(
 )
 _CODE_RE = re.compile(
     r"\b(?:code|coding|debug|bug|fix|review|refactor|function|class|api|repository|repo|"
-    r"project files?|source code|build|compile|test|tests|python|javascript|typescript|php|sql)\b",
+    r"project files?|source code|build|compile|test|tests|python|javascript|typescript|php|sql|"
+    r"complete|finish|finished|zip|download)\b",
     re.IGNORECASE,
 )
 _ANALYSE_RE = re.compile(

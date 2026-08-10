@@ -22,7 +22,7 @@ from app.services.ai_provider_adapters import (
     OpenAIResponsesAdapter,
 )
 from app.services.audit import record_audit_event
-from app.services.ai_provider_control import HEALTH_GATED_PROVIDER_KEYS, provider_capabilities
+from app.services.ai_provider_control import HEALTH_GATED_PROVIDER_KEYS, classify_provider_failure, provider_capabilities
 from app.services.platform_secrets import runtime_settings
 from app.services.astra_attachments import current_plan_code
 from app.services.astra_commercial_policy import openai_emergency_budget_available
@@ -76,6 +76,78 @@ class AIAdapter(Protocol):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _parse_utc_datetime(value: object) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _model_runtime_circuit(model: AIModelCatalog) -> dict[str, Any]:
+    metadata = dict(model.model_metadata or {})
+    circuit = metadata.get("runtime_circuit")
+    return dict(circuit) if isinstance(circuit, dict) else {}
+
+
+def _model_circuit_open(model: AIModelCatalog, *, now: datetime | None = None) -> bool:
+    circuit = _model_runtime_circuit(model)
+    cooldown_until = _parse_utc_datetime(circuit.get("cooldown_until"))
+    return bool(cooldown_until and cooldown_until > (now or utc_now()))
+
+
+def _runtime_cooldown_seconds(kind: str, consecutive_failures: int) -> int:
+    if kind in {"authentication", "model"}:
+        return 900
+    if kind == "quota":
+        return 1800
+    if kind == "rate_limit":
+        return min(600, 60 * max(1, consecutive_failures))
+    if kind in {"timeout", "connection"}:
+        return 120 if consecutive_failures >= 2 else 0
+    return 60 if consecutive_failures >= 2 else 0
+
+
+def _record_model_runtime_success(model: AIModelCatalog) -> None:
+    metadata = dict(model.model_metadata or {})
+    circuit = _model_runtime_circuit(model)
+    circuit.update({
+        "consecutive_failures": 0,
+        "last_failure_kind": "",
+        "last_error": "",
+        "cooldown_until": "",
+        "last_success_at": utc_now().isoformat(),
+    })
+    metadata["runtime_circuit"] = circuit
+    model.model_metadata = metadata
+
+
+def _record_model_runtime_failure(model: AIModelCatalog, error: str) -> None:
+    metadata = dict(model.model_metadata or {})
+    circuit = _model_runtime_circuit(model)
+    consecutive = int(circuit.get("consecutive_failures") or 0) + 1
+    kind, _health, _quota = classify_provider_failure(error)
+    cooldown_seconds = _runtime_cooldown_seconds(kind, consecutive)
+    circuit.update({
+        "consecutive_failures": consecutive,
+        "last_failure_kind": kind,
+        "last_error": str(error or "")[:500],
+        "last_failure_at": utc_now().isoformat(),
+        "cooldown_until": (
+            (utc_now() + timedelta(seconds=cooldown_seconds)).isoformat()
+            if cooldown_seconds
+            else ""
+        ),
+    })
+    metadata["runtime_circuit"] = circuit
+    model.model_metadata = metadata
 
 
 def estimate_tokens(text: str) -> int:
@@ -798,7 +870,11 @@ def select_route_candidates(
         if provider.external_execution and not external_provider_execution_enabled(db):
             continue
         candidates.append((policy, model, provider))
-    return candidates
+    return [
+        candidate
+        for candidate in candidates
+        if not _model_circuit_open(candidate[1])
+    ]
 
 
 def _execute_safe_text_analysis_once(
@@ -922,6 +998,7 @@ def _execute_safe_text_analysis_once(
             image_inputs=image_inputs,
             stream_callback=stream_callback,
         )
+        _record_model_runtime_success(model)
         cost = calculate_cost_microusd(
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
@@ -1047,6 +1124,7 @@ def _execute_safe_text_analysis_once(
     except AIGatewayMeteredGovernanceError:
         raise
     except Exception as exc:
+        _record_model_runtime_failure(model, str(exc))
         execution.status = "failed"
         execution.error_message = str(exc)
         execution.completed_at = utc_now()
@@ -1109,6 +1187,8 @@ def execute_safe_text_analysis(
     stream_callback: Callable[[str], None] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     candidates = select_route_candidates(db, tenant_id=tenant_id, task_type=task_type)
+    if not candidates:
+        raise AIGatewayError("All governed AI models for this route are temporarily cooling down after recent upstream failures")
     plan_code = current_plan_code(db, tenant_id)
     settings = runtime_settings(db)
     excluded_provider_keys = {

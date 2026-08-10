@@ -369,13 +369,34 @@
   right: 0;
   bottom: calc(100% + 8px);
   z-index: 20;
-  width: 255px;
-  overflow: hidden;
+  width: 300px;
+  max-height: min(520px, 70vh);
+  overflow-y: auto;
   border: 1px solid #dcd6ce;
   border-radius: 14px;
   background: white;
   box-shadow: 0 16px 40px rgba(53, 46, 38, 0.14);
   padding: 6px;
+}
+
+.modelMenuGroup {
+  display: grid;
+  gap: 2px;
+}
+
+.modelMenuGroup + .modelMenuGroup {
+  margin-top: 5px;
+  border-top: 1px solid #eee9e2;
+  padding-top: 5px;
+}
+
+.modelMenuGroupLabel {
+  padding: 4px 10px 2px;
+  color: #8a8178;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .modelMenu button {

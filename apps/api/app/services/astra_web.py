@@ -12,6 +12,7 @@ import httpx
 from pypdf import PdfReader
 
 from app.core.config import Settings, get_settings
+from app.services.astra_final_core import is_deep_research_mode, mode_family, research_query_plan
 from app.services.web_search_provider import WebSearchProviderError, execute_linkup_search, execute_tavily_search
 
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.IGNORECASE)
@@ -37,6 +38,7 @@ class AstraWebContext:
     provider: str | None
     searched: bool
     crawled_pages: int
+    query_count: int = 0
 
 
 class _ReadableHTML(HTMLParser):
@@ -254,7 +256,7 @@ def _search_sources(query: str, *, settings: Settings) -> tuple[list[AstraWebSou
 def web_research_requested(prompt: str, *, mode: str) -> bool:
     if extract_urls(prompt):
         return True
-    if mode == "research":
+    if mode_family(mode) == "research":
         return True
     return bool(re.search(
         r"\b(search|find|research|latest|current|companies|leads|competitors|links?|sources?|visit|browse|crawl|audit|inspect|lookup|open|dhoondo|dhundo|talash|nikalo|check karo|visit karo|website ko dekho|website check karo)\b",
@@ -275,27 +277,52 @@ def build_astra_web_context(prompt: str, *, mode: str, settings: Settings | None
 
     searched = False
     provider: str | None = None
+    query_count = 0
     research_language = web_research_requested(prompt, mode=mode)
-    if mode == "research" or (not direct_urls and research_language):
-        try:
-            search_sources, provider = _search_sources(prompt, settings=active)
-            verified_sources: list[AstraWebSource] = []
-            verified_count = 0
-            for source in search_sources:
-                if verified_count < min(3, active.astra_web_max_pages):
-                    try:
-                        page, _ = _fetch_one(source.url, settings=active)
-                    except AstraWebError:
-                        verified_sources.append(source)
-                    else:
-                        verified_sources.append(page)
-                        verified_count += 1
-                else:
+    research_mode = mode_family(mode) == "research"
+    if research_mode or (not direct_urls and research_language):
+        queries = research_query_plan(
+            prompt,
+            mode=mode,
+            max_queries=3 if is_deep_research_mode(mode) else 1,
+        ) or [prompt]
+        aggregate_search_sources: list[AstraWebSource] = []
+        search_seen: set[str] = set()
+        errors: list[str] = []
+        for query in queries:
+            try:
+                query_sources, query_provider = _search_sources(query, settings=active)
+            except WebSearchProviderError as exc:
+                errors.append(str(exc))
+                continue
+            query_count += 1
+            if query_provider and provider is None:
+                provider = query_provider
+            for source in query_sources:
+                key = source.url or f"{source.title}:{source.excerpt[:120]}"
+                if key in search_seen:
+                    continue
+                search_seen.add(key)
+                aggregate_search_sources.append(source)
+
+        verified_sources: list[AstraWebSource] = []
+        verified_count = 0
+        verification_cap = min(active.astra_web_max_pages, 5 if is_deep_research_mode(mode) else 3)
+        for source in aggregate_search_sources:
+            if verified_count < verification_cap and source.url:
+                try:
+                    page, _ = _fetch_one(source.url, settings=active)
+                except AstraWebError:
                     verified_sources.append(source)
-            sources.extend(verified_sources)
-            searched = bool(search_sources)
-        except WebSearchProviderError as exc:
-            sources.append(AstraWebSource(title="Web search note", url="", excerpt=str(exc), source_type="web_error"))
+                else:
+                    verified_sources.append(page)
+                    verified_count += 1
+            else:
+                verified_sources.append(source)
+        sources.extend(verified_sources)
+        searched = bool(aggregate_search_sources)
+        if not aggregate_search_sources and errors:
+            sources.append(AstraWebSource(title="Web search note", url="", excerpt=errors[-1][:600], source_type="web_error"))
 
     deduped: list[AstraWebSource] = []
     seen: set[str] = set()
@@ -317,4 +344,5 @@ def build_astra_web_context(prompt: str, *, mode: str, settings: Settings | None
         provider=provider,
         searched=searched,
         crawled_pages=sum(1 for item in deduped if item.source_type == "web_page"),
+        query_count=query_count,
     )

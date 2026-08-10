@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import AIWorkspaceConversation, Project
+from app.services.astra_final_core import mode_quality_preference
 from app.services.astra_memory import is_safe_memory_candidate
 
 PROJECT_ID_METADATA_KEY = "astra_project_id"
@@ -209,8 +210,15 @@ def semantic_task_type(*, capability: str, use_company_brain: bool) -> str:
     return "text.safe_analysis"
 
 
-def adaptive_quality_mode(*, capability: str, free_plan: bool, input_text: str) -> str:
+def adaptive_quality_mode(*, capability: str, free_plan: bool, input_text: str, mode: str = "smart") -> str:
     if free_plan:
+        return "balanced"
+    preference = mode_quality_preference(mode)
+    if preference == "fast":
+        return "fast" if len(input_text or "") <= 1600 else "balanced"
+    if preference == "max":
+        return "max"
+    if preference == "balanced":
         return "balanced"
     if capability in _HEAVY_CAPABILITIES:
         return "max"

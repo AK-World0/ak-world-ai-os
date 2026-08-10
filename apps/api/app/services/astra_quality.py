@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.astra_final_core import mode_family, normalize_agent_mode
+
 
 @dataclass(frozen=True)
 class AstraQualityAssessment:
@@ -182,7 +184,7 @@ def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart")
 
 def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
     value = " ".join((text or "").split())
-    if capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
+    if capability in _COMPLEX_CAPABILITIES or mode_family(mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
         return (
             "Match the depth to the task. For technical, research, coding or project work, be complete and practical, "
             "but do not repeat the request, pad the answer, or add unrelated sections. "
@@ -215,7 +217,7 @@ def adaptive_output_token_limit(
     blueprint_only: bool = False,
 ) -> int:
     maximum = max(128, int(configured_max))
-    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"}:
+    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode_family(mode) in {"research", "coding", "business"}:
         return maximum
     if _DETAIL_REQUEST_RE.search(text or ""):
         return maximum
@@ -252,12 +254,13 @@ def request_keywords(text: str) -> tuple[str, ...]:
 
 def classify_public_capability(text: str, mode: str = "smart") -> str:
     value = (text or "").casefold()
-    normalized_mode = (mode or "smart").casefold()
-    if normalized_mode == "coding" or re.search(r"\b(code|coding|python|javascript|typescript|php|html|css|api|debug|bug|script|sql)\b", value):
+    normalized_mode = normalize_agent_mode(mode)
+    family = mode_family(normalized_mode)
+    if family == "coding" or re.search(r"\b(code|coding|python|javascript|typescript|php|html|css|api|debug|bug|script|sql)\b", value):
         return "software_builder"
-    if normalized_mode == "research" or re.search(r"\b(research|compare|sources?|latest|market analysis|competitor|evidence)\b", value):
+    if family == "research" or re.search(r"\b(research|compare|sources?|latest|market analysis|competitor|evidence)\b", value):
         return "research"
-    if normalized_mode == "business" or re.search(r"\b(business|company|crm|lead|sales|marketing|finance|employee|workflow|operations)\b", value):
+    if family == "business" or re.search(r"\b(business|company|crm|lead|sales|marketing|finance|employee|workflow|operations)\b", value):
         return "company_ops"
     if re.search(r"\b(poster|banner|logo|graphic|design|social post|thumbnail|flyer|image|picture|pic|photo|photograph|tasveer|tasvir|tasweer)\b", value):
         return "image"

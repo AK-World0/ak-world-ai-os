@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.models import AIExecution, AIProvider, AIUsageLedger, AIWorkspaceMessage, User
 from app.services.astra_attachments import current_plan_code
+from app.services.astra_final_core import mode_family
 
 UsageCategory = Literal["text", "website", "file", "image"]
 
@@ -194,7 +195,7 @@ def is_heavy_free_request(*, content: str, mode: str, attachment_count: int, use
         r"\bcomplete bana(o|do|kar)\b",
         r"\bsaara code\b",
     )
-    research_without_direct_url = mode == "research" and not re.search(r"https?://", content or "", re.IGNORECASE)
+    research_without_direct_url = mode_family(mode) == "research" and not re.search(r"https?://", content or "", re.IGNORECASE)
     return bool(
         research_without_direct_url
         or attachment_count > 1
