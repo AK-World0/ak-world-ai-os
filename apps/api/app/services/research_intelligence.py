@@ -327,6 +327,10 @@ _PRESENTATION_ONLY_QUALITY_REASONS = {
     "answer_too_verbose_for_simple_request",
     "report_format_for_simple_request",
     "unnecessary_follow_up_question",
+    "lightweight_chat_too_verbose",
+    "lightweight_chat_report_format",
+    "canned_lightweight_reply",
+    "dense_idea_paragraph",
 }
 
 
@@ -1985,7 +1989,14 @@ def execute_workspace_turn(
             source_count=len(context_output_data.get("astra_web_sources") or []),
         )
         excluded_provider_keys = {provider.provider_key}
-        max_quality_attempts = 2 if lightweight_turn else 3
+        best_answer = answer
+        best_truncated = truncated
+        best_execution = execution
+        best_model = model
+        best_provider = provider
+        best_segments = list(continuation_executions)
+        best_assessment = quality_assessment
+        max_quality_attempts = 1 if lightweight_turn else 3
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
@@ -2081,6 +2092,20 @@ def execute_workspace_turn(
                 capability=capability,
                 source_count=len(context_output_data.get("astra_web_sources") or []),
             )
+            retry_preservable = _can_preserve_quality_draft(retry_answer, retry_assessment.reasons)
+            best_preservable = _can_preserve_quality_draft(best_answer, best_assessment.reasons)
+            if (
+                retry_assessment.passed
+                or (retry_preservable and not best_preservable)
+                or (retry_preservable == best_preservable and retry_assessment.score > best_assessment.score)
+            ):
+                best_answer = retry_answer
+                best_truncated = retry_truncated
+                best_execution = retry_execution
+                best_model = retry_model
+                best_provider = retry_provider
+                best_segments = list(retry_segments)
+                best_assessment = retry_assessment
             aggregate_total_tokens += retry_tokens
             aggregate_cost_microusd += retry_cost
             continuation_executions.extend(retry_segments)
@@ -2255,26 +2280,31 @@ def execute_workspace_turn(
                 quality_override = True
                 truncated = False
             else:
-                # Internal QA language is never customer-facing. If all repair
-                # attempts fail, keep the fallback natural and non-technical.
-                if lightweight_turn and language == "roman_ur":
-                    answer = "Haan yaar 🙂 main yahin hoon. Bolo, kya scene hai?"
-                elif lightweight_turn and language == "ur":
-                    answer = "جی 🙂 میں یہیں ہوں۔ بتائیں، کیا بات ہے؟"
-                elif lightweight_turn and language == "hi":
-                    answer = "हाँ 🙂 मैं यहीं हूँ। बताओ, क्या बात है?"
-                elif lightweight_turn and language == "en":
-                    answer = "Hey 🙂 I’m here. What’s up?"
-                elif language == "roman_ur":
-                    answer = "Yaar, yeh jawab theek se complete nahi hua. Dobara bhej dein—main seedha isi baat ko pakar kar jawab dunga."
-                elif language == "ur":
-                    answer = "یہ جواب ٹھیک طرح مکمل نہیں ہوا۔ دوبارہ بھیج دیں—میں اسی بات کا سیدھا جواب دوں گا۔"
-                elif language == "hi":
-                    answer = "यह जवाब ठीक से पूरा नहीं हुआ। दोबारा भेज दें—मैं इसी बात का सीधा जवाब दूँगा।"
+                # Never throw away a usable customer answer and replace it with a
+                # generic "send it again" failure. Prefer the best substantive
+                # presentation-safe draft produced during this turn.
+                if _can_preserve_quality_draft(best_answer, best_assessment.reasons):
+                    answer = best_answer
+                    truncated = best_truncated
+                    execution = best_execution
+                    model = best_model
+                    provider = best_provider
+                    continuation_executions = best_segments
+                    quality_assessment = best_assessment
+                    quality_override = True
                 else:
-                    answer = "That reply did not finish cleanly. Please send it again and I’ll answer the same request directly."
-                quality_override = True
-                truncated = False
+                    # A hard semantic/safety mismatch should remain transparent,
+                    # but the customer must not be told to resend the same request.
+                    if language == "roman_ur":
+                        answer = "Yaar, main is request ka theek jawab abhi complete nahi kar saka. Tumhari baat yahin hai—dobara likhne ki zarurat nahi."
+                    elif language == "ur":
+                        answer = "میں اس درخواست کا درست جواب ابھی مکمل نہیں کر سکا۔ آپ کی بات محفوظ ہے؛ اسے دوبارہ لکھنے کی ضرورت نہیں۔"
+                    elif language == "hi":
+                        answer = "मैं इस अनुरोध का सही जवाब अभी पूरा नहीं कर सका। आपकी बात यहीं सुरक्षित है; इसे दोबारा लिखने की ज़रूरत नहीं।"
+                    else:
+                        answer = "I couldn’t complete this answer cleanly, but your request is preserved here—you do not need to send it again."
+                    quality_override = True
+                    truncated = False
             quality_assessment = assess_public_answer(
                 request=content,
                 answer=answer,

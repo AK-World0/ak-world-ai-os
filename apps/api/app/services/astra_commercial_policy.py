@@ -111,12 +111,12 @@ def detect_language(text: str) -> str:
         "dain", "dein", "dena", "ham", "hum", "hamara", "hamari", "hai", "hain", "hy", "ho",
         "hoga", "hogi", "hua", "hui", "iska", "iske", "isko", "ka", "kar", "karein", "karna",
         "karo", "krdo", "kro", "kaise", "kese", "kesy", "kahan", "kia", "kiya", "kya", "lekin",
-        "main", "mein", "mera", "meri", "mje", "mjhy", "mujhe", "na", "nahi", "nai", "ne", "ni",
+        "main", "mein", "mera", "meri", "meje", "mje", "mjhy", "mujhe", "na", "nahi", "nai", "ne", "ni",
         "ny", "par", "pe", "per", "phir", "pocha", "poocha", "rha", "rhe", "rhi", "rhy", "roman",
         "samajh", "smjh", "sahi", "sath", "se", "sunu", "sunao", "theek", "tha", "thi", "thay",
         "to", "tu", "urdu", "wala", "wali", "wo", "woh", "ye", "yeh", "yar", "yaar", "yrr",
         "zara", "zyada", "kam", "konsa", "kon", "chahta", "chahti", "chahte", "banani", "banao",
-        "bnana", "bnani", "bnao", "websit",
+        "banvani", "banwani", "banwana", "bnana", "bnani", "bnwani", "bnwana", "bnao", "websit",
     }
     tokens = re.findall(r"[a-z]+", value)
     matches = sum(1 for token in tokens if token in roman_words)
@@ -126,7 +126,11 @@ def detect_language(text: str) -> str:
 
     # Preserve strong explicit/localized paths without misclassifying every
     # Arabic-script or Devanagari language as Urdu/Hindi.
-    if re.search(r"[\u0600-\u06ff]", value) and re.search(r"(?:\b(?:urdu|aap|hai)\b|اردو|آپ|ہے|ہیں|کیا|میں)", value, re.I):
+    if re.search(r"[\u0600-\u06ff]", value) and re.search(
+        r"(?:\b(?:urdu|aap|hai)\b|اردو|آپ|ہے|ہیں|کیا|میں|مجھے|اچھی|ویب|سائٹ|آئیڈیا|دو|بناؤ|بنانی|کاروبار|کمپنی)",
+        value,
+        re.I,
+    ):
         return "ur"
     if re.search(r"[\u0900-\u097f]", value) and re.search(r"(?:हिंदी|आप|है|हैं|क्या|मुझे|मैं)", value):
         return "hi"

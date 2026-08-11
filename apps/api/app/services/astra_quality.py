@@ -133,8 +133,10 @@ _SAFE_CAPABILITY_REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 _INTENT_TOKEN_NORMALIZATION = {
-    "mje": "mujhe", "mjhy": "mujhe", "muje": "mujhe", "hy": "hai", "yr": "yaar",
+    "meje": "mujhe", "mje": "mujhe", "mjhy": "mujhe", "muje": "mujhe", "hy": "hai", "yr": "yaar",
     "yar": "yaar", "yrr": "yaar", "chahye": "chahiye", "chye": "chahiye",
+    "banvani": "banao", "banwani": "banao", "banwana": "banao",
+    "bnwani": "banao", "bnwana": "banao", "bnvani": "banao",
     "bnana": "banao", "bnani": "banao", "bnao": "banao", "bnado": "banao",
     "krdo": "karo", "kro": "karo", "smjh": "samajh", "websit": "website",
     "webste": "website", "webst": "website", "plz": "please",
@@ -162,6 +164,11 @@ _CANNED_LIGHTWEIGHT_RE = re.compile(
     r"(?:how can i (?:assist|help)(?: you)?|what can i (?:assist|help) with|"
     r"tumhe kya chahiye|kya kar sakta hoon|kaise madad kar sakta hoon|"
     r"main aapki kya madad kar sakta hoon)",
+    re.IGNORECASE,
+)
+_IDEA_REQUEST_RE = re.compile(
+    r"(?:\b(?:idea|ideas|suggest|suggestion|concept|inspiration|khayal|soch)\b|"
+    r"آئیڈیا|خیال|تجویز|विचार|आइडिया|idea|idée|idee|idea|идея|想法|アイデア|아이디어)",
     re.IGNORECASE,
 )
 
@@ -249,6 +256,25 @@ def preferred_language_for_turn(*, text: str, detected: str, conversation_metada
 
 
 def deterministic_control_reply(text: str, language: str) -> str | None:
+    normalized = normalize_intent_text(text)
+    if _LIGHTWEIGHT_SOCIAL_RE.fullmatch(normalized):
+        if language == "roman_ur":
+            return "Alhamdulillah yaar, main theek hoon 😄 Tum sunao?"
+        if language == "ur":
+            return "الحمدللہ 🙂 میں ٹھیک ہوں، آپ سنائیں؟"
+        if language == "hi":
+            return "मैं बढ़िया हूँ 🙂 तुम सुनाओ?"
+        if language == "en":
+            return "I’m doing well 🙂 How about you?"
+    if _LIGHTWEIGHT_GREETING_RE.fullmatch(normalized):
+        if language == "roman_ur":
+            return "Salam yaar 🙂 achha laga tum aaye."
+        if language == "ur":
+            return "السلام علیکم 🙂 اچھا لگا آپ آئے۔"
+        if language == "hi":
+            return "नमस्ते 🙂 अच्छा लगा आप आए।"
+        if language == "en":
+            return "Hey 🙂 Good to see you!"
     if is_style_only_request(text):
         if language == "roman_ur":
             return "Bilkul, ab se main Roman Urdu mein seedha aur natural jawab dunga."
@@ -286,6 +312,12 @@ def response_style_instruction(*, text: str, language: str, capability: str, mod
             "This is lightweight conversation, not a task. Reply immediately in one short, warm, natural sentence. "
             "Mirror the user's language, script and conversational style. Do not sound like a search result, support bot, report, or formal assistant script. "
             "Do not add headings, bullets, a capability list, or a generic 'How can I help?' unless the user's message genuinely calls for it. "
+        )
+    if capability == "chat" and _WEBSITE_TERMS_RE.search(normalize_intent_text(value)) and _IDEA_REQUEST_RE.search(value):
+        return (
+            "The user is asking for website ideas, not a website build. Give the requested number of ideas only. "
+            "If they ask for one idea, give one strong idea in roughly 2 to 4 short conversational sentences. "
+            "Keep it practical and friendly; do not turn it into a dense business report, long feature inventory, or code/build workflow. "
         )
     if capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
         return (
@@ -471,7 +503,11 @@ def assess_public_answer(
             reasons.append("lightweight_chat_too_verbose")
         if re.search(r"(?m)^#{1,4}\s+|^[-*]\s+|^\d+[.)]\s+", answer_value):
             reasons.append("lightweight_chat_report_format")
-        if _CANNED_LIGHTWEIGHT_RE.search(answer_value):
+        if _CANNED_LIGHTWEIGHT_RE.search(answer_value) or re.fullmatch(
+            r"(?:hi|hello|hey)(?:\s+there)?[!. 🙂👋]*",
+            answer_value,
+            re.IGNORECASE,
+        ):
             reasons.append("canned_lightweight_reply")
         if language == "roman_ur":
             roman_answer_tokens = set(latin_tokens(answer_value))
@@ -532,9 +568,12 @@ def assess_public_answer(
     if simple_request:
         heading_count = len(re.findall(r"(?m)^#{1,4}\s+", answer_value))
         has_markdown_table = bool(re.search(r"(?m)^\s*\|?.+\|.+\n\s*\|?\s*:?-{3,}", answer_value))
-        maximum_words = 220 if _HIGH_RISK_RE.search(request_value) else 160
+        idea_request = bool(_IDEA_REQUEST_RE.search(request_value))
+        maximum_words = 220 if _HIGH_RISK_RE.search(request_value) else 90 if idea_request else 120
         if answer_word_count > maximum_words:
             reasons.append("answer_too_verbose_for_simple_request")
+        if idea_request and answer_word_count > 75 and "\n" not in answer_value:
+            reasons.append("dense_idea_paragraph")
         if heading_count >= 2 or has_markdown_table:
             reasons.append("report_format_for_simple_request")
         if answer_value.rstrip().endswith("?") and not request_may_need_clarification(request_value):
