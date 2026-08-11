@@ -2318,14 +2318,14 @@
   top: 82px;
   z-index: 80;
   display: grid;
-  width: min(430px, calc(100vw - 32px));
+  width: min(360px, calc(100vw - 32px));
   grid-template-columns: auto 1fr auto;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
   border: 1px solid #dfd6cc;
-  border-radius: 16px;
+  border-radius: 13px;
   background: rgba(255, 254, 251, 0.98);
-  padding: 15px 16px;
+  padding: 10px 12px;
   box-shadow: 0 18px 48px rgba(48, 39, 31, 0.18);
   backdrop-filter: blur(12px);
   animation: astraUpgradeToastIn 180ms ease-out;
@@ -2345,14 +2345,14 @@
 .upgradeToast p {
   margin: 4px 0 0;
   color: #71695f;
-  font-size: 10.5px;
-  line-height: 1.55;
+  font-size: 9.5px;
+  line-height: 1.4;
 }
 
 .upgradeToastIcon {
   display: inline-flex;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   align-items: center;
   justify-content: center;
   border-radius: 10px;

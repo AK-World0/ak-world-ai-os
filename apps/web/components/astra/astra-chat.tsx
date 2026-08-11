@@ -863,6 +863,14 @@ function detectUiLanguage(value: string): string {
   return "en";
 }
 
+function isLightweightUiPrompt(value: string): boolean {
+  const text = value.trim().toLowerCase();
+  if (!text) return false;
+  if (/https?:\/\//i.test(text)) return false;
+  if (/\b(?:website|app|software|project|zip|pdf|build|create|make|research|search|code|debug|fix|write|draft|banao|bnao|karo|krdo|batao)\b/i.test(text)) return false;
+  return (text.match(/\S+/g) ?? []).length <= 4;
+}
+
 function upgradeToastTitle(language: string, tier: UpgradeToast["tier"]): string {
   const key = language === "roman_ur" ? "roman_ur" : language === "ur" ? "ur" : language === "hi" ? "hi" : "en";
   const titles = {
@@ -931,6 +939,8 @@ export function AstraChat() {
   const [streamingText, setStreamingText] = useState("");
   const [stoppingGeneration, setStoppingGeneration] = useState(false);
   const [responseFinalized, setResponseFinalized] = useState(false);
+  const [showGenerationIndicator, setShowGenerationIndicator] = useState(false);
+  const [lightweightTurnActive, setLightweightTurnActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
@@ -948,6 +958,7 @@ export function AstraChat() {
   const activeRunIdRef = useRef<string | null>(null);
   const activeTurnKeyRef = useRef<string | null>(null);
   const runPollRef = useRef<number | null>(null);
+  const generationIndicatorTimerRef = useRef<number | null>(null);
   const streamingTextRef = useRef("");
   const conversationIdRef = useRef<string | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
@@ -969,6 +980,12 @@ export function AstraChat() {
 
     return () => window.clearTimeout(timer);
   }, []);
+
+  useEffect(() => {
+    if (!upgradeToast) return;
+    const timer = window.setTimeout(() => setUpgradeToast(null), 8_000);
+    return () => window.clearTimeout(timer);
+  }, [upgradeToast]);
 
   const loadConversations = useCallback(async (workspaceSlug: string) => {
     const items = await fetchJson<ConversationSummary[]>(
@@ -1335,6 +1352,14 @@ export function AstraChat() {
       }]);
     }
     setComposer("");
+    const lightweightUiTurn = isLightweightUiPrompt(input);
+    setLightweightTurnActive(lightweightUiTurn);
+    setShowGenerationIndicator(false);
+    if (generationIndicatorTimerRef.current != null) window.clearTimeout(generationIndicatorTimerRef.current);
+    generationIndicatorTimerRef.current = window.setTimeout(
+      () => setShowGenerationIndicator(true),
+      lightweightUiTurn ? 450 : 140,
+    );
     setSending(true);
     setStoppingGeneration(false);
     setResponseFinalized(false);
@@ -1441,6 +1466,12 @@ export function AstraChat() {
       if (activeTurnKeyRef.current === clientTurnKey) activeTurnKeyRef.current = null;
       activeRunIdRef.current = null;
       stopRunPolling();
+      if (generationIndicatorTimerRef.current != null) {
+        window.clearTimeout(generationIndicatorTimerRef.current);
+        generationIndicatorTimerRef.current = null;
+      }
+      setShowGenerationIndicator(false);
+      setLightweightTurnActive(false);
       setSending(false);
       setStoppingGeneration(false);
       setResponseFinalized(false);
@@ -2699,11 +2730,11 @@ export function AstraChat() {
                     {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraGeneratedAsset metadata={message.metadata} workspaceSlug={account?.workspace.slug} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
-                {sending && !responseFinalized ? <article className={styles.assistantMessage}>
+                {sending && !responseFinalized && showGenerationIndicator ? <article className={styles.assistantMessage}>
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b><small>{publicRunStatus(runEvents)}</small></div></div>
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{lightweightTurnActive ? "Thinking…" : "Working…"}</b>{lightweightTurnActive ? null : <small>{publicRunStatus(runEvents)}</small>}</div></div>
                     {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>

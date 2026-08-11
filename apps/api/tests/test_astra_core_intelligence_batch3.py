@@ -39,7 +39,7 @@ def test_semantic_task_mapping_uses_governed_gateway_policies() -> None:
 def test_adaptive_quality_mode_reserves_max_for_paid_serious_work() -> None:
     assert adaptive_quality_mode(capability="software_builder", free_plan=False, input_text="Build this") == "max"
     assert adaptive_quality_mode(capability="research", free_plan=False, input_text="Compare evidence") == "max"
-    assert adaptive_quality_mode(capability="chat", free_plan=True, input_text="Hi") == "balanced"
+    assert adaptive_quality_mode(capability="chat", free_plan=True, input_text="Hi") == "fast"
     assert adaptive_quality_mode(capability="chat", free_plan=False, input_text="Hi") == "fast"
 
 

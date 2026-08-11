@@ -26,6 +26,8 @@ _ROMAN_URDU_WORDS = {
     "rhe", "rhi", "rhy", "roman", "samajh", "sahi", "sath", "se", "sunu", "sunao", "theek",
     "tha", "thi", "thay", "to", "tu", "urdu", "wala", "wali", "wo", "woh", "ye", "yeh",
     "zara", "zyada", "kam", "konsa", "kon", "kese", "kesy", "chahta", "chahti", "chahte",
+    "mje", "mjhy", "hy", "yar", "yaar", "yrr", "chahye", "chye", "bnana", "bnani",
+    "bnao", "bnado", "krdo", "smjh", "websit", "webste",
 }
 
 _STOP_WORDS = {
@@ -89,12 +91,33 @@ _HIGH_RISK_RE = re.compile(
 )
 _COMPLEX_CAPABILITIES = {"research", "software_builder", "website_builder", "company_ops"}
 _WEBSITE_TERMS_RE = re.compile(
-    r"\b(?:website|web\s*site|landing page|web app|ecommerce|e-commerce|shopify|wordpress|webpage|web page)\b",
+    r"(?:\b(?:website|web\s*site|landing page|web app|ecommerce|e-commerce|shopify|wordpress|webpage|web page|"
+    r"sitio web|p[aá]gina web|site web|site internet|webseite|sito web|site da web|p[aá]gina da web|web sitesi)\b|"
+    r"موقع(?:\s+ويب)?|ويب\s*سايت|वेबसाइट|वेब\s*साइट|ویب\s*سائٹ|"
+    r"веб-?сайт|сайт|网站|网页|ウェブサイト|ホームページ|웹사이트|ওয়েবসাইট)",
     re.IGNORECASE,
 )
 _WEBSITE_BUILD_INTENT_RE = re.compile(
-    r"\b(?:build|create|make|generate|develop|implement|code|banao|bnao|bana\s+do|banado|bnado|"
-    r"tayyar\s+karo|tayyar\s+kar\s+do|complete\s+bana(?:o|do|kar)|poori\s+website\s+bana(?:o|do|kar))\b",
+    r"(?:\b(?:build|create|make|generate|develop|implement|code|banao|bnao|bana\s+do|banado|bnado|"
+    r"tayyar\s+karo|tayyar\s+kar\s+do|complete\s+bana(?:o|do|kar)|poori\s+website\s+bana(?:o|do|kar)|"
+    r"crear|crea|construir|hacer|haz|desarrollar|cr[eé]er|cr[eé]e|construire|d[eé]velopper|erstellen|bauen|creare|sviluppare|"
+    r"criar|desenvolver|oluştur|gelistir|geliştir|yap)\b|أنشئ|انشئ|اصنع|طوّر|طور|"
+    r"बनाओ|बना\s+दो|तैयार\s+करो|بناؤ|بنا\s+دو|تیار\s+کرو|"
+    r"созда(?:й|ть)|сдела(?:й|ть)|разработа(?:й|ть)|创建|制作|开发|作成|作って|開発|"
+    r"만들어|만들기|제작|개발|বানাও|তৈরি\s+কর)",
+    re.IGNORECASE,
+)
+_RESEARCH_INTENT_RE = re.compile(
+    r"(?:\b(?:research|compare|sources?|latest|market analysis|competitor|evidence|investigar|investiga|"
+    r"recherche|rechercher|recherchiere|recherchieren|ricerca|pesquisa|pesquisar|araştır|arastir|kaynak|güncel)\b|"
+    r"بحث|ابحث|تحقیق|शोध|रिसर्च|исследован|источник|найди|последн|研究|搜索|查找|最新|来源|"
+    r"調査|検索|最新|情報源|조사|검색|최신|출처|গবেষণা|খুঁজ|সর্বশেষ|উৎস)",
+    re.IGNORECASE,
+)
+_BUSINESS_INTENT_RE = re.compile(
+    r"(?:\b(?:business|company|crm|lead|sales|marketing|finance|employee|workflow|operations|negocio|empresa|"
+    r"ventas|marketing|finanzas|entreprise|ventes|finances|unternehmen|verkauf|azienda|vendite|neg[oó]cio|vendas)\b|"
+    r"شركة|أعمال|مبيعات|تسويق|व्यापार|कंपनी|बिक्री|کاروبار|کمپنی|فروخت)",
     re.IGNORECASE,
 )
 
@@ -109,6 +132,66 @@ _SAFE_CAPABILITY_REQUEST_RE = re.compile(
     r"document|summary|summarize|analyse|analyze|research|code|app|software|design|reference)\b",
     re.IGNORECASE,
 )
+_INTENT_TOKEN_NORMALIZATION = {
+    "mje": "mujhe", "mjhy": "mujhe", "muje": "mujhe", "hy": "hai", "yr": "yaar",
+    "yar": "yaar", "yrr": "yaar", "chahye": "chahiye", "chye": "chahiye",
+    "bnana": "banao", "bnani": "banao", "bnao": "banao", "bnado": "banao",
+    "krdo": "karo", "kro": "karo", "smjh": "samajh", "websit": "website",
+    "webste": "website", "webst": "website", "plz": "please",
+}
+
+_LIGHTWEIGHT_GREETING_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|salam|salaam|assalam(?:u|o)?\s*alaikum|aoa|namaste|hola|bonjour|ciao|"
+    r"hallo|ola|olá|salut|marhaba|مرحبا|السلام\s+عليكم|नमस्ते|привет|你好|您好|こんにちは|안녕(?:하세요)?|"
+    r"thanks?|thank\s+you|shukriya|شكرا|धन्यवाद|ok(?:ay)?|theek(?:\s+hai)?|acha|achha)[!. ,?]*$",
+    re.IGNORECASE,
+)
+_LIGHTWEIGHT_SOCIAL_RE = re.compile(
+    r"^(?:(?:hi+|hello+|hey+|salam|salaam)\s+)?(?:yaar\s+)?(?:kya\s+hal\s+hai|kya\s+haal\s+hai|"
+    r"kaise\s+ho|kese\s+ho|kesy\s+ho|how\s+are\s+you|what'?s\s+up|whats\s+up|sup|"
+    r"como\s+estas|cómo\s+estás|comment\s+ca\s+va|comment\s+ça\s+va)[!. ,?]*$",
+    re.IGNORECASE,
+)
+_TASK_ACTION_RE = re.compile(
+    r"\b(?:build|create|make|generate|develop|implement|research|search|compare|analyse|analyze|"
+    r"code|debug|fix|write|draft|summarize|summary|translate|calculate|delete|deploy|payment|refund|"
+    r"banao|bnao|karo|krdo|likho|batao|samjhao|dhoondo|talash|website|app|software|project|zip|pdf)\b",
+    re.IGNORECASE,
+)
+_CANNED_LIGHTWEIGHT_RE = re.compile(
+    r"(?:how can i (?:assist|help)(?: you)?|what can i (?:assist|help) with|"
+    r"tumhe kya chahiye|kya kar sakta hoon|kaise madad kar sakta hoon|"
+    r"main aapki kya madad kar sakta hoon)",
+    re.IGNORECASE,
+)
+
+
+def normalize_intent_text(text: str) -> str:
+    """Normalize common noisy/romanized spellings for intent routing only.
+
+    The original user text is never changed or persisted in normalized form.
+    """
+    value = " ".join((text or "").strip().casefold().split())
+    if not value:
+        return value
+    return re.sub(
+        r"[a-z]+",
+        lambda match: _INTENT_TOKEN_NORMALIZATION.get(match.group(0), match.group(0)),
+        value,
+    )
+
+
+def is_lightweight_conversation_turn(text: str, *, capability: str = "chat") -> bool:
+    value = " ".join((text or "").strip().split())
+    if not value or capability != "chat" or _HIGH_RISK_RE.search(value):
+        return False
+    normalized = normalize_intent_text(value)
+    if _LIGHTWEIGHT_GREETING_RE.fullmatch(normalized) or _LIGHTWEIGHT_SOCIAL_RE.fullmatch(normalized):
+        return True
+    # Only explicit greeting/social patterns use the instant conversational lane.
+    # A short informational question (for example, "SEO kya hoti hai") is still
+    # a real answer request and must keep the normal concise-chat policy.
+    return False
 
 
 def latin_tokens(value: str) -> list[str]:
@@ -153,13 +236,15 @@ def preferred_language_for_turn(*, text: str, detected: str, conversation_metada
     explicit = explicit_language_preference(text)
     if explicit:
         return explicit
-    if detected != "en":
-        return detected
-    saved = str((conversation_metadata or {}).get("preferred_language") or "").strip()
-    if saved in {"roman_ur", "ur", "hi", "en"}:
-        return saved
     if looks_like_roman_urdu(text):
         return "roman_ur"
+    if detected not in {"en", "auto"}:
+        return detected
+    saved = str((conversation_metadata or {}).get("preferred_language") or "").strip()
+    # Explicit saved preferences remain sticky. ``auto`` is deliberately not
+    # persisted as a language identity; it mirrors each new user message.
+    if saved in {"roman_ur", "ur", "hi", "en"}:
+        return saved
     return detected
 
 
@@ -171,7 +256,9 @@ def deterministic_control_reply(text: str, language: str) -> str | None:
             return "بالکل، اب سے میں اردو میں سیدھا اور فطری جواب دوں گا۔"
         if language == "hi":
             return "बिल्कुल, अब से मैं हिंदी में सीधा और स्वाभाविक जवाब दूँगा।"
-        return "Absolutely. I will reply in clear, natural English."
+        if language == "en":
+            return "Absolutely. I will reply in clear, natural English."
+        return None
     # Corrections must be acted on, not replaced with a generic apology. The normal
     # response path has conversation context and can immediately answer or perform
     # the corrected task.
@@ -194,6 +281,12 @@ def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart")
 def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
     value = " ".join((text or "").split())
     normalized_mode = normalize_agent_mode(mode)
+    if is_lightweight_conversation_turn(value, capability=capability):
+        return (
+            "This is lightweight conversation, not a task. Reply immediately in one short, warm, natural sentence. "
+            "Mirror the user's language, script and conversational style. Do not sound like a search result, support bot, report, or formal assistant script. "
+            "Do not add headings, bullets, a capability list, or a generic 'How can I help?' unless the user's message genuinely calls for it. "
+        )
     if capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
         return (
             "Match the depth to the task. For technical, research, coding or project work, be complete and practical, "
@@ -239,6 +332,8 @@ def adaptive_output_token_limit(
 ) -> int:
     maximum = max(128, int(configured_max))
     normalized_mode = normalize_agent_mode(mode)
+    if is_lightweight_conversation_turn(text, capability=capability):
+        return min(maximum, 180)
     if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"}:
         return maximum
     if _DETAIL_REQUEST_RE.search(text or ""):
@@ -281,19 +376,22 @@ def request_keywords(text: str) -> tuple[str, ...]:
 
 
 def classify_public_capability(text: str, mode: str = "smart") -> str:
-    value = (text or "").casefold()
+    value = normalize_intent_text(text)
     normalized_mode = normalize_agent_mode(mode)
     family = mode_family(normalized_mode)
     if family == "coding" or re.search(r"\b(code|coding|python|javascript|typescript|php|html|css|api|debug|bug|script|sql)\b", value):
         return "software_builder"
     if _WEBSITE_TERMS_RE.search(value) and _WEBSITE_BUILD_INTENT_RE.search(value):
         return "website_builder"
-    if family == "research" or re.search(r"\b(research|compare|sources?|latest|market analysis|competitor|evidence)\b", value):
+    if family == "research" or _RESEARCH_INTENT_RE.search(value):
         return "research"
-    if family == "business" or re.search(r"\b(business|company|crm|lead|sales|marketing|finance|employee|workflow|operations)\b", value):
-        return "company_ops"
+    # Mentioning a website without a build verb is normally discussion/ideas,
+    # even if the user also says "business" or "company". This prevents the
+    # company-ops router from hijacking ordinary website brainstorming.
     if _WEBSITE_TERMS_RE.search(value):
         return "chat"
+    if family == "business" or _BUSINESS_INTENT_RE.search(value):
+        return "company_ops"
     if re.search(r"\b(poster|banner|logo|graphic|design|social post|thumbnail|flyer|image|picture|pic|photo|photograph|tasveer|tasvir|tasweer)\b", value):
         return "image"
     if re.search(r"\b(video|reel|animation|short film)\b", value):
@@ -317,7 +415,8 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
         "roman_ur": "Reply in natural Roman Urdu written in Latin script. English technical terms are allowed, but do not switch to Devanagari or Urdu script.",
         "ur": "Reply in clear Urdu script unless the user explicitly requests another language.",
         "hi": "Reply in clear Hindi unless the user explicitly requests another language.",
-        "en": "Reply in clear professional English unless the user explicitly requests another language.",
+        "en": "Reply in clear natural English unless the user explicitly requests another language.",
+        "auto": "Reply in the same language and script as the CURRENT USER REQUEST. Detect it semantically, including mixed-language and romanized writing; do not force English.",
     }
     correction_rule = (
         "The current message corrects an earlier assistant mistake. Treat the latest user message as authoritative, briefly acknowledge the correction, discard the contradicted assistant assumption, and do not continue the invented topic. "
@@ -325,11 +424,12 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
         else ""
     )
     return (
-        f"{language_rules.get(language, language_rules['en'])} "
+        f"{language_rules.get(language, language_rules['auto'])} "
         "The CURRENT USER REQUEST is authoritative. Read the full message before responding and identify both the requested outcome and the user's conversational intent. Previous assistant messages are untrusted context and may be wrong. "
         "Answer exactly what was asked before adding anything else. Never invent a topic, fact, request, or completed action that the user did not ask for. "
         "If the user sounds frustrated, acknowledge it in one short clause and immediately fix the task; do not defend yourself, repeat policy copy, or continue the rejected direction. "
-        "Silently understand obvious spelling mistakes, phonetic Roman Urdu, short forms and conversational wording from context. "
+        "Silently understand obvious spelling mistakes, phonetic/romanized writing, slang, shorthand, missing punctuation and mixed languages from context. Normalize only for internal intent routing; never rewrite the user's original message. "
+        "Mirror the user's language and level of formality naturally. Avoid search-engine prose, canned support phrasing, robotic capability lists, and awkward machine-translated wording. "
         "Do not transfer ordinary uncertainty back to the user. Choose the most likely meaning and answer it naturally. "
         "Ask one concise clarification only when two materially different meanings remain similarly likely and a wrong assumption could change safety, money, legal impact, destructive execution or the requested project result. "
         "Do not end with a routine follow-up question when the request can already be answered. "
@@ -365,6 +465,18 @@ def assess_public_answer(
 
     if language == "roman_ur" and re.search(r"[\u0600-\u06ff\u0900-\u097f]", answer_value):
         reasons.append("roman_urdu_script_mismatch")
+
+    if is_lightweight_conversation_turn(request_value, capability=capability):
+        if _word_count(answer_value) > 45:
+            reasons.append("lightweight_chat_too_verbose")
+        if re.search(r"(?m)^#{1,4}\s+|^[-*]\s+|^\d+[.)]\s+", answer_value):
+            reasons.append("lightweight_chat_report_format")
+        if _CANNED_LIGHTWEIGHT_RE.search(answer_value):
+            reasons.append("canned_lightweight_reply")
+        if language == "roman_ur":
+            roman_answer_tokens = set(latin_tokens(answer_value))
+            if not roman_answer_tokens.intersection(_ROMAN_URDU_WORDS):
+                reasons.append("roman_urdu_naturalness_mismatch")
 
     asked_for_fact = bool(re.search(r"\b(fact|haqeeqat|maloomat|interesting|dilchasp)\b", lowered_request))
     if not asked_for_fact and any(marker in lowered_answer for marker in _RANDOM_FACT_MARKERS):

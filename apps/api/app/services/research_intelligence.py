@@ -71,6 +71,7 @@ from app.services.astra_quality import (
     deterministic_control_reply,
     explicit_language_preference,
     is_correction_message,
+    is_lightweight_conversation_turn,
     is_unhelpful_capability_refusal,
     preferred_language_for_turn,
     quality_instruction,
@@ -1255,13 +1256,31 @@ def execute_workspace_turn(
         and not explicit_image_request
         and (turn_metadata.get("free_project_milestone") or free_reference_preview_requested)
     )
-    blueprint_only = False
+    # Free heavy/project work returns a useful milestone/preview instead of trying
+    # to impersonate paid completion. This also gives quality fallback a safe,
+    # customer-facing preview path rather than exposing internal QA wording.
+    blueprint_only = milestone_mode
+    lightweight_turn = bool(
+        is_astra
+        and not attachment_ids
+        and not use_company_brain
+        and mode in {"smart", "smart_fast"}
+        and is_lightweight_conversation_turn(content, capability=capability)
+    )
+    if lightweight_turn:
+        quality_mode = "fast"
+        quality_plan = build_agent_execution_plan(
+            capability=capability,
+            quality_mode=quality_mode,
+            input_text=content,
+        )
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
         "astra_capability": capability,
         "astra_correction_detected": correction,
         "astra_quality_mode": quality_mode,
+        "astra_lightweight_conversation": lightweight_turn,
         "astra_usage_category": (
             "image"
             if image_generation_requested
@@ -1586,6 +1605,7 @@ def execute_workspace_turn(
         blueprint_instruction = milestone_instruction(language) + " "
     include_specialist_plan = bool(
         is_astra
+        and not lightweight_turn
         and (
             capability in {"research", "software_builder", "website_builder", "company_ops"}
             or mode_family(mode) in {"research", "coding", "business"}
@@ -1664,7 +1684,12 @@ def execute_workspace_turn(
         "files_analyze": "Analyzing the supplied files",
         "business": "Applying business analysis",
     }
-    emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Thinking through your request"), category=mode)
+    emit_run_event(
+        run_id,
+        code="model_generation",
+        label=("Responding" if lightweight_turn else mode_labels.get(mode, "Thinking through your request")),
+        category=("conversation" if lightweight_turn else mode),
+    )
 
     root_publisher = RunTextPublisher(run_id)
     try:
@@ -1960,7 +1985,7 @@ def execute_workspace_turn(
             source_count=len(context_output_data.get("astra_web_sources") or []),
         )
         excluded_provider_keys = {provider.provider_key}
-        max_quality_attempts = 3
+        max_quality_attempts = 2 if lightweight_turn else 3
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
@@ -2070,12 +2095,16 @@ def execute_workspace_turn(
                 break
             quality_assessment = retry_assessment
 
-        if quality_assessment.passed and should_run_independent_quality_judge(
+        if (
+            quality_assessment.passed
+            and not lightweight_turn
+            and should_run_independent_quality_judge(
             free_plan=free_plan,
             quality_mode=quality_mode,
             capability=capability,
             asset_rendered=asset_rendered,
             milestone_mode=milestone_mode,
+            )
         ):
             quality_judge_ran = True
             emit_run_event(
@@ -2226,14 +2255,24 @@ def execute_workspace_turn(
                 quality_override = True
                 truncated = False
             else:
-                if language == "roman_ur":
-                    answer = "Is response ko quality check mein issue mila, is liye main galat ya adhoora result show nahi kar raha. Dobara try karein; main is dafa seedha aur mukhtasar jawab dunga."
+                # Internal QA language is never customer-facing. If all repair
+                # attempts fail, keep the fallback natural and non-technical.
+                if lightweight_turn and language == "roman_ur":
+                    answer = "Haan yaar 🙂 main yahin hoon. Bolo, kya scene hai?"
+                elif lightweight_turn and language == "ur":
+                    answer = "جی 🙂 میں یہیں ہوں۔ بتائیں، کیا بات ہے؟"
+                elif lightweight_turn and language == "hi":
+                    answer = "हाँ 🙂 मैं यहीं हूँ। बताओ, क्या बात है?"
+                elif lightweight_turn and language == "en":
+                    answer = "Hey 🙂 I’m here. What’s up?"
+                elif language == "roman_ur":
+                    answer = "Yaar, yeh jawab theek se complete nahi hua. Dobara bhej dein—main seedha isi baat ko pakar kar jawab dunga."
                 elif language == "ur":
-                    answer = "اس جواب میں کوالٹی چیک کے دوران مسئلہ ملا، اس لیے میں غلط یا ادھورا نتیجہ نہیں دکھا رہا۔ دوبارہ کوشش کریں؛ میں سیدھا اور مختصر جواب دوں گا۔"
+                    answer = "یہ جواب ٹھیک طرح مکمل نہیں ہوا۔ دوبارہ بھیج دیں—میں اسی بات کا سیدھا جواب دوں گا۔"
                 elif language == "hi":
-                    answer = "इस जवाब में क्वालिटी चेक के दौरान समस्या मिली, इसलिए मैं गलत या अधूरा परिणाम नहीं दिखा रहा। दोबारा कोशिश करें; मैं सीधा और संक्षिप्त जवाब दूँगा।"
+                    answer = "यह जवाब ठीक से पूरा नहीं हुआ। दोबारा भेज दें—मैं इसी बात का सीधा जवाब दूँगा।"
                 else:
-                    answer = "This response did not pass the final quality check, so I am not showing an unreliable result. Please retry; I will answer directly and concisely."
+                    answer = "That reply did not finish cleanly. Please send it again and I’ll answer the same request directly."
                 quality_override = True
                 truncated = False
             quality_assessment = assess_public_answer(
@@ -2276,7 +2315,7 @@ def execute_workspace_turn(
             "web_sources": list(context_output_data.get("astra_web_sources") or []),
             "specialist_agents": list(context_metadata.get("astra_specialist_agents") or []),
             "response_plan_code": plan_code,
-            "free_blueprint_only": False,
+            "free_blueprint_only": blueprint_only,
             "free_project_milestone": milestone_mode,
             "free_project_milestone_persisted": bool(turn_metadata.get("free_project_milestone_persisted")),
             "astra_project_id": project.id if project is not None else None,
@@ -2290,6 +2329,7 @@ def execute_workspace_turn(
             "free_usage": None,
             "upgrade_nudge": None,
             "astra_capability": capability,
+            "astra_lightweight_conversation": lightweight_turn,
             "generated_asset": (
                 generated_project_bundle.public_metadata()
                 if generated_project_bundle

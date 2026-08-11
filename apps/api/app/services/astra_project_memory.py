@@ -211,9 +211,18 @@ def semantic_task_type(*, capability: str, use_company_brain: bool) -> str:
 
 
 def adaptive_quality_mode(*, capability: str, free_plan: bool, input_text: str, mode: str = "smart") -> str:
-    if free_plan:
-        return "balanced"
     preference = mode_quality_preference(mode)
+    if free_plan:
+        # Free chat must still feel instant for lightweight conversation. Explicit
+        # Think keeps deliberate behavior; explicit Fast remains fast. Heavy work
+        # stays balanced and is governed separately by the project milestone gate.
+        if preference == "fast":
+            return "fast" if len(input_text or "") <= 1600 else "balanced"
+        if preference in {"balanced", "max"}:
+            return "balanced"
+        if capability == "chat" and len((input_text or "").strip()) <= 96:
+            return "fast"
+        return "balanced"
     if preference == "fast":
         return "fast" if len(input_text or "") <= 1600 else "balanced"
     if preference == "max":

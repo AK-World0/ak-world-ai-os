@@ -97,30 +97,51 @@ def utc_now() -> datetime:
 
 
 def detect_language(text: str) -> str:
+    """Return a routing hint, not a hard translation instruction.
+
+    Known Urdu/Hindi/Roman-Urdu inputs keep their optimized localized paths.
+    Everything else uses ``auto`` so the model mirrors the user's actual language
+    instead of incorrectly forcing English for Spanish, Arabic, French, etc.
+    """
     value = (text or "").strip().lower()
-    if re.search(r"[\u0600-\u06ff]", value):
-        return "ur"
-    if re.search(r"[\u0900-\u097f]", value):
-        return "hi"
 
     roman_words = {
-        "acha", "achha", "ap", "aap", "ab", "agar", "aj", "aaj", "answer", "apka", "apki",
-        "bat", "baat", "bata", "batao", "bataho", "batay", "bataye", "chahiye", "dain", "dein", "dena",
-        "ham", "hum", "hamara", "hamari", "hai", "hain", "ho", "hoga", "hogi", "hua", "hui",
-        "iska", "iske", "isko", "ka", "kar", "karein", "karna", "karo", "kaise", "kahan", "kia",
-        "kiya", "kya", "krna", "kro", "lekin", "main", "mein", "mera", "meri", "mujhe", "na",
-        "nahi", "nai", "ne", "ni", "ny", "par", "pe", "per", "phir", "pocha", "poocha", "rha",
-        "rhe", "rhi", "rhy", "roman", "samajh", "sahi", "sath", "se", "sunu", "sunao", "theek",
-        "tha", "thi", "thay", "to", "tu", "urdu", "wala", "wali", "wo", "woh", "ye", "yeh",
-        "zara", "zyada", "kam", "konsa", "kon", "kese", "kesy", "chahta", "chahti", "chahte",
-        "banani", "banao", "bnana", "free",
+        "acha", "achha", "ap", "aap", "ab", "agar", "aj", "aaj", "apka", "apki",
+        "bat", "baat", "bata", "batao", "bataho", "batay", "bataye", "chahiye", "chahye", "chye",
+        "dain", "dein", "dena", "ham", "hum", "hamara", "hamari", "hai", "hain", "hy", "ho",
+        "hoga", "hogi", "hua", "hui", "iska", "iske", "isko", "ka", "kar", "karein", "karna",
+        "karo", "krdo", "kro", "kaise", "kese", "kesy", "kahan", "kia", "kiya", "kya", "lekin",
+        "main", "mein", "mera", "meri", "mje", "mjhy", "mujhe", "na", "nahi", "nai", "ne", "ni",
+        "ny", "par", "pe", "per", "phir", "pocha", "poocha", "rha", "rhe", "rhi", "rhy", "roman",
+        "samajh", "smjh", "sahi", "sath", "se", "sunu", "sunao", "theek", "tha", "thi", "thay",
+        "to", "tu", "urdu", "wala", "wali", "wo", "woh", "ye", "yeh", "yar", "yaar", "yrr",
+        "zara", "zyada", "kam", "konsa", "kon", "chahta", "chahti", "chahte", "banani", "banao",
+        "bnana", "bnani", "bnao", "websit",
     }
     tokens = re.findall(r"[a-z]+", value)
     matches = sum(1 for token in tokens if token in roman_words)
     density = matches / max(1, len(tokens))
     if matches >= 2 or (matches >= 1 and len(tokens) <= 5) or (matches >= 3 and density >= 0.18):
         return "roman_ur"
-    return "en"
+
+    # Preserve strong explicit/localized paths without misclassifying every
+    # Arabic-script or Devanagari language as Urdu/Hindi.
+    if re.search(r"[\u0600-\u06ff]", value) and re.search(r"(?:\b(?:urdu|aap|hai)\b|اردو|آپ|ہے|ہیں|کیا|میں)", value, re.I):
+        return "ur"
+    if re.search(r"[\u0900-\u097f]", value) and re.search(r"(?:हिंदी|आप|है|हैं|क्या|मुझे|मैं)", value):
+        return "hi"
+
+    english_markers = {
+        "the", "and", "you", "your", "i", "we", "is", "are", "can", "could", "please", "help",
+        "hello", "hi", "thanks", "thank", "what", "how", "why", "when", "where", "make", "create",
+        "build", "website", "business", "code", "research", "explain", "tell", "give", "write", "proposal",
+    }
+    english_matches = sum(1 for token in tokens if token in english_markers)
+    if english_matches >= 2 or (english_matches >= 1 and len(tokens) <= 3):
+        return "en"
+
+    # Let the intelligence layer mirror any other world language automatically.
+    return "auto"
 
 
 def localized_message(language: str, key: str, *, reset_at: datetime, remaining: int | None = None) -> str:
