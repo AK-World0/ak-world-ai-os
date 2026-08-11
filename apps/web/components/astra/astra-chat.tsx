@@ -239,7 +239,9 @@ type AstraAgentMode =
   | "smart"
   | "smart_fast"
   | "smart_think"
+  | "research"
   | "research_deep"
+  | "coding"
   | "coding_quick_fix"
   | "coding_build"
   | "coding_debug"
@@ -266,12 +268,14 @@ const ASTRA_MODE_GROUPS: Array<{ label: string; options: AstraModeOption[] }> = 
   {
     label: "Research",
     options: [
+      { key: "research", label: "Research Agent", description: "Evidence-aware research and comparison" },
       { key: "research_deep", label: "Deep Research", description: "Verified multi-source research", premium: true },
     ],
   },
   {
     label: "Coding",
     options: [
+      { key: "coding", label: "Coding Agent", description: "Complete coding help and technical work" },
       { key: "coding_quick_fix", label: "Quick Fix", description: "Focused diagnosis and repair" },
       { key: "coding_build", label: "Build", description: "Complete runnable implementation" },
       { key: "coding_debug", label: "Debug & Review", description: "Root-cause analysis and code review" },
@@ -282,7 +286,7 @@ const ASTRA_MODE_GROUPS: Array<{ label: string; options: AstraModeOption[] }> = 
     label: "Files & Business",
     options: [
       { key: "files_analyze", label: "Analyze Files", description: "Route uploaded files to the right specialist" },
-      { key: "business", label: "Business", description: "Operations, growth and decisions" },
+      { key: "business", label: "Business Agent", description: "Operations, growth and decisions" },
     ],
   },
 ];

@@ -39,7 +39,7 @@ _MODE_PROFILES: dict[str, AstraModeProfile] = {
     "research": AstraModeProfile(
         key="research",
         family="research",
-        label="Research",
+        label="Research Agent",
         description="Evidence-aware analysis and comparison.",
         quality_preference="max",
     ),
@@ -54,7 +54,7 @@ _MODE_PROFILES: dict[str, AstraModeProfile] = {
     "coding": AstraModeProfile(
         key="coding",
         family="coding",
-        label="Coding",
+        label="Coding Agent",
         description="Complete code, debugging and technical plans.",
         quality_preference="max",
     ),
@@ -96,7 +96,7 @@ _MODE_PROFILES: dict[str, AstraModeProfile] = {
     "business": AstraModeProfile(
         key="business",
         family="business",
-        label="Business",
+        label="Business Agent",
         description="Operations, growth and decision support.",
         quality_preference="max",
     ),

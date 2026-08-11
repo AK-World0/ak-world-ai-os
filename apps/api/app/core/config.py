@@ -204,6 +204,11 @@ class Settings(BaseSettings):
     astra_web_context_max_chars: int = Field(default=80000, ge=5000, le=250000)
     astra_web_max_pages: int = Field(default=5, ge=1, le=12)
     astra_web_max_direct_urls: int = Field(default=3, ge=1, le=10)
+    astra_reference_visual_capture_enabled: bool = True
+    astra_reference_visual_capture_timeout_seconds: float = Field(default=20.0, ge=5.0, le=45.0)
+    astra_reference_visual_capture_max_css_files: int = Field(default=4, ge=0, le=8)
+    astra_reference_visual_capture_max_css_bytes: int = Field(default=524288, ge=65536, le=2097152)
+    astra_reference_visual_capture_max_images: int = Field(default=2, ge=1, le=2)
     astra_memory_enabled: bool = True
     astra_memory_max_items: int = Field(default=200, ge=20, le=1000)
     astra_google_drive_enabled: bool = False

@@ -1,14 +1,20 @@
 from __future__ import annotations
 
+import base64
 import ipaddress
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from PIL import Image
 from pypdf import PdfReader
 
 from app.core.config import Settings, get_settings
@@ -39,6 +45,7 @@ class AstraWebContext:
     searched: bool
     crawled_pages: int
     query_count: int = 0
+    visual_inputs: list[dict[str, str]] | None = None
 
 
 class _ReadableHTML(HTMLParser):
@@ -169,6 +176,244 @@ def _buffer_decoded_response(response: httpx.Response, content: bytes) -> httpx.
     )
 
 
+_SCRIPT_BLOCK_RE = re.compile(r"(?is)<script\b[^>]*>.*?</script\s*>")
+_UNSAFE_EMBED_BLOCK_RE = re.compile(r"(?is)<(?:iframe|object|embed)\b[^>]*>.*?</(?:iframe|object|embed)\s*>")
+_BASE_TAG_RE = re.compile(r"(?is)<base\b[^>]*>")
+_META_REFRESH_RE = re.compile(r"(?is)<meta\b[^>]*http-equiv\s*=\s*[\"']?refresh[\"']?[^>]*>")
+_EVENT_ATTR_RE = re.compile(r"""(?is)\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+_NETWORK_ATTR_RE = re.compile(r"""(?is)\s+(?:src|srcset|poster|action|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
+_STYLESHEET_LINK_RE = re.compile(r"""(?is)<link\b(?=[^>]*\brel\s*=\s*(?:"[^"]*stylesheet[^"]*"|'[^']*stylesheet[^']*'|[^\s>]*stylesheet[^\s>]*))[^>]*>""")
+_HREF_ATTR_RE = re.compile(r"""(?is)\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
+_CSS_IMPORT_RE = re.compile(r"(?is)@import\s+(?:url\()?[^;]+;")
+_CSS_URL_RE = re.compile(r"(?is)url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)")
+
+
+def _fetch_public_bytes(
+    url: str,
+    *,
+    settings: Settings,
+    accept: str,
+    max_bytes: int,
+) -> tuple[str, str, bytes]:
+    current = _validate_public_url(url)
+    headers = {
+        "User-Agent": "AstraAI-ReferenceInspector/1.0 (+https://astraai.pro)",
+        "Accept": accept,
+    }
+    with httpx.Client(
+        timeout=settings.astra_web_request_timeout_seconds,
+        follow_redirects=False,
+        headers=headers,
+    ) as client:
+        for _ in range(5):
+            with client.stream("GET", current) as response:
+                if response.status_code in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("location")
+                    if not location:
+                        raise AstraWebError("Website redirect did not include a destination")
+                    current = _validate_public_url(urljoin(current, location))
+                    continue
+                if response.is_error:
+                    raise AstraWebError(f"Website returned HTTP {response.status_code}")
+                length = response.headers.get("content-length")
+                try:
+                    declared_length = int(length) if length else 0
+                except ValueError:
+                    declared_length = 0
+                if declared_length > max_bytes:
+                    raise AstraWebError("Website visual resource is too large to inspect safely")
+                chunks: list[bytes] = []
+                received = 0
+                for chunk in response.iter_bytes():
+                    received += len(chunk)
+                    if received > max_bytes:
+                        raise AstraWebError("Website visual resource is too large to inspect safely")
+                    chunks.append(chunk)
+                content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                return str(response.url), content_type, b"".join(chunks)
+    raise AstraWebError("Website redirected too many times")
+
+
+def _stylesheet_href(tag: str) -> str:
+    match = _HREF_ATTR_RE.search(tag)
+    if not match:
+        return ""
+    return next((item for item in match.groups() if item is not None), "").strip()
+
+
+def _sanitize_css(css: str) -> str:
+    value = _CSS_IMPORT_RE.sub("", css)
+    # The visual renderer is deliberately offline. Remove all CSS URL fetches
+    # so fonts/images cannot trigger browser-side network requests.
+    value = _CSS_URL_RE.sub("none", value)
+    return value[:1_500_000]
+
+
+def _sanitize_reference_html(
+    html: str,
+    *,
+    base_url: str,
+    settings: Settings,
+) -> str:
+    value = _SCRIPT_BLOCK_RE.sub("", html)
+    value = _UNSAFE_EMBED_BLOCK_RE.sub("", value)
+    value = _BASE_TAG_RE.sub("", value)
+    value = _META_REFRESH_RE.sub("", value)
+
+    css_blocks: list[str] = []
+    css_seen: set[str] = set()
+
+    def replace_stylesheet(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        if len(css_blocks) >= settings.astra_reference_visual_capture_max_css_files:
+            return ""
+        href = _stylesheet_href(tag)
+        if not href:
+            return ""
+        absolute = urljoin(base_url, href)
+        if absolute in css_seen:
+            return ""
+        css_seen.add(absolute)
+        try:
+            final_url, content_type, payload = _fetch_public_bytes(
+                absolute,
+                settings=settings,
+                accept="text/css,*/*;q=0.2",
+                max_bytes=settings.astra_reference_visual_capture_max_css_bytes,
+            )
+        except AstraWebError:
+            return ""
+        if content_type not in {"text/css", "text/plain", ""}:
+            return ""
+        try:
+            css_text = payload.decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+        css_blocks.append(f"/* Source stylesheet: {final_url} */\n{_sanitize_css(css_text)}")
+        return ""
+
+    value = _STYLESHEET_LINK_RE.sub(replace_stylesheet, value)
+    value = _EVENT_ATTR_RE.sub("", value)
+    value = _NETWORK_ATTR_RE.sub("", value)
+    # Inline CSS may also contain network-backed url(...).
+    value = _CSS_URL_RE.sub("none", value)
+
+    style = "\n".join(css_blocks)
+    safety_css = """
+<style id="astra-reference-safety">
+html,body{min-height:100%;scroll-behavior:auto!important}
+img,video{max-width:100%;height:auto}
+</style>
+"""
+    injected = (
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        + (f"<style id=\"astra-reference-css\">{style}</style>" if style else "")
+        + safety_css
+    )
+    head_match = re.search(r"(?is)<head\b[^>]*>", value)
+    if head_match:
+        pos = head_match.end()
+        value = value[:pos] + injected + value[pos:]
+    else:
+        value = "<!doctype html><html><head>" + injected + "</head><body>" + value + "</body></html>"
+    return value
+
+
+def _chromium_binary() -> str | None:
+    return shutil.which("chromium-headless-shell")
+
+
+def _jpeg_visual_input(png_path: Path, *, filename: str) -> dict[str, str]:
+    with Image.open(png_path) as image:
+        image = image.convert("RGB")
+        jpeg_path = png_path.with_suffix(".jpg")
+        image.save(jpeg_path, format="JPEG", quality=78, optimize=True)
+    payload = jpeg_path.read_bytes()
+    if not payload:
+        raise AstraWebError("Reference visual capture was empty")
+    return {
+        "media_type": "image/jpeg",
+        "data_base64": base64.b64encode(payload).decode("ascii"),
+        "filename": filename,
+    }
+
+
+def capture_reference_visuals(
+    url: str,
+    *,
+    settings: Settings | None = None,
+) -> list[dict[str, str]]:
+    active = settings or get_settings()
+    if not active.astra_reference_visual_capture_enabled:
+        return []
+    chromium = _chromium_binary()
+    if not chromium:
+        raise AstraWebError("Reference visual capture runtime is unavailable")
+
+    final_url, content_type, payload = _fetch_public_bytes(
+        url,
+        settings=active,
+        accept="text/html,application/xhtml+xml;q=0.9,*/*;q=0.2",
+        max_bytes=active.astra_web_max_download_bytes,
+    )
+    if content_type not in {"text/html", "application/xhtml+xml", ""}:
+        raise AstraWebError("Reference visual capture supports HTML pages only")
+    html = payload.decode("utf-8", errors="replace")
+    sanitized = _sanitize_reference_html(html, base_url=final_url, settings=active)
+
+    viewports = [
+        ("reference-desktop.jpg", 1440, 1200),
+        ("reference-mobile.jpg", 390, 844),
+    ][: active.astra_reference_visual_capture_max_images]
+    visual_inputs: list[dict[str, str]] = []
+    with tempfile.TemporaryDirectory(prefix="astra-reference-") as temp:
+        temp_dir = Path(temp)
+        html_path = temp_dir / "reference.html"
+        html_path.write_text(sanitized, encoding="utf-8")
+        page_url = html_path.resolve().as_uri()
+        for index, (filename, width, height) in enumerate(viewports, start=1):
+            png_path = temp_dir / f"capture-{index}.png"
+            profile_dir = temp_dir / f"chromium-profile-{index}"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            command = [
+                chromium,
+                "--headless",
+                "--no-sandbox",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--disable-crashpad-for-testing",
+                f"--user-data-dir={profile_dir}",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-default-apps",
+                "--disable-extensions",
+                "--disable-sync",
+                "--hide-scrollbars",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--host-resolver-rules=MAP * ~NOTFOUND",
+                f"--window-size={width},{height}",
+                f"--screenshot={png_path}",
+                page_url,
+            ]
+            try:
+                completed = subprocess.run(
+                    command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                    timeout=active.astra_reference_visual_capture_timeout_seconds,
+                    text=True,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise AstraWebError("Reference visual capture timed out or could not start") from exc
+            if completed.returncode != 0 or not png_path.exists() or png_path.stat().st_size < 1000:
+                detail = (completed.stderr or "").strip().splitlines()[-1:] or ["unknown renderer error"]
+                raise AstraWebError(f"Reference visual capture failed: {detail[0][:240]}")
+            visual_inputs.append(_jpeg_visual_input(png_path, filename=filename))
+    return visual_inputs
+
+
 def _fetch_one(url: str, *, settings: Settings) -> tuple[AstraWebSource, list[str]]:
     current = _validate_public_url(url)
     headers = {
@@ -265,15 +510,35 @@ def web_research_requested(prompt: str, *, mode: str) -> bool:
     ))
 
 
-def build_astra_web_context(prompt: str, *, mode: str, settings: Settings | None = None) -> AstraWebContext:
+def build_astra_web_context(
+    prompt: str,
+    *,
+    mode: str,
+    settings: Settings | None = None,
+    capture_visuals: bool = False,
+) -> AstraWebContext:
     active = settings or get_settings()
     direct_urls = extract_urls(prompt)[: active.astra_web_max_direct_urls]
     sources: list[AstraWebSource] = []
+    visual_inputs: list[dict[str, str]] = []
     for url in direct_urls:
         try:
             sources.extend(crawl_public_website(url, settings=active))
         except AstraWebError as exc:
             sources.append(AstraWebSource(title="Website access note", url=url, excerpt=str(exc), source_type="web_error"))
+
+    if capture_visuals and direct_urls:
+        try:
+            visual_inputs = capture_reference_visuals(direct_urls[0], settings=active)
+        except AstraWebError as exc:
+            sources.append(
+                AstraWebSource(
+                    title="Reference visual capture note",
+                    url=direct_urls[0],
+                    excerpt=str(exc),
+                    source_type="visual_capture_note",
+                )
+            )
 
     searched = False
     provider: str | None = None
@@ -345,4 +610,5 @@ def build_astra_web_context(prompt: str, *, mode: str, settings: Settings | None
         searched=searched,
         crawled_pages=sum(1 for item in deduped if item.source_type == "web_page"),
         query_count=query_count,
+        visual_inputs=visual_inputs,
     )

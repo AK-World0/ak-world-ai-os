@@ -1483,9 +1483,13 @@ def execute_workspace_turn(
                 content,
                 mode=("smart" if free_plan else mode),
                 settings=web_settings,
+                capture_visuals=bool(website_bundle_requested and not free_plan),
             )
             if web_context.text:
                 context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
+            if web_context.visual_inputs:
+                image_inputs = [*image_inputs, *web_context.visual_inputs]
+                specialist_agents.append("Visual Reference Analyst")
             web_sources = [
                 {
                     "title": item.title,
@@ -1500,6 +1504,7 @@ def execute_workspace_turn(
                 "astra_web_searched": web_context.searched,
                 "astra_web_crawled_pages": web_context.crawled_pages,
                 "astra_web_query_count": web_context.query_count,
+                "astra_reference_visual_capture_count": len(web_context.visual_inputs or []),
             })
             context_output_data["astra_web_sources"] = web_sources
             user_message.message_metadata = {
@@ -1583,6 +1588,8 @@ def execute_workspace_turn(
             + " "
             + quality_instruction(language=language, capability=capability, correction=correction)
             + " Use the supplied LIVE PUBLIC WEB EVIDENCE as design and information context. "
+            + "When REFERENCE WEBSITE VISUAL CAPTURES are present as image inputs, inspect the desktop and mobile renders directly for hierarchy, spacing, typography, composition, responsiveness cues and interaction affordances. "
+            + "Never claim a visual detail that is not observable in the supplied evidence. "
         )
     elif source_project_bundle_requested:
         instruction = (
