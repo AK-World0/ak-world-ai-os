@@ -88,6 +88,15 @@ _HIGH_RISK_RE = re.compile(
     re.IGNORECASE,
 )
 _COMPLEX_CAPABILITIES = {"research", "software_builder", "website_builder", "company_ops"}
+_WEBSITE_TERMS_RE = re.compile(
+    r"\b(?:website|web\s*site|landing page|web app|ecommerce|e-commerce|shopify|wordpress|webpage|web page)\b",
+    re.IGNORECASE,
+)
+_WEBSITE_BUILD_INTENT_RE = re.compile(
+    r"\b(?:build|create|make|generate|develop|implement|code|banao|bnao|bana\s+do|banado|bnado|"
+    r"tayyar\s+karo|tayyar\s+kar\s+do|complete\s+bana(?:o|do|kar)|poori\s+website\s+bana(?:o|do|kar))\b",
+    re.IGNORECASE,
+)
 
 _UNHELPFUL_CAPABILITY_REFUSAL_RE = re.compile(
     r"(?:\bi(?:'|’)m\s+sorry\b.{0,80}\b(?:can(?:not|'t)|unable)\b|"
@@ -184,10 +193,22 @@ def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart")
 
 def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
     value = " ".join((text or "").split())
-    if capability in _COMPLEX_CAPABILITIES or mode_family(mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
+    normalized_mode = normalize_agent_mode(mode)
+    if capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
         return (
             "Match the depth to the task. For technical, research, coding or project work, be complete and practical, "
-            "but do not repeat the request, pad the answer, or add unrelated sections. "
+            "but keep the customer conversation concise. Do not dump a large source tree or long repetitive code into chat when a project/artifact delivery is the intended outcome. "
+            "Give short useful progress/final guidance and keep internal specialist/provider details private. "
+        )
+    if normalized_mode == "smart_fast":
+        return (
+            "Reply like a fast, capable conversational assistant. Give the useful answer first in roughly 1 to 3 short sentences. "
+            "Do not add code, sections, background or a follow-up question unless the user actually asked for them. "
+        )
+    if normalized_mode in {"smart_think", "smart_pro"}:
+        return (
+            "Reason carefully before answering, but do not expose internal reasoning. Keep a simple request compact and conversational; "
+            "add depth only where it materially improves the requested result. "
         )
     if _HIGH_RISK_RE.search(value):
         return (
@@ -217,10 +238,17 @@ def adaptive_output_token_limit(
     blueprint_only: bool = False,
 ) -> int:
     maximum = max(128, int(configured_max))
-    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode_family(mode) in {"research", "coding", "business"}:
+    normalized_mode = normalize_agent_mode(mode)
+    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"}:
         return maximum
     if _DETAIL_REQUEST_RE.search(text or ""):
         return maximum
+    if normalized_mode == "smart_fast":
+        return min(maximum, 420)
+    if normalized_mode == "smart_think":
+        return min(maximum, 900)
+    if normalized_mode == "smart_pro":
+        return min(maximum, 1200)
     if lite_mode:
         return min(maximum, 500)
     if _HIGH_RISK_RE.search(text or ""):
@@ -258,14 +286,16 @@ def classify_public_capability(text: str, mode: str = "smart") -> str:
     family = mode_family(normalized_mode)
     if family == "coding" or re.search(r"\b(code|coding|python|javascript|typescript|php|html|css|api|debug|bug|script|sql)\b", value):
         return "software_builder"
+    if _WEBSITE_TERMS_RE.search(value) and _WEBSITE_BUILD_INTENT_RE.search(value):
+        return "website_builder"
     if family == "research" or re.search(r"\b(research|compare|sources?|latest|market analysis|competitor|evidence)\b", value):
         return "research"
     if family == "business" or re.search(r"\b(business|company|crm|lead|sales|marketing|finance|employee|workflow|operations)\b", value):
         return "company_ops"
+    if _WEBSITE_TERMS_RE.search(value):
+        return "chat"
     if re.search(r"\b(poster|banner|logo|graphic|design|social post|thumbnail|flyer|image|picture|pic|photo|photograph|tasveer|tasvir|tasweer)\b", value):
         return "image"
-    if re.search(r"\b(website|landing page|web app|ecommerce|e-commerce|shopify|wordpress)\b", value):
-        return "website_builder"
     if re.search(r"\b(video|reel|animation|short film)\b", value):
         return "video"
     if re.search(r"\b(voice|speech|call|audio|transcri)\b", value):

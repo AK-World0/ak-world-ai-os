@@ -2821,3 +2821,135 @@
     text-align: center;
   }
 }
+
+
+/* AK_WORLD_ASTRA_BATCH7_CONVERSATION_UX */
+.welcomeBrandCard {
+  left: calc(50% - 64px);
+  width: min(380px, calc(100vw - 24px));
+  max-height: 92px;
+  padding: 8px 10px;
+  pointer-events: auto;
+}
+
+.welcomeBrandCard p {
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+.welcomeBrandLink {
+  display: inline-block;
+  margin-top: 3px;
+  color: var(--astra-accent);
+  font-size: 9.5px;
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.welcomeBrandLink:hover {
+  text-decoration: underline;
+}
+
+.specialistModeChip {
+  width: fit-content;
+  margin: 2px 0 7px;
+  padding: 5px 8px;
+  border: 1px solid var(--astra-border);
+  border-radius: 999px;
+  background: var(--astra-panel);
+  color: var(--astra-text);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.specialistModeChip span {
+  margin-left: 7px;
+  color: var(--astra-accent);
+}
+
+.specialistModal {
+  width: min(720px, calc(100vw - 28px));
+}
+
+.specialistGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.specialistGrid > div {
+  padding: 12px;
+  border: 1px solid var(--astra-border);
+  border-radius: 14px;
+  background: var(--astra-panel);
+}
+
+.specialistGrid > div > strong {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  color: var(--astra-muted);
+}
+
+.specialistGrid button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+}
+
+.specialistGrid button:hover {
+  background: var(--astra-card);
+}
+
+.specialistGrid button span {
+  display: grid;
+  gap: 2px;
+}
+
+.specialistGrid button b {
+  font-size: 12px;
+}
+
+.specialistGrid button small {
+  color: var(--astra-muted);
+  font-size: 10px;
+}
+
+.generatedAssetExpired {
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: var(--astra-panel);
+  color: var(--astra-muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.generationProgress small {
+  display: block;
+  margin-top: 2px;
+  color: var(--astra-muted);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+@media (max-width: 640px) {
+  .welcomeBrandCard {
+    left: 50%;
+    width: min(320px, calc(100vw - 16px));
+    max-height: 78px;
+  }
+
+  .specialistGrid {
+    grid-template-columns: 1fr;
+  }
+}

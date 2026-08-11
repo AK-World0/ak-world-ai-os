@@ -322,6 +322,23 @@ def _poster_details_instruction(*, language: str, action: str) -> str:
     return "Reply with one friendly sentence asking for the poster topic, exact text, colours, logo/contact details and preferred size, then promise the actual PNG within the current plan allowance. Do not mention paid plans."
 
 
+_PRESENTATION_ONLY_QUALITY_REASONS = {
+    "answer_too_verbose_for_simple_request",
+    "report_format_for_simple_request",
+    "unnecessary_follow_up_question",
+}
+
+
+def _can_preserve_quality_draft(answer: str, reasons: tuple[str, ...] | list[str]) -> bool:
+    value = (answer or "").strip()
+    reason_set = {str(item) for item in reasons}
+    return bool(
+        len(value) >= 40
+        and reason_set
+        and reason_set.issubset(_PRESENTATION_ONLY_QUALITY_REASONS)
+    )
+
+
 def _free_preview_reply(
     *,
     language: str,
@@ -998,7 +1015,6 @@ def _complete_astra_answer(
             category="generation",
             detail="Finishing the answer without repeating completed material",
         )
-        continuation_publisher = RunTextPublisher(run_id, prefix="\n\n")
         try:
             continuation, _model, _provider = execute_safe_text_analysis(
                 db,
@@ -1032,7 +1048,7 @@ def _complete_astra_answer(
                     "response_plan_code": plan_code,
                     "external_actions": False,
                 },
-                stream_callback=continuation_publisher,
+                stream_callback=None,  # Internal continuation drafts are never customer-streamed before QA.
             )
         except Exception as exc:
             db.rollback()
@@ -1045,8 +1061,6 @@ def _complete_astra_answer(
                 detail="A later continuation check stopped; completed content was kept",
             )
             break
-        finally:
-            continuation_publisher.flush()
 
         segment_text = _strip_continuation_marker(continuation.output_text or "").strip()
         previous = _strip_continuation_marker(combined).strip()
@@ -1159,6 +1173,9 @@ def execute_workspace_turn(
     free_plan = plan_code == "astra_free"
     requested_mode = str(turn_metadata.get("agent_mode") or "smart")
     mode = normalize_agent_mode(requested_mode)
+    if free_plan and mode == "smart_pro":
+        turn_metadata["agent_mode_downgraded_from"] = "smart_pro"
+        mode = "smart"
     turn_metadata["agent_mode"] = mode
     turn_metadata["agent_mode_requested"] = requested_mode
     detected_language = str(turn_metadata.get("astra_language") or detect_language(content))
@@ -1636,6 +1653,7 @@ def execute_workspace_turn(
         "smart": "Thinking through your request",
         "smart_fast": "Preparing a fast focused answer",
         "smart_think": "Thinking carefully through your request",
+        "smart_pro": "Applying Astra Pro quality checks",
         "research": "Reviewing evidence and thinking",
         "research_deep": "Running deep multi-source research",
         "coding": "Planning and writing the complete solution",
@@ -2193,24 +2211,31 @@ def execute_workspace_turn(
                 quality_judge_issues = ["independent_quality_judge_unavailable"]
 
         if not quality_assessment.passed:
-            # A plan limitation must still demonstrate capability and usefulness.
-            if blueprint_only:
+            # Never erase a substantive answer merely because its presentation was too verbose/report-like.
+            # Hard relevance/completeness failures still fall back safely.
+            if _can_preserve_quality_draft(answer, quality_assessment.reasons):
+                quality_override = True
+                truncated = _execution_needs_continuation(execution, answer, content)
+            elif blueprint_only:
                 answer = _free_preview_reply(
                     language=language,
                     capability=capability,
                     has_reference_url=bool(direct_web_urls),
                     has_attachments=bool(attachment_metadata),
                 )
-            elif language == "roman_ur":
-                answer = "Main is request ka bharosemand jawab abhi tayyar nahi kar saka. Dobara try karein; main seedha aur relevant jawab dunga."
-            elif language == "ur":
-                answer = "میں اس درخواست کا قابلِ اعتماد جواب ابھی تیار نہیں کر سکا۔ دوبارہ کوشش کریں؛ میں سیدھا اور متعلقہ جواب دوں گا۔"
-            elif language == "hi":
-                answer = "मैं इस अनुरोध का भरोसेमंद जवाब अभी तैयार नहीं कर सका। दोबारा कोशिश करें; मैं सीधा और प्रासंगिक जवाब दूँगा।"
+                quality_override = True
+                truncated = False
             else:
-                answer = "I could not prepare a reliable answer for this request yet. Please retry; I will respond directly and relevantly."
-            quality_override = True
-            truncated = False
+                if language == "roman_ur":
+                    answer = "Is response ko quality check mein issue mila, is liye main galat ya adhoora result show nahi kar raha. Dobara try karein; main is dafa seedha aur mukhtasar jawab dunga."
+                elif language == "ur":
+                    answer = "اس جواب میں کوالٹی چیک کے دوران مسئلہ ملا، اس لیے میں غلط یا ادھورا نتیجہ نہیں دکھا رہا۔ دوبارہ کوشش کریں؛ میں سیدھا اور مختصر جواب دوں گا۔"
+                elif language == "hi":
+                    answer = "इस जवाब में क्वालिटी चेक के दौरान समस्या मिली, इसलिए मैं गलत या अधूरा परिणाम नहीं दिखा रहा। दोबारा कोशिश करें; मैं सीधा और संक्षिप्त जवाब दूँगा।"
+                else:
+                    answer = "This response did not pass the final quality check, so I am not showing an unreliable result. Please retry; I will answer directly and concisely."
+                quality_override = True
+                truncated = False
             quality_assessment = assess_public_answer(
                 request=content,
                 answer=answer,

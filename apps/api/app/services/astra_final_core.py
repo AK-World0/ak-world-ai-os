@@ -36,6 +36,13 @@ _MODE_PROFILES: dict[str, AstraModeProfile] = {
         description="More deliberate reasoning for nuanced questions.",
         quality_preference="balanced",
     ),
+    "smart_pro": AstraModeProfile(
+        key="smart_pro",
+        family="smart",
+        label="Pro",
+        description="Highest-quality Astra workflow for demanding paid work.",
+        quality_preference="max",
+    ),
     "research": AstraModeProfile(
         key="research",
         family="research",
@@ -109,6 +116,7 @@ def normalize_agent_mode(value: object) -> str:
         "fast": "smart_fast",
         "balanced": "smart_think",
         "think": "smart_think",
+        "pro": "smart_pro",
         "deep_research": "research_deep",
         "quick_fix": "coding_quick_fix",
         "build": "coding_build",
@@ -145,6 +153,7 @@ def mode_instruction(value: object) -> str:
         "smart": "Use balanced general intelligence and choose the clearest useful approach.",
         "smart_fast": "Prioritize speed and concision while still answering the actual request correctly.",
         "smart_think": "Reason more deliberately, check assumptions, and explain only the parts that materially help.",
+        "smart_pro": "Use the strongest paid-quality reasoning and verification available, but keep simple answers focused and conversational.",
         "research": "Separate facts from assumptions, compare evidence, and cite supplied sources accurately.",
         "research_deep": (
             "Run a rigorous multi-source research workflow: decompose the question, compare independent evidence, "

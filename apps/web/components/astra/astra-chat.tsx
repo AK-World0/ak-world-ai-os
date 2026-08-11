@@ -235,10 +235,8 @@ type UpgradeToast = {
   tier: "first" | "soft" | "strong" | "limit" | "power";
 };
 
-type AstraAgentMode =
-  | "smart"
-  | "smart_fast"
-  | "smart_think"
+type AstraPrimaryMode = "smart" | "smart_fast" | "smart_think" | "smart_pro";
+type AstraSpecialistMode =
   | "research"
   | "research_deep"
   | "coding"
@@ -248,23 +246,23 @@ type AstraAgentMode =
   | "coding_architect"
   | "files_analyze"
   | "business";
+type AstraAgentMode = AstraPrimaryMode | AstraSpecialistMode;
 
-type AstraModeOption = {
-  key: AstraAgentMode;
+type AstraModeOption<T extends AstraAgentMode = AstraAgentMode> = {
+  key: T;
   label: string;
   description: string;
   premium?: boolean;
 };
 
-const ASTRA_MODE_GROUPS: Array<{ label: string; options: AstraModeOption[] }> = [
-  {
-    label: "Chat",
-    options: [
-      { key: "smart", label: "Astra Smart", description: "Automatically choose the right approach" },
-      { key: "smart_fast", label: "Fast", description: "Quick focused everyday answers" },
-      { key: "smart_think", label: "Think", description: "More deliberate reasoning" },
-    ],
-  },
+const ASTRA_PRIMARY_MODES: AstraModeOption<AstraPrimaryMode>[] = [
+  { key: "smart", label: "Astra Smart", description: "Automatically choose the right approach" },
+  { key: "smart_fast", label: "Fast", description: "Quick, concise everyday answers" },
+  { key: "smart_think", label: "Think", description: "Deeper reasoning when the task needs it" },
+  { key: "smart_pro", label: "Pro", description: "Strongest paid-quality workflow", premium: true },
+];
+
+const ASTRA_SPECIALIST_GROUPS: Array<{ label: string; options: AstraModeOption<AstraSpecialistMode>[] }> = [
   {
     label: "Research",
     options: [
@@ -595,20 +593,34 @@ function AstraGeneratedAsset({
   workspaceSlug?: string;
 }) {
   const asset = generatedAsset(metadata);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!asset?.expires_at || asset.content_type.startsWith("image/")) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [asset?.expires_at, asset?.content_type]);
   if (!asset || !workspaceSlug) return null;
   const base = `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(workspaceSlug)}`;
   const download = `${base}/${asset.download_path ?? `generated-assets/${asset.id}?download=1`}`;
   const isImage = asset.content_type.startsWith("image/");
   if (!isImage) {
+    const expiresMs = asset.expires_at ? Date.parse(asset.expires_at) : Number.NaN;
+    const remainingSeconds = Number.isFinite(expiresMs) ? Math.max(0, Math.ceil((expiresMs - nowMs) / 1000)) : null;
+    const expired = remainingSeconds === 0;
+    const expiryLabel = remainingSeconds == null
+      ? "Temporary download"
+      : expired
+        ? "Expired — regenerate to download again"
+        : `Expires in ${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, "0")}`;
     return (
       <figure className={`${styles.generatedAsset} ${styles.generatedFileAsset}`}>
         <div className={styles.generatedFileIcon}><FileText size={34} weight="duotone" /></div>
         <figcaption>
           <div>
             <strong>{asset.filename}</strong>
-            <small>{asset.file_count ? `${asset.file_count} editable files · ` : ""}{asset.asset_kind === "source_code_zip" ? "Source project ZIP" : "Website source ZIP"}</small>
+            <small>{asset.file_count ? `${asset.file_count} editable files · ` : ""}{asset.asset_kind === "source_code_zip" ? "Source project ZIP" : "Website source ZIP"} · {expiryLabel}</small>
           </div>
-          <a href={download} download={asset.filename}>Download ZIP</a>
+          {expired ? <span className={styles.generatedAssetExpired}>Expired</span> : <a href={download} download={asset.filename}>Download ZIP</a>}
         </figcaption>
       </figure>
     );
@@ -659,6 +671,18 @@ function responseLooksComplete(value: string): boolean {
   if (fences % 2 !== 0) return false;
   return /(?:[.!?)]|```)$/.test(text);
 }
+
+function publicRunStatus(events: AstraRunEvent[]): string {
+  const event = events.at(-1);
+  if (!event) return "Understanding your request…";
+  const key = `${event.code} ${event.category}`.toLowerCase();
+  if (/website|builder|bundle|source_project|software/.test(key)) return "Building and validating your project files…";
+  if (/research|web_research|source/.test(key)) return "Researching and checking sources…";
+  if (/quality|judge|review|qa/.test(key)) return "Checking the result…";
+  if (/final|format|complete/.test(key)) return "Preparing your final result…";
+  return "Working on your request…";
+}
+
 
 function normalizeRealtimeSdp(value: string): string {
   const cleaned = value.replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
@@ -890,7 +914,9 @@ export function AstraChat() {
   const [featureNotice, setFeatureNotice] = useState<{ title: string; body: string; premium?: boolean } | null>(null);
   const [upgradeToast, setUpgradeToast] = useState<UpgradeToast | null>(null);
   const [modelMenu, setModelMenu] = useState(false);
-  const [agentMode, setAgentMode] = useState<AstraAgentMode>("smart");
+  const [specialistToolsOpen, setSpecialistToolsOpen] = useState(false);
+  const [agentMode, setAgentMode] = useState<AstraPrimaryMode>("smart");
+  const [specialistMode, setSpecialistMode] = useState<AstraSpecialistMode | null>(null);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [attachmentPolicy, setAttachmentPolicy] = useState<AstraAttachmentPolicy | null>(null);
   const [attachments, setAttachments] = useState<AstraAttachment[]>([]);
@@ -904,6 +930,7 @@ export function AstraChat() {
   const [runEvents, setRunEvents] = useState<AstraRunEvent[]>([]);
   const [streamingText, setStreamingText] = useState("");
   const [stoppingGeneration, setStoppingGeneration] = useState(false);
+  const [responseFinalized, setResponseFinalized] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
@@ -919,6 +946,7 @@ export function AstraChat() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
+  const activeTurnKeyRef = useRef<string | null>(null);
   const runPollRef = useRef<number | null>(null);
   const streamingTextRef = useRef("");
   const conversationIdRef = useRef<string | null>(null);
@@ -936,7 +964,7 @@ export function AstraChat() {
   useEffect(() => {
     const timer = window.setTimeout(
       () => setShowWelcomeBrand(false),
-      30_000
+      5_000
     );
 
     return () => window.clearTimeout(timer);
@@ -1105,6 +1133,7 @@ export function AstraChat() {
     setMessages([]);
     setComposer("");
     setAttachments([]);
+    setSpecialistMode(null);
     updateStreamingText("");
     setError(null);
     setMobileMenu(false);
@@ -1202,12 +1231,15 @@ export function AstraChat() {
     setUpgradeToast({ title: upgradeToastTitle(language, tier), body, tier });
   }, [account?.workspace.plan_code]);
 
+  const effectiveAgentMode: AstraAgentMode = specialistMode ?? agentMode;
+
   const sendAuthenticated = useCallback(async (
     input: string,
     selectedAttachments: AstraAttachment[] = [],
     extraMetadata: Record<string, unknown> = {},
     signal?: AbortSignal,
     runId?: string,
+    clientTurnKey?: string,
   ): Promise<UiMessage> => {
     if (!account) {
       requireAuth(input);
@@ -1224,13 +1256,14 @@ export function AstraChat() {
           content: input,
           use_company_brain: companyBrainSelected,
           brain_limit: 5,
-          idempotency_key: `astra-chat-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          idempotency_key: `astra-chat-${clientTurnKey ?? crypto.randomUUID()}`,
           attachment_ids: selectedAttachments.map((item) => item.id),
           metadata: {
             surface: "astra-ai",
             external_actions_requested: false,
             conversational_mode: true,
-            agent_mode: agentMode,
+            agent_mode: effectiveAgentMode,
+            ...(clientTurnKey ? { client_turn_id: clientTurnKey } : {}),
             ...(runId ? { astra_run_id: runId } : {}),
             ...extraMetadata,
           }
@@ -1245,8 +1278,15 @@ export function AstraChat() {
       truncated: messageTruncated(turn.assistant_message.metadata),
       attachments: messageAttachments(turn.assistant_message.metadata),
     };
+    if (clientTurnKey && activeTurnKeyRef.current !== clientTurnKey) return assistant;
+    setResponseFinalized(true);
     updateStreamingText("");
-    setMessages((current) => [...current, assistant]);
+    setMessages((current) => {
+      const reconciled = current.map((item) => item.id === `user-${clientTurnKey}`
+        ? { ...item, id: turn.user_message.id }
+        : item);
+      return reconciled.some((item) => item.id === assistant.id) ? reconciled : [...reconciled, assistant];
+    });
     const metadataUsage = turn.assistant_message.metadata?.free_usage as AstraUsage | undefined;
     const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
     setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
@@ -1267,7 +1307,7 @@ export function AstraChat() {
     }
     await loadConversations(account.workspace.slug);
     return assistant;
-  }, [account, agentMode, companyBrainSelected, ensureConversation, loadConversations, loadUsage, showUpgradeReminder]);
+  }, [account, companyBrainSelected, effectiveAgentMode, ensureConversation, loadConversations, loadUsage, showUpgradeReminder]);
 
   const sendPrompt = useCallback(async (
     rawInput: string,
@@ -1284,9 +1324,11 @@ export function AstraChat() {
       return null;
     }
     const selectedAttachments = [...attachments];
+    const clientTurnKey = crypto.randomUUID();
+    activeTurnKeyRef.current = clientTurnKey;
     if (!options.hiddenUser) {
       setMessages((current) => [...current, {
-        id: `user-${Date.now()}`,
+        id: `user-${clientTurnKey}`,
         role: "user",
         text: input,
         attachments: selectedAttachments,
@@ -1295,6 +1337,7 @@ export function AstraChat() {
     setComposer("");
     setSending(true);
     setStoppingGeneration(false);
+    setResponseFinalized(false);
     setRunEvents([]);
     updateStreamingText("");
     setError(null);
@@ -1318,12 +1361,13 @@ export function AstraChat() {
           body: JSON.stringify({ prompt: input, guest_key: getGuestKey() })
         });
             assistant = {
-          id: `assistant-${Date.now()}`,
+          id: `assistant-${clientTurnKey}`,
           role: "assistant",
           text: result.answer,
           truncated: result.truncated,
         };
-        setMessages((current) => [...current, assistant]);
+        setResponseFinalized(true);
+        setMessages((current) => current.some((item) => item.id === assistant.id) ? current : [...current, assistant]);
         setGuestUsed(true);
         storeGuestTranscript({ prompt: input, answer: result.answer });
       } else {
@@ -1336,6 +1380,7 @@ export function AstraChat() {
           },
           controller.signal,
           runId ?? undefined,
+          clientTurnKey,
         );
       }
       setAttachments([]);
@@ -1346,13 +1391,14 @@ export function AstraChat() {
       if (partial) {
         const complete = responseLooksComplete(partial);
         const recovered: UiMessage = {
-          id: `assistant-partial-${Date.now()}`,
+          id: `assistant-partial-${clientTurnKey}`,
           role: "assistant",
           text: partial,
           metadata: { partial_recovery: true, surface: "astra-ai", manual_continuation_required: !complete },
           truncated: !complete,
         };
-        setMessages((current) => [...current, recovered]);
+        setResponseFinalized(true);
+        setMessages((current) => current.some((item) => item.id === recovered.id) ? current : [...current, recovered]);
         updateStreamingText("");
         if (complete) return recovered;
       }
@@ -1392,10 +1438,12 @@ export function AstraChat() {
       return null;
     } finally {
       if (activeAbortRef.current === controller) activeAbortRef.current = null;
+      if (activeTurnKeyRef.current === clientTurnKey) activeTurnKeyRef.current = null;
       activeRunIdRef.current = null;
       stopRunPolling();
       setSending(false);
       setStoppingGeneration(false);
+      setResponseFinalized(false);
     }
   }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder]);
 
@@ -1410,10 +1458,13 @@ export function AstraChat() {
       ).catch(() => null);
       await Promise.race([cancel, new Promise((resolve) => window.setTimeout(resolve, 700))]);
     }
+    const activeTurnKey = activeTurnKeyRef.current;
     const partial = streamingTextRef.current.trim();
     if (partial) {
-      setMessages((current) => [...current, {
-        id: `assistant-stopped-${Date.now()}`,
+      const stoppedId = `assistant-stopped-${activeTurnKey ?? "current"}`;
+      setResponseFinalized(true);
+      setMessages((current) => current.some((item) => item.id === stoppedId) ? current : [...current, {
+        id: stoppedId,
         role: "assistant",
         text: partial,
         metadata: { stopped_by_user: true, surface: "astra-ai" },
@@ -1421,6 +1472,7 @@ export function AstraChat() {
       }]);
       updateStreamingText("");
     }
+    activeTurnKeyRef.current = null;
     activeAbortRef.current?.abort();
     stopRunPolling();
     setSending(false);
@@ -2482,8 +2534,31 @@ export function AstraChat() {
   }, [session]);
 
   const planLabel = account?.workspace.plan_name ?? "Free";
-  const agentLabel = ASTRA_MODE_GROUPS.flatMap((group) => group.options).find((item) => item.key === agentMode)?.label ?? "Astra Smart";
+  const agentLabel = ASTRA_PRIMARY_MODES.find((item) => item.key === agentMode)?.label ?? "Astra Smart";
+  const specialistLabel = ASTRA_SPECIALIST_GROUPS.flatMap((group) => group.options).find((item) => item.key === specialistMode)?.label ?? null;
   const showDetailedProgress = false; // Internal execution events stay private; users see one professional status.
+
+  function selectPrimaryMode(option: AstraModeOption<AstraPrimaryMode>) {
+    if (option.key === "smart_pro" && account?.workspace.plan_code === "astra_free") {
+      setModelMenu(false);
+      setPricingOpen(true);
+      return;
+    }
+    setAgentMode(option.key);
+    setSpecialistMode(null);
+    setModelMenu(false);
+  }
+
+  function selectSpecialistMode(option: AstraModeOption<AstraSpecialistMode>) {
+    if (option.premium && account?.workspace.plan_code === "astra_free") {
+      setSpecialistToolsOpen(false);
+      setPricingOpen(true);
+      return;
+    }
+    setSpecialistMode(option.key);
+    setSpecialistToolsOpen(false);
+    setModelMenu(false);
+  }
 
   return (
     <main className={styles.shell}>
@@ -2510,8 +2585,8 @@ export function AstraChat() {
           <button type="button" className={styles.activeNav} onClick={() => setMobileMenu(false)}><span><ChatsCircle size={18} /></span> Chats</button>
           <button type="button" onClick={() => void openProjects()}><span><Briefcase size={18} /></span> Projects</button>
           <button type="button" onClick={() => showControlledFeature("Artifacts", "Artifact storage will be enabled only when the existing governed file-storage pipeline is connected to Astra AI. No fake uploads or generated files are shown here.")}><span><FileText size={18} /></span> Artifacts</button>
-          <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setPricingOpen(true)}><span><Code size={18} /></span> AI Tools</button>
-          <button type="button" onClick={() => showControlledFeature("Research", "Live Research uses premium web tools and governed research models. Upgrade access will unlock verified multi-source research without exposing you to raw provider errors.")}><span><MagnifyingGlass size={18} /></span> Research <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
+          <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setSpecialistToolsOpen(true)}><span><Code size={18} /></span> AI Tools</button>
+          <button type="button" onClick={() => sessionStatus === "guest" ? requireAuth() : setSpecialistToolsOpen(true)}><span><MagnifyingGlass size={18} /></span> Research <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Pro</em></button>
           <button type="button" onClick={() => showControlledFeature("Design", `Free includes up to ${config?.free_daily_image_generations ?? 2} poster/image generations in each rolling 24-hour allowance when the governed creative runtime is active. Premium Power unlocks higher limits and stronger creative models.`)}><span><PaintBrush size={18} /></span> Design <em className={styles.premiumBadge}><Sparkle size={10} weight="fill" /> Power</em></button>
           <button type="button" onClick={() => void openBusinessOs()}><span><Buildings size={18} /></span> Business OS</button>
         </nav>
@@ -2561,8 +2636,8 @@ export function AstraChat() {
             <span className={styles.welcomeBrandMark}><Sparkle size={18} weight="fill" /></span>
             <div>
               <strong>Welcome to Astra AI</strong>
-              <p>Your intelligent World Service Assistant from <b>AK World Company</b>, founded by <b>Muhammad Imran</b> and <b>Hira Tahir</b>. Research, create, automate, and grow with powerful AI built for individuals and businesses worldwide.</p>
-              <small>How can I help you today?</small>
+              <p>Your intelligent World Service Assistant by <b>AK World Company</b> — research, create, plan and get work done with AI.</p>
+              <a className={styles.welcomeBrandLink} href="https://akworldservice.com/" target="_blank" rel="noreferrer">Visit AK World Company</a>
             </div>
           </section>
         ) : null}
@@ -2573,6 +2648,7 @@ export function AstraChat() {
               <h1><span><Sparkle size={34} weight="fill" /></span>{greeting}</h1>
               <div className={styles.composerCard}>
                 <textarea ref={composerRef} rows={3} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder="How can I help you today?" aria-label="Message Astra AI" />
+                {specialistLabel ? <button type="button" className={styles.specialistModeChip} onClick={() => setSpecialistMode(null)}>Specialist: {specialistLabel}<span>Auto</span></button> : null}
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {activeProject ? <div className={`${styles.sourceActive} ${styles.projectContextPill}`}><Briefcase size={14} /> Project: {activeProject.name}<button type="button" onClick={leaveProject}>Leave</button></div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)} · deletes in {attachmentPolicy?.ttl_minutes ?? 20} min</small></span><button type="button" onClick={() => void removePendingAttachment(item)} aria-label={`Remove ${item.original_filename}`}><X size={13} /></button></div>)}</div> : null}
@@ -2593,11 +2669,11 @@ export function AstraChat() {
                     <div className={styles.modelWrap}>
                       <button type="button" className={styles.modelButton} onClick={() => setModelMenu((value) => !value)}>{agentLabel} <span>Active</span> <CaretDown size={13} /></button>
                       {modelMenu ? <div className={styles.modelMenu}>
-                        {ASTRA_MODE_GROUPS.map((group) => <div className={styles.modelMenuGroup} key={group.label}>
-                          <div className={styles.modelMenuGroupLabel}>{group.label}</div>
-                          {group.options.map((option) => <button type="button" key={option.key} onClick={() => { setAgentMode(option.key); setModelMenu(false); }}><span><strong>{option.label}{option.premium && account?.workspace.plan_code === "astra_free" ? " ★" : ""}</strong><small>{option.description}</small></span>{agentMode === option.key ? <CheckCircle size={16} /> : null}</button>)}
-                        </div>)}
-                        <button type="button" onClick={() => { setModelMenu(false); setPricingOpen(true); }}><span><strong>Higher limits</strong><small>Unlock premium depth, larger projects and Live Voice</small></span></button>
+                        <div className={styles.modelMenuGroup}>
+                          <div className={styles.modelMenuGroupLabel}>Chat mode</div>
+                          {ASTRA_PRIMARY_MODES.map((option) => <button type="button" key={option.key} onClick={() => selectPrimaryMode(option)}><span><strong>{option.label}{option.premium && account?.workspace.plan_code === "astra_free" ? " ★" : ""}</strong><small>{option.description}</small></span>{agentMode === option.key && !specialistMode ? <CheckCircle size={16} /> : null}</button>)}
+                        </div>
+                        <button type="button" onClick={() => { setModelMenu(false); setSpecialistToolsOpen(true); }}><span><strong>Specialist tools</strong><small>Research, coding, file analysis and business workflows</small></span></button>
                       </div> : null}
                     </div>
                     <button type="button" className={`${styles.sendButton} ${sending ? styles.stopButton : ""}`} disabled={sending ? stoppingGeneration : ((!composer.trim() && !attachments.length) || uploadingAttachment)} onClick={() => void sendMessage()} aria-label={sending ? "Stop generating" : "Send message"} title={sending ? "Stop generating" : "Send message"}>{sending ? <StopCircle size={19} weight="fill" /> : <ArrowUp size={19} weight="bold" />}</button>
@@ -2623,11 +2699,11 @@ export function AstraChat() {
                     {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraGeneratedAsset metadata={message.metadata} workspaceSlug={account?.workspace.slug} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
-                {sending ? <article className={styles.assistantMessage}>
+                {sending && !responseFinalized ? <article className={styles.assistantMessage}>
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div>
+                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b><small>{publicRunStatus(runEvents)}</small></div></div>
                     {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
@@ -2636,6 +2712,7 @@ export function AstraChat() {
               </div>
               <div className={styles.threadComposer}><div className={styles.threadComposerInner}>
                 <textarea ref={composerRef} rows={2} value={composer} onFocus={() => setShowWelcomeBrand(false)} onChange={(event) => { setShowWelcomeBrand(false); setComposer(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendMessage(); } }} placeholder={liveVoice ? "Live voice transcript appears here…" : "Reply to Astra AI..."} />
+                {specialistLabel ? <button type="button" className={styles.specialistModeChip} onClick={() => setSpecialistMode(null)}>Specialist: {specialistLabel}<span>Auto</span></button> : null}
                 {companyBrainSelected ? <div className={styles.sourceActive}><Buildings size={14} /> Company Brain active</div> : null}
                 {activeProject ? <div className={`${styles.sourceActive} ${styles.projectContextPill}`}><Briefcase size={14} /> Project: {activeProject.name}<button type="button" onClick={leaveProject}>Leave</button></div> : null}
                 {attachments.length ? <div className={styles.attachmentTray}>{attachments.map((item) => <div className={styles.attachmentChip} key={item.id}><FileText size={15} /><span><strong>{item.original_filename}</strong><small>{formatBytes(item.byte_size)}</small></span><button type="button" onClick={() => void removePendingAttachment(item)}><X size={13} /></button></div>)}</div> : null}
@@ -2694,6 +2771,19 @@ export function AstraChat() {
             ? <button type="button" className={styles.switchAuth} onClick={() => { setAuthError(null); setAuthMode((mode) => mode === "login" ? "register" : "login"); }}>{authMode === "login" ? "Create an account with email" : "Already have an account? Sign in"}</button>
             : <p className={styles.secureSignupNote}>New Free accounts require verified Google. Password registration is disabled to reduce temporary-email and automated account abuse.</p>}
           {authError && authMode !== "login" ? <div className={styles.authError}>{authError}</div> : null}
+        </section>
+      </div> : null}
+
+      {specialistToolsOpen ? <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSpecialistToolsOpen(false); }}>
+        <section className={`${styles.featureModal} ${styles.specialistModal}`} role="dialog" aria-modal="true" aria-label="Astra specialist tools">
+          <button type="button" className={styles.modalClose} onClick={() => setSpecialistToolsOpen(false)}><X size={18} /></button>
+          <div className={styles.modalBrand}><span><Sparkle size={18} weight="fill" /></span>Astra Specialist Tools</div>
+          <h2>Choose a specialist when you want one</h2>
+          <p>Main chat stays simple. Astra Smart can route automatically, or you can explicitly choose a specialist for this chat.</p>
+          <div className={styles.specialistGrid}>
+            {ASTRA_SPECIALIST_GROUPS.map((group) => <div key={group.label}><strong>{group.label}</strong>{group.options.map((option) => <button type="button" key={option.key} onClick={() => selectSpecialistMode(option)}><span><b>{option.label}{option.premium && account?.workspace.plan_code === "astra_free" ? " ★" : ""}</b><small>{option.description}</small></span>{specialistMode === option.key ? <CheckCircle size={16} /> : null}</button>)}</div>)}
+          </div>
+          {specialistMode ? <button type="button" className={styles.secondaryAction} onClick={() => { setSpecialistMode(null); setSpecialistToolsOpen(false); }}>Return to automatic routing</button> : null}
         </section>
       </div> : null}
 

@@ -44,6 +44,7 @@ class GeneratedProjectBundle:
             "content_type": self.attachment.content_type,
             "asset_kind": self.asset_kind,
             "file_count": self.file_count,
+            "download_ttl_minutes": GENERATED_PROJECT_ASSET_TTL_MINUTES,
             "source_url": self.source_url,
             "download_path": f"generated-assets/{self.attachment.id}?download=1",
             "expires_at": self.attachment.expires_at.isoformat(),
@@ -61,10 +62,15 @@ _REFERENCE_TERMS = re.compile(
     re.IGNORECASE,
 )
 _BUILD_TERMS = re.compile(
-    r"\b(?:build|create|make|generate|develop|design|banao|bana do|banado|bnado|tayyar karo|"
-    r"website|web site|landing page|webpage|web page)\b",
+    r"\b(?:build|create|make|generate|develop|implement|code|banao|bnao|bana\s+do|banado|bnado|"
+    r"tayyar\s+karo|tayyar\s+kar\s+do|complete\s+bana(?:o|do|kar)|poori\s+website\s+bana(?:o|do|kar))\b",
     re.IGNORECASE,
 )
+_IDEA_ONLY_TERMS = re.compile(
+    r"\b(?:idea|ideas|suggest|suggestion|concept|inspiration|options?|examples?|feature\s+ideas?)\b",
+    re.IGNORECASE,
+)
+GENERATED_PROJECT_ASSET_TTL_MINUTES = 5
 _SOURCE_PACKAGE_TERMS = re.compile(
     r"\b(?:complete|full|production[- ]ready|project files?|source files?|codebase|repository|repo|zip|download|"
     r"saara code|poora project|poori website|complete bana(?:o|do|kar))\b",
@@ -86,7 +92,10 @@ def is_source_project_bundle_request(text: str, *, plan_code: str, capability: s
     if plan_code == "astra_free" or capability not in {"website_builder", "software_builder"}:
         return False
     value = " ".join((text or "").split())
-    if not _BUILD_TERMS.search(value) and capability != "software_builder":
+    explicit_build = bool(_BUILD_TERMS.search(value))
+    if _IDEA_ONLY_TERMS.search(value) and not explicit_build:
+        return False
+    if not explicit_build and capability != "software_builder":
         return False
     return bool(_SOURCE_PACKAGE_TERMS.search(value))
 
@@ -561,7 +570,7 @@ def create_project_bundle_asset(
             "javascript_executed_during_validation": False,
             "network_access_during_validation": False,
         },
-        expires_at=utc_now() + timedelta(hours=settings.astra_generated_asset_ttl_hours_paid),
+        expires_at=utc_now() + timedelta(minutes=GENERATED_PROJECT_ASSET_TTL_MINUTES),
     )
     db.add(item)
     db.flush()
@@ -725,7 +734,7 @@ def create_source_project_bundle_asset(
             "javascript_executed_during_validation": False,
             "network_access_during_validation": False,
         },
-        expires_at=utc_now() + timedelta(hours=settings.astra_generated_asset_ttl_hours_paid),
+        expires_at=utc_now() + timedelta(minutes=GENERATED_PROJECT_ASSET_TTL_MINUTES),
     )
     db.add(item)
     db.flush()
