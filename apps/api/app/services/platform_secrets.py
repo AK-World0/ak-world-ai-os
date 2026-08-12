@@ -347,11 +347,25 @@ def runtime_settings(
             if metadata.get("api_base_url"):
                 updates[mapping["api_base_url"]] = str(metadata["api_base_url"]).strip()
 
-            model = session.scalar(
-                select(AIModelCatalog)
-                .where(AIModelCatalog.provider_id == provider.id)
-                .order_by(AIModelCatalog.updated_at.desc())
-            )
+            configured_model_key = str(
+                metadata.get("default_model_key")
+                or getattr(base, mapping["model_key"], "")
+                or ""
+            ).strip()
+            model = None
+            if configured_model_key:
+                model = session.scalar(
+                    select(AIModelCatalog).where(
+                        AIModelCatalog.provider_id == provider.id,
+                        AIModelCatalog.model_key == configured_model_key,
+                    )
+                )
+            if model is None:
+                model = session.scalar(
+                    select(AIModelCatalog)
+                    .where(AIModelCatalog.provider_id == provider.id)
+                    .order_by(AIModelCatalog.updated_at.desc())
+                )
             if model is not None:
                 updates[mapping["model_key"]] = model.model_key
                 short = provider.provider_key.removesuffix("-adapter").replace("-", "_")

@@ -23,6 +23,12 @@ from app.services.ai_provider_adapters import (
 )
 from app.services.audit import record_audit_event
 from app.services.ai_provider_control import HEALTH_GATED_PROVIDER_KEYS, classify_provider_failure, provider_capabilities
+from app.services.astra_model_router import (
+    ASTRA_APPROVED_PROVIDER_KEYS,
+    astra_route_profile,
+    model_profile_metadata,
+    route_preferences,
+)
 from app.services.platform_secrets import runtime_settings
 from app.services.astra_attachments import current_plan_code
 from app.services.astra_commercial_policy import openai_emergency_budget_available
@@ -104,6 +110,10 @@ def _model_circuit_open(model: AIModelCatalog, *, now: datetime | None = None) -
 
 
 def _runtime_cooldown_seconds(kind: str, consecutive_failures: int) -> int:
+    if kind == "model_retired":
+        return 31536000
+    if kind == "model_transport":
+        return min(900, 120 * max(1, consecutive_failures))
     if kind in {"authentication", "model"}:
         return 900
     if kind == "quota":
@@ -146,8 +156,31 @@ def _record_model_runtime_failure(model: AIModelCatalog, error: str) -> None:
             else ""
         ),
     })
+    if kind == "model_retired":
+        metadata["astra_retired_model"] = True
+        metadata["astra_retired_at"] = utc_now().isoformat()
+        model.status = "disabled"
     metadata["runtime_circuit"] = circuit
     model.model_metadata = metadata
+
+
+def _record_provider_runtime_failure(provider: AIProvider, error: str) -> None:
+    kind, health, quota = classify_provider_failure(error)
+    if kind not in {"quota", "authentication", "configuration"}:
+        return
+    metadata = dict(provider.provider_metadata or {})
+    metadata.update({
+        "last_test_status": "failed",
+        "last_error": str(error or "")[:1000],
+        "health_state": health,
+        "quota_state": quota,
+        "failure_kind": kind,
+        "consecutive_failures": int(metadata.get("consecutive_failures") or 0) + 1,
+        "routing_ready": False,
+        "runtime_deferred_at": utc_now().isoformat(),
+    })
+    provider.provider_metadata = metadata
+    provider.status = "disabled"
 
 
 def estimate_tokens(text: str) -> int:
@@ -358,6 +391,54 @@ def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
     return adapters
 
 
+def configured_adapter_for_route(
+    db: Session,
+    *,
+    provider: AIProvider,
+    model: AIModelCatalog,
+) -> AIAdapter:
+    """Build an adapter for the actual routed model, not the provider default alias."""
+    settings = runtime_settings(db)
+    if provider.provider_key == "nara-adapter":
+        return OpenAICompatibleChatAdapter(
+            settings,
+            provider_name="NaraRouter",
+            api_base_url=settings.nara_api_base_url,
+            api_key=settings.nara_api_key,
+            model=model.model_key,
+        )
+    if provider.provider_key == "bluesminds-adapter":
+        return OpenAICompatibleChatAdapter(
+            settings,
+            provider_name="BluesMinds",
+            api_base_url=settings.bluesminds_api_base_url,
+            api_key=settings.bluesminds_api_key,
+            model=model.model_key,
+        )
+    if provider.provider_key == "agentrouter-adapter":
+        if _agentrouter_uses_anthropic_messages(model.model_key):
+            return AgentRouterClaudeCodeAdapter(
+                settings,
+                provider_name="AgentRouter",
+                api_base_url=settings.agentrouter_api_base_url,
+                api_key=settings.agentrouter_api_key,
+                model=model.model_key,
+                auth_mode="bearer",
+            )
+        return OpenAICompatibleChatAdapter(
+            settings,
+            provider_name="AgentRouter",
+            api_base_url=_openai_compatible_v1_base(settings.agentrouter_api_base_url),
+            api_key=settings.agentrouter_api_key,
+            model=model.model_key,
+        )
+    adapters = configured_adapters(db)
+    adapter = adapters.get(provider.adapter_type)
+    if adapter is None:
+        raise AIGatewayError("The provider adapter is not enabled or configured in this environment")
+    return adapter
+
+
 def external_provider_execution_enabled(db: Session | None = None) -> bool:
     settings = runtime_settings(db) if db is not None else get_settings()
     return settings.ai_external_providers_enabled and settings.ai_primary_text_provider != "internal"
@@ -483,6 +564,7 @@ def _upsert_model(
     external_provider: bool,
     input_cost_microusd_per_1k: int = 0,
     output_cost_microusd_per_1k: int = 0,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> AIModelCatalog:
     model = db.scalar(
         select(AIModelCatalog).where(
@@ -508,6 +590,7 @@ def _upsert_model(
                 "pricing_type": "configure_current_provider_rates_before_cost_reporting" if external_provider else "estimated_internal_compute",
                 "production_quality_model": external_provider,
                 "tools_enabled": False,
+                **dict(extra_metadata or {}),
             },
         )
         db.add(model)
@@ -525,6 +608,7 @@ def _upsert_model(
             "external_provider": external_provider,
             "production_quality_model": external_provider,
             "tools_enabled": False,
+            **dict(extra_metadata or {}),
         })
         model.model_metadata = metadata
     return model
@@ -547,6 +631,97 @@ def _ordered_provider_keys(
         if key in active_provider_keys and key not in ordered
     )
     return ordered
+
+
+def _sync_astra_discovered_models(
+    db: Session,
+    *,
+    providers: dict[str, AIProvider],
+    settings: Any,
+) -> None:
+    provider_defaults = {
+        "nara-adapter": (
+            settings.nara_model,
+            settings.nara_context_window,
+            settings.nara_input_cost_microusd_per_1k,
+            settings.nara_output_cost_microusd_per_1k,
+        ),
+        "agentrouter-adapter": (
+            settings.agentrouter_model,
+            settings.agentrouter_context_window,
+            settings.agentrouter_input_cost_microusd_per_1k,
+            settings.agentrouter_output_cost_microusd_per_1k,
+        ),
+        "bluesminds-adapter": (
+            settings.bluesminds_model,
+            settings.bluesminds_context_window,
+            settings.bluesminds_input_cost_microusd_per_1k,
+            settings.bluesminds_output_cost_microusd_per_1k,
+        ),
+    }
+    for provider_key, (default_model, context_window, input_rate, output_rate) in provider_defaults.items():
+        provider = providers.get(provider_key)
+        if provider is None:
+            continue
+        provider_metadata = dict(provider.provider_metadata or {})
+        if default_model:
+            provider_metadata["default_model_key"] = str(
+                provider_metadata.get("default_model_key") or default_model
+            ).strip()
+        discovered = [
+            str(value).strip()
+            for value in (provider_metadata.get("discovered_models") or [])
+            if str(value).strip()
+        ]
+        # The configured model must remain available even if a provider temporarily
+        # omits it from discovery while changing aliases.
+        if default_model and default_model not in discovered:
+            discovered.append(default_model)
+        provider_metadata["astra_catalog_model_count"] = len(discovered)
+        provider_metadata["astra_text_routing_restricted"] = True
+        provider.provider_metadata = provider_metadata
+
+        for model_key in discovered:
+            profile = model_profile_metadata(provider_key, model_key)
+            route_profiles = list(profile.get("astra_route_profiles") or [])
+            capability_class = (
+                f"astra_{route_profiles[0]}"
+                if route_profiles
+                else "astra_discovered_model"
+            )
+            existing_model = db.scalar(
+                select(AIModelCatalog).where(
+                    AIModelCatalog.provider_id == provider.id,
+                    AIModelCatalog.model_key == model_key,
+                )
+            )
+            existing_metadata = dict(existing_model.model_metadata or {}) if existing_model is not None else {}
+            retired = bool(existing_metadata.get("astra_retired_model"))
+            _upsert_model(
+                db,
+                provider=provider,
+                model_key=model_key,
+                display_name=model_key,
+                capability_class=capability_class,
+                status=(
+                    "disabled"
+                    if retired
+                    else "active" if provider.status == "active" else "disabled"
+                ),
+                context_window=max(0, int(context_window or 0)),
+                max_output_tokens=max(
+                    1200,
+                    settings.astra_personal_max_output_tokens,
+                    settings.astra_code_repair_max_output_tokens,
+                ),
+                external_provider=True,
+                input_cost_microusd_per_1k=max(0, int(input_rate or 0)),
+                output_cost_microusd_per_1k=max(0, int(output_rate or 0)),
+                extra_metadata={
+                    **profile,
+                    "pricing_type": "provider_default_rate_until_model_specific_rate_is_configured",
+                },
+            )
 
 
 def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
@@ -703,6 +878,8 @@ def ensure_ai_catalog(db: Session, tenant: Tenant) -> None:
             input_cost_microusd_per_1k=input_rate,
             output_cost_microusd_per_1k=output_rate,
         )
+
+    _sync_astra_discovered_models(db, providers=providers, settings=settings)
 
     plan_code = current_plan_code(db, tenant.id)
     active_external_models = {
@@ -877,6 +1054,97 @@ def select_route_candidates(
     ]
 
 
+def select_astra_route_candidates(
+    db: Session,
+    *,
+    tenant_id: str,
+    task_type: str,
+    request_metadata: dict[str, Any] | None,
+    image_inputs: list[dict[str, str]] | None,
+) -> tuple[str, list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]]]:
+    if task_type not in SAFE_TASK_TYPES:
+        raise AIGatewayError("Task type is not enabled in the governed AI gateway")
+    policy = db.scalar(
+        select(AIRoutePolicy).where(
+            AIRoutePolicy.tenant_id == tenant_id,
+            AIRoutePolicy.task_type == task_type,
+            AIRoutePolicy.enabled.is_(True),
+        )
+    )
+    if policy is None:
+        raise AIGatewayError("No enabled routing policy exists for this task type")
+
+    profile = astra_route_profile(
+        task_type=task_type,
+        request_metadata=request_metadata,
+        has_images=bool(image_inputs),
+    )
+    candidates: list[tuple[AIRoutePolicy, AIModelCatalog, AIProvider]] = []
+    seen: set[tuple[str, str]] = set()
+    for preference in route_preferences(profile):
+        if preference.provider_key not in ASTRA_APPROVED_PROVIDER_KEYS:
+            continue
+        provider = db.scalar(
+            select(AIProvider).where(
+                AIProvider.provider_key == preference.provider_key,
+                AIProvider.status == "active",
+            )
+        )
+        if provider is None:
+            continue
+        model = db.scalar(
+            select(AIModelCatalog).where(
+                AIModelCatalog.provider_id == provider.id,
+                AIModelCatalog.model_key == preference.model_key,
+                AIModelCatalog.status == "active",
+            )
+        )
+        if model is None or _model_circuit_open(model):
+            continue
+        metadata = dict(model.model_metadata or {})
+        if image_inputs and not bool(metadata.get("astra_supports_vision")):
+            continue
+        try:
+            configured_adapter_for_route(db, provider=provider, model=model)
+        except Exception:
+            continue
+        key = (provider.provider_key, model.model_key)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append((policy, model, provider))
+
+    # Recovery safety: if a provider changed aliases after discovery, keep Astra
+    # inside the approved three-provider boundary and use another explicitly
+    # route-eligible model rather than leaking into legacy fallbacks.
+    if not candidates:
+        models = db.scalars(
+            select(AIModelCatalog).where(AIModelCatalog.status == "active")
+        ).all()
+        for model in models:
+            metadata = dict(model.model_metadata or {})
+            if not bool(metadata.get("astra_routing_eligible")):
+                continue
+            if image_inputs and not bool(metadata.get("astra_supports_vision")):
+                continue
+            provider = db.get(AIProvider, model.provider_id)
+            if provider is None or provider.status != "active" or provider.provider_key not in ASTRA_APPROVED_PROVIDER_KEYS:
+                continue
+            if _model_circuit_open(model):
+                continue
+            try:
+                configured_adapter_for_route(db, provider=provider, model=model)
+            except Exception:
+                continue
+            key = (provider.provider_key, model.model_key)
+            if key in seen:
+                continue
+            seen.add(key)
+            candidates.append((policy, model, provider))
+
+    return profile, candidates
+
+
 def _execute_safe_text_analysis_once(
     db: Session,
     *,
@@ -969,7 +1237,9 @@ def _execute_safe_text_analysis_once(
         execution_metadata={
             **(request_metadata or {}),
             "instruction_supplied": bool(instruction),
-            "router_capability_class": policy.capability_class,
+            "router_capability_class": str(
+                (request_metadata or {}).get("astra_route_profile") or policy.capability_class
+            ),
             "external_tools": web_search_requested,
             "web_search_requested": web_search_requested,
             "web_search_external_access": web_search_requested,
@@ -990,7 +1260,7 @@ def _execute_safe_text_analysis_once(
         raise AIGatewayError("Idempotency key already used") from exc
 
     try:
-        result = configured_adapters(db)[provider.adapter_type].execute(
+        result = configured_adapter_for_route(db, provider=provider, model=model).execute(
             input_text=adapter_input,
             instruction=instruction,
             max_output_tokens=output_limit,
@@ -1125,6 +1395,7 @@ def _execute_safe_text_analysis_once(
         raise
     except Exception as exc:
         _record_model_runtime_failure(model, str(exc))
+        _record_provider_runtime_failure(provider, str(exc))
         execution.status = "failed"
         execution.error_message = str(exc)
         execution.completed_at = utc_now()
@@ -1186,19 +1457,39 @@ def execute_safe_text_analysis(
     image_inputs: list[dict[str, str]] | None = None,
     stream_callback: Callable[[str], None] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
-    candidates = select_route_candidates(db, tenant_id=tenant_id, task_type=task_type)
-    if not candidates:
-        raise AIGatewayError("All governed AI models for this route are temporarily cooling down after recent upstream failures")
     plan_code = current_plan_code(db, tenant_id)
+    # Only the public Astra surface gets the owner-approved three-provider
+    # customer router. Business OS/internal jobs keep their separately governed
+    # route policies even when the tenant also owns an Astra subscription.
+    is_astra_customer = str((request_metadata or {}).get("surface") or "").startswith("astra")
+    astra_profile = ""
+    if is_astra_customer:
+        astra_profile, candidates = select_astra_route_candidates(
+            db,
+            tenant_id=tenant_id,
+            task_type=task_type,
+            request_metadata=request_metadata,
+            image_inputs=image_inputs,
+        )
+    else:
+        candidates = select_route_candidates(db, tenant_id=tenant_id, task_type=task_type)
+    if not candidates:
+        if is_astra_customer:
+            raise AIGatewayError("Astra's approved AI models are temporarily unavailable")
+        raise AIGatewayError("All governed AI models for this route are temporarily cooling down after recent upstream failures")
     settings = runtime_settings(db)
     excluded_provider_keys = {
         str(value).strip()
         for value in ((request_metadata or {}).get("excluded_provider_keys") or [])
         if str(value).strip()
     }
+    blocked_provider_keys: set[str] = set()
     errors: list[str] = []
     for index, candidate in enumerate(candidates):
         _policy, _model, provider = candidate
+        if provider.provider_key in blocked_provider_keys:
+            errors.append(f"{provider.provider_key}: skipped after provider-wide runtime failure")
+            continue
         if provider.provider_key in excluded_provider_keys:
             errors.append(f"{provider.provider_key}: skipped by governed quality retry")
             continue
@@ -1212,19 +1503,11 @@ def execute_safe_text_analysis(
             ):
                 errors.append(f"{provider.provider_key}: skipped because Zen free is restricted to public non-sensitive coding prompts")
                 continue
-        if image_inputs and provider.adapter_type in {
-            "groq_chat_completions",
-            "zen_chat_completions",
-            "cloudflare_workers_ai_chat_completions",
-            "openrouter_chat_completions",
-            "nara_chat_completions",
-            "agentrouter_chat_completions",
-            "agentrouter_anthropic_messages",
-            "bluesminds_chat_completions",
-            "mock_safe_text",
-        }:
-            errors.append(f"{provider.provider_key}: image input unsupported")
-            continue
+        if image_inputs:
+            model_metadata = dict(_model.model_metadata or {})
+            if not bool(model_metadata.get("astra_supports_vision")):
+                errors.append(f"{provider.provider_key}/{_model.model_key}: image input unsupported")
+                continue
         effective_ceiling = request_cost_ceiling_microusd
         if plan_code == "astra_free" and provider.provider_key == "openai-free-adapter":
             allowed, reason = openai_emergency_budget_available(db, user_id=user_id)
@@ -1240,6 +1523,8 @@ def execute_safe_text_analysis(
             "provider_fallback_count": len(candidates),
             "provider_fallback_key": provider.provider_key,
             "response_plan_code": plan_code,
+            "astra_route_profile": astra_profile if is_astra_customer else None,
+            "astra_three_provider_only": is_astra_customer,
         }
         try:
             execution, selected_model, selected_provider = _execute_safe_text_analysis_once(
@@ -1258,6 +1543,9 @@ def execute_safe_text_analysis(
             raise
         except Exception as exc:
             db.rollback()
+            kind, _health, _quota = classify_provider_failure(str(exc))
+            if kind in {"quota", "authentication", "configuration"}:
+                blocked_provider_keys.add(provider.provider_key)
             errors.append(f"{provider.provider_key}: {type(exc).__name__}: {str(exc)[:240]}")
     detail = "; ".join(errors[-4:]) or "No configured provider was available"
     raise AIGatewayError(f"All governed AI providers were unavailable: {detail}")

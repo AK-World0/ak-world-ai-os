@@ -295,6 +295,19 @@ def _word_count(text: str) -> int:
     return len(re.findall(r"\S+", text or ""))
 
 
+def _has_repeated_substantive_sentences(text: str) -> bool:
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text or "")
+    seen: set[str] = set()
+    for part in parts:
+        normalized = re.sub(r"[^a-z0-9\u0600-\u06ff\u0900-\u097f]+", " ", part.casefold()).strip()
+        if len(normalized) < 28:
+            continue
+        if normalized in seen:
+            return True
+        seen.add(normalized)
+    return False
+
+
 def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart") -> bool:
     value = " ".join((text or "").split())
     if not value or capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"}:
@@ -563,6 +576,14 @@ def assess_public_answer(
 
     simple_request = is_simple_direct_request(request_value, capability=capability)
     answer_word_count = _word_count(answer_value)
+    if _has_repeated_substantive_sentences(answer_value):
+        reasons.append("repetitive_answer")
+    if (
+        answer_value.rstrip().endswith("?")
+        and not request_may_need_clarification(request_value)
+        and any(marker in lowered_answer for marker in _CLARIFICATION_MARKERS)
+    ):
+        reasons.append("unnecessary_follow_up_question")
     if re.search(r"<\s*br\s*/?\s*>|</?p\s*>", answer_value, re.IGNORECASE):
         reasons.append("raw_html_visible")
     if simple_request:

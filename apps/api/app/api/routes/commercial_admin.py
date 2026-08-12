@@ -108,6 +108,31 @@ def _require_platform_admin(access: WorkspaceAccess) -> None:
         )
 
 
+def _provider_default_model(db: DbSession, provider: AIProvider) -> AIModelCatalog | None:
+    """Resolve the owner's configured provider default deterministically.
+
+    Full model discovery can add hundreds of catalog rows. Never use the most
+    recently updated row as the provider default because catalog sync order is
+    not a routing decision.
+    """
+    metadata = dict(provider.provider_metadata or {})
+    configured_key = str(metadata.get("default_model_key") or "").strip()
+    if configured_key:
+        model = db.scalar(
+            select(AIModelCatalog).where(
+                AIModelCatalog.provider_id == provider.id,
+                AIModelCatalog.model_key == configured_key,
+            )
+        )
+        if model is not None:
+            return model
+    return db.scalar(
+        select(AIModelCatalog)
+        .where(AIModelCatalog.provider_id == provider.id)
+        .order_by(AIModelCatalog.updated_at.desc())
+    )
+
+
 def _audit(
     db: DbSession,
     access: WorkspaceAccess,
@@ -1204,11 +1229,7 @@ def providers(
     since = datetime.now(UTC) - timedelta(days=30)
     result: list[ProviderControlRead] = []
     for provider in db.scalars(select(AIProvider).order_by(AIProvider.display_name)).all():
-        model = db.scalar(
-            select(AIModelCatalog)
-            .where(AIModelCatalog.provider_id == provider.id)
-            .order_by(AIModelCatalog.updated_at.desc())
-        )
+        model = _provider_default_model(db, provider)
         usage_count, cost = db.execute(
             select(func.count(AIUsageLedger.id), func.coalesce(func.sum(AIUsageLedger.cost_microusd), 0)).where(
                 AIUsageLedger.provider_id == provider.id,
@@ -1282,14 +1303,20 @@ def update_provider(
     })
     provider.provider_metadata = metadata
     provider.status = "active" if payload.enabled and (bool(metadata.get("configured")) or not provider.external_execution) else "disabled"
+    previous_model = _provider_default_model(db, provider)
+    previous_model_key = str(
+        metadata.get("default_model_key")
+        or (previous_model.model_key if previous_model is not None else "")
+    ).strip()
+    requested_model_key = payload.model_key.strip()
     model = db.scalar(
-        select(AIModelCatalog)
-        .where(AIModelCatalog.provider_id == provider.id)
-        .order_by(AIModelCatalog.updated_at.desc())
+        select(AIModelCatalog).where(
+            AIModelCatalog.provider_id == provider.id,
+            AIModelCatalog.model_key == requested_model_key,
+        )
     )
-    previous_model_key = model.model_key if model is not None else ""
     configuration_changed = bool(
-        previous_model_key != payload.model_key.strip()
+        previous_model_key != requested_model_key
         or previous_api_base_url.rstrip("/") != payload.api_base_url.strip().rstrip("/")
     )
     if configuration_changed and provider.provider_key in HEALTH_GATED_PROVIDER_KEYS:
@@ -1307,18 +1334,21 @@ def update_provider(
     if model is None:
         model = AIModelCatalog(
             provider_id=provider.id,
-            model_key=payload.model_key.strip(),
-            display_name=payload.model_key.strip(),
+            model_key=requested_model_key,
+            display_name=requested_model_key,
             capability_class="premium_text" if provider.external_execution else "safe_text",
         )
         db.add(model)
-    model.model_key = payload.model_key.strip()
-    model.display_name = payload.model_key.strip()
+    model.model_key = requested_model_key
+    model.display_name = requested_model_key
     model.status = provider.status
     model.context_window = payload.context_window
     model.max_output_tokens = payload.max_output_tokens
     model.input_cost_microusd_per_1k = payload.input_cost_microusd_per_1k
     model.output_cost_microusd_per_1k = payload.output_cost_microusd_per_1k
+    metadata = dict(provider.provider_metadata or {})
+    metadata["default_model_key"] = requested_model_key
+    provider.provider_metadata = metadata
     db.flush()
     ensure_ai_catalog(db, access.membership.tenant)
     provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key)) or provider
@@ -1352,11 +1382,7 @@ def test_provider(
     provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key))
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider not found")
-    model = db.scalar(
-        select(AIModelCatalog)
-        .where(AIModelCatalog.provider_id == provider.id)
-        .order_by(AIModelCatalog.updated_at.desc())
-    )
+    model = _provider_default_model(db, provider)
     started = datetime.now(UTC)
     provider_secret = secret_value(db, PROVIDER_SECRET_SCOPES.get(provider.provider_key, ""), "api_key") if provider.provider_key in PROVIDER_SECRET_SCOPES else ""
     try:
@@ -1413,11 +1439,7 @@ def discover_models(
     provider = db.scalar(select(AIProvider).where(AIProvider.provider_key == provider_key))
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider not found")
-    model = db.scalar(
-        select(AIModelCatalog)
-        .where(AIModelCatalog.provider_id == provider.id)
-        .order_by(AIModelCatalog.updated_at.desc())
-    )
+    model = _provider_default_model(db, provider)
     metadata = dict(provider.provider_metadata or {})
     scope = PROVIDER_SECRET_SCOPES.get(provider.provider_key, "")
     api_key = secret_value(db, scope, "api_key") if scope else ""
@@ -1481,11 +1503,10 @@ def update_routing(
     access: Annotated[WorkspaceAccess, Depends(require_permission("billing.manage"))],
 ) -> RoutingControlRead:
     _require_platform_admin(access)
-    allowed = {
-        "groq", "google", "cloudflare", "openrouter", "openai_free",
-        "openai", "anthropic", "internal",
-        "nara", "agentrouter", "bluesminds",
-    }
+    # Astra customer routing is intentionally restricted to the three
+    # owner-approved provider gateways. Other integrations can remain configured
+    # for unrelated platform features, but they cannot be reintroduced here.
+    allowed = {"nara", "agentrouter", "bluesminds"}
     order = list(dict.fromkeys(value.strip() for value in payload.free_provider_order if value.strip()))
     if any(value not in allowed for value in order) or payload.paid_primary_provider not in allowed:
         raise HTTPException(status_code=422, detail="Routing contains an unsupported provider key")

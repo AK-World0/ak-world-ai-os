@@ -38,13 +38,27 @@ def provider_capabilities(provider_key: str) -> list[str]:
 
 def classify_provider_failure(message: str) -> tuple[str, str, str]:
     value = (message or "").lower()
-    if any(token in value for token in ("weekly usage limit", "quota exceeded", "usage limit", "insufficient quota")):
+    if any(token in value for token in ("end of life", "reached its end of life", "http 410")):
+        return "model_retired", "degraded", "unknown"
+    if any(token in value for token in (
+        "insufficient credits", "payment required", "top up your balance",
+        "top up", "insufficient balance", "weekly usage limit",
+        "quota exceeded", "usage limit", "insufficient quota",
+    )):
         return "quota", "degraded", "exhausted"
+    if any(token in value for token in (
+        "returned a non-json response", "returned no text output",
+        "invalid json response", "empty response body",
+    )):
+        return "model_transport", "degraded", "unknown"
     if "429" in value or "rate limit" in value or "too many requests" in value:
         return "rate_limit", "degraded", "throttled"
     if any(token in value for token in ("401", "403", "unauthorized", "unauthenticated", "invalid api key", "forbidden")):
         return "authentication", "blocked", "unknown"
-    if any(token in value for token in ("model not found", "unknown model", "invalid model", "received model group")):
+    if any(token in value for token in (
+        "model not found", "unknown model", "invalid model", "received model group",
+        "not found for account",
+    )):
         return "model", "degraded", "unknown"
     if any(token in value for token in ("timeout", "timed out")):
         return "timeout", "degraded", "unknown"

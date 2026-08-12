@@ -1298,7 +1298,7 @@ def execute_workspace_turn(
         "astra_agent_mode": mode,
         "astra_free_service_tier": "lite" if lite_mode else "full",
     })
-    emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
+    emit_run_event(run_id, code="conversation_context", label="Understanding your request", category="context")
     history = _conversation_history(
         db,
         tenant_id=tenant_id,
@@ -1372,7 +1372,7 @@ def execute_workspace_turn(
             emit_run_event(
                 run_id,
                 code="project_memory_context",
-                label="Reviewing Project Memory",
+                label="Reviewing relevant project context",
                 category="context",
             )
             context_sections.append(
@@ -1393,13 +1393,13 @@ def execute_workspace_turn(
             max_chars=1600,
         )
         if memory:
-            emit_run_event(run_id, code="memory_context", label="Reviewing relevant memory", category="context")
+            emit_run_event(run_id, code="memory_context", label="Reviewing relevant context", category="context")
             context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
             context_metadata["astra_memory_used"] = True
 
     if is_astra and attachment_ids:
         specialist_agents.append("Document Analysis Agent")
-        emit_run_event(run_id, code="attachment_context", label="Document Agent is reading attached files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
+        emit_run_event(run_id, code="attachment_context", label="Reading your files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
         try:
             attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
                 db,
@@ -1510,7 +1510,7 @@ def execute_workspace_turn(
             })
         else:
             specialist_agents.extend(["Web Research Agent", "Browser Agent"])
-            emit_run_event(run_id, code="web_research", label="Research Agent is visiting public web sources", category="research")
+            emit_run_event(run_id, code="web_research", label="Checking relevant public sources", category="research")
             web_settings = settings
             if free_plan:
                 web_settings = settings.model_copy(update={
@@ -1553,7 +1553,7 @@ def execute_workspace_turn(
             }
 
     if use_company_brain:
-        emit_run_event(run_id, code="company_brain", label="Reviewing Company Brain", category="knowledge")
+        emit_run_event(run_id, code="company_brain", label="Reviewing your approved company knowledge", category="knowledge")
         retrieval, ranked = retrieve_chunks(
             db,
             tenant_id=tenant_id,
@@ -1674,19 +1674,19 @@ def execute_workspace_turn(
         })
 
     mode_labels = {
-        "smart": "Thinking through your request",
-        "smart_fast": "Preparing a fast focused answer",
-        "smart_think": "Thinking carefully through your request",
-        "smart_pro": "Applying Astra Pro quality checks",
-        "research": "Reviewing evidence and thinking",
-        "research_deep": "Running deep multi-source research",
-        "coding": "Planning and writing the complete solution",
+        "smart": "Working on the best answer",
+        "smart_fast": "Writing a quick focused answer",
+        "smart_think": "Thinking carefully",
+        "smart_pro": "Applying deeper reasoning",
+        "research": "Reviewing the evidence",
+        "research_deep": "Checking multiple sources",
+        "coding": "Planning and writing the solution",
         "coding_quick_fix": "Diagnosing the smallest safe fix",
-        "coding_build": "Building the complete solution",
-        "coding_debug": "Debugging and reviewing the implementation",
-        "coding_architect": "Architecting the complete system",
-        "files_analyze": "Analyzing the supplied files",
-        "business": "Applying business analysis",
+        "coding_build": "Building the solution",
+        "coding_debug": "Debugging and checking the implementation",
+        "coding_architect": "Designing the system architecture",
+        "files_analyze": "Analyzing your files",
+        "business": "Working through the business problem",
     }
     emit_run_event(
         run_id,
@@ -1948,7 +1948,7 @@ def execute_workspace_turn(
         )
         set_run_partial_text(run_id, answer)
     if is_astra and not asset_rendered:
-        emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness and relevance", category="quality")
+        emit_run_event(run_id, code="quality_assurance", label="Checking the answer", category="quality")
         answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
             db,
             tenant_id=tenant_id,
@@ -2003,7 +2003,7 @@ def execute_workspace_turn(
             emit_run_event(
                 run_id,
                 code="quality_retry",
-                label="Quality Agent is rebuilding a more relevant answer",
+                label="Improving the answer",
                 category="quality",
                 detail=f"Attempt {quality_attempt_count} of {max_quality_attempts}",
             )
@@ -2176,7 +2176,7 @@ def execute_workspace_turn(
                     emit_run_event(
                         run_id,
                         code="quality_revision",
-                        label="Senior specialist is applying the quality review",
+                        label="Improving the answer",
                         category="quality",
                     )
                     revision_execution, revision_model, revision_provider = execute_safe_text_analysis(
@@ -2296,13 +2296,13 @@ def execute_workspace_turn(
                     # A hard semantic/safety mismatch should remain transparent,
                     # but the customer must not be told to resend the same request.
                     if language == "roman_ur":
-                        answer = "Yaar, main is request ka theek jawab abhi complete nahi kar saka. Tumhari baat yahin hai—dobara likhne ki zarurat nahi."
+                        answer = "Yaar, is jawab mein temporary masla aa gaya. Tumhara message safe hai—Try again se main isi request ko dobara answer kar dunga."
                     elif language == "ur":
-                        answer = "میں اس درخواست کا درست جواب ابھی مکمل نہیں کر سکا۔ آپ کی بات محفوظ ہے؛ اسے دوبارہ لکھنے کی ضرورت نہیں۔"
+                        answer = "اس جواب کے دوران عارضی مسئلہ آ گیا۔ آپ کا پیغام محفوظ ہے؛ Try again سے میں اسی درخواست کا جواب دوبارہ دوں گا۔"
                     elif language == "hi":
-                        answer = "मैं इस अनुरोध का सही जवाब अभी पूरा नहीं कर सका। आपकी बात यहीं सुरक्षित है; इसे दोबारा लिखने की ज़रूरत नहीं।"
+                        answer = "इस जवाब के दौरान अस्थायी समस्या आ गई। आपका संदेश सुरक्षित है; Try again से मैं इसी अनुरोध का जवाब दोबारा दूँगा।"
                     else:
-                        answer = "I couldn’t complete this answer cleanly, but your request is preserved here—you do not need to send it again."
+                        answer = "A temporary problem interrupted this answer. Your message is saved; use Try again and I’ll answer the same request."
                     quality_override = True
                     truncated = False
             quality_assessment = assess_public_answer(
@@ -2317,7 +2317,7 @@ def execute_workspace_turn(
     else:
         truncated = _execution_needs_continuation(execution, answer, content)
 
-    emit_run_event(run_id, code="finalizing", label="Formatting the final answer", category="system")
+    emit_run_event(run_id, code="finalizing", label="Preparing your final answer", category="system")
     current_usage = None
     nudge = None
     assistant_message = AIWorkspaceMessage(

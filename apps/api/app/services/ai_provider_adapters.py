@@ -910,13 +910,22 @@ class OpenAICompatibleChatAdapter:
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError(f"{self.provider_name} tool execution is not enabled in this adapter")
-        if image_inputs:
-            raise ProviderAdapterError(f"{self.provider_name} image input is not enabled for this model")
         started = time.perf_counter()
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         if instruction:
             messages.append({"role": "system", "content": instruction})
-        messages.append({"role": "user", "content": input_text})
+        if image_inputs:
+            content: list[dict[str, Any]] = [{"type": "text", "text": input_text}]
+            for image in image_inputs:
+                content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{image['media_type']};base64,{image['data_base64']}",
+                    },
+                })
+            messages.append({"role": "user", "content": content})
+        else:
+            messages.append({"role": "user", "content": input_text})
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,

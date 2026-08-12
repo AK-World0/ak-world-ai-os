@@ -647,17 +647,18 @@ function AstraGeneratedAsset({
 }
 
 function friendlyRequestError(error: unknown): string {
-  const message = error instanceof Error ? error.message : "Astra AI could not complete that message.";
+  const message = error instanceof Error ? error.message : "Astra could not finish that response.";
   if (/backend api is unavailable|backend service|failed to fetch|networkerror/i.test(message)) {
-    return "Astra AI could not reach the server. Your message was not completed; please retry in a moment.";
+    return "The connection dropped before Astra finished. Your message is still here—try again.";
   }
   if (/timed out/i.test(message)) {
-    return "The connection stopped before the response completed. Astra does not impose a fixed generation timer; please retry this message.";
+    return "That answer was interrupted before it finished. Your message is still here—try again.";
   }
-  if (/provider|api key|legacy response|traceback|internal server|execution id|model key/i.test(message)) {
-    return "Astra could not complete this response. No allowance was used; please retry.";
+  if (/provider|api key|legacy response|traceback|internal server|execution id|model key|approved ai models|governed ai/i.test(message)) {
+    return "Astra hit a temporary problem before the answer finished. Your message is still here—try again.";
   }
-  return message;
+  // Never pass arbitrary backend/infrastructure wording into the customer chat.
+  return "Astra hit a temporary problem before the answer finished. Your message is still here—try again.";
 }
 
 function messageTruncated(metadata?: Record<string, unknown>): boolean {
@@ -674,13 +675,16 @@ function responseLooksComplete(value: string): boolean {
 
 function publicRunStatus(events: AstraRunEvent[]): string {
   const event = events.at(-1);
-  if (!event) return "Understanding your request…";
+  if (!event) return "Understanding what you need…";
   const key = `${event.code} ${event.category}`.toLowerCase();
   if (/website|builder|bundle|source_project|software/.test(key)) return "Building and validating your project files…";
+  if (/attachment|files/.test(key)) return "Reading your files…";
   if (/research|web_research|source/.test(key)) return "Researching and checking sources…";
-  if (/quality|judge|review|qa/.test(key)) return "Checking the result…";
+  if (/quality|judge|review|qa/.test(key)) return "Checking the answer…";
   if (/final|format|complete/.test(key)) return "Preparing your final result…";
-  return "Working on your request…";
+  if (/model_generation|conversation/.test(key)) return "Writing your answer…";
+  if (/context|memory|knowledge/.test(key)) return "Understanding the relevant context…";
+  return "Working on it…";
 }
 
 

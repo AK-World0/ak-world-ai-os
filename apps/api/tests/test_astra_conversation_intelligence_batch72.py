@@ -85,4 +85,4 @@ def test_customer_resend_failure_copy_is_removed_from_runtime() -> None:
     assert "Dobara bhej dein—main seedha isi baat" not in source
     assert "max_quality_attempts = 1 if lightweight_turn else 3" in source
     assert "best_answer = answer" in source
-    assert "you do not need to send it again" in source
+    assert "you do not need to send it again" not in source
