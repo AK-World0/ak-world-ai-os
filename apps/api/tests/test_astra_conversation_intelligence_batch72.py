@@ -83,6 +83,6 @@ def test_customer_resend_failure_copy_is_removed_from_runtime() -> None:
     source = Path("app/services/research_intelligence.py").read_text(encoding="utf-8")
     assert "That reply did not finish cleanly. Please send it again" not in source
     assert "Dobara bhej dein—main seedha isi baat" not in source
-    assert "max_quality_attempts = 1 if lightweight_turn else 3" in source
+    assert "max_quality_attempts = task_envelope.max_quality_attempts" in source
     assert "best_answer = answer" in source
     assert "you do not need to send it again" not in source

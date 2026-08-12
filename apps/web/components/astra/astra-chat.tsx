@@ -675,16 +675,16 @@ function responseLooksComplete(value: string): boolean {
 
 function publicRunStatus(events: AstraRunEvent[]): string {
   const event = events.at(-1);
-  if (!event) return "Understanding what you need…";
+  if (!event) return "Understanding your request…";
   const key = `${event.code} ${event.category}`.toLowerCase();
   if (/website|builder|bundle|source_project|software/.test(key)) return "Building and validating your project files…";
   if (/attachment|files/.test(key)) return "Reading your files…";
-  if (/research|web_research|source/.test(key)) return "Researching and checking sources…";
-  if (/quality|judge|review|qa/.test(key)) return "Checking the answer…";
-  if (/final|format|complete/.test(key)) return "Preparing your final result…";
-  if (/model_generation|conversation/.test(key)) return "Writing your answer…";
-  if (/context|memory|knowledge/.test(key)) return "Understanding the relevant context…";
-  return "Working on it…";
+  if (/research|web_research|source/.test(key)) return "Checking relevant sources…";
+  if (/context|memory|knowledge/.test(key)) return "Reviewing the relevant context…";
+  if (/quality|judge|review|qa/.test(key)) return "Checking the result…";
+  if (/final|format|complete/.test(key)) return "Preparing the final result…";
+  if (/model_generation|conversation/.test(key)) return "Understanding your request…";
+  return "Understanding your request…";
 }
 
 
@@ -867,12 +867,13 @@ function detectUiLanguage(value: string): string {
   return "en";
 }
 
-function isLightweightUiPrompt(value: string): boolean {
-  const text = value.trim().toLowerCase();
+function isQuickUiTurn(value: string): boolean {
+  const text = value.trim();
   if (!text) return false;
-  if (/https?:\/\//i.test(text)) return false;
-  if (/\b(?:website|app|software|project|zip|pdf|build|create|make|research|search|code|debug|fix|write|draft|banao|bnao|karo|krdo|batao)\b/i.test(text)) return false;
-  return (text.match(/\S+/g) ?? []).length <= 4;
+  const words = text.match(/\S+/g)?.length ?? 0;
+  // UI pacing is based on request shape, not a vocabulary list. Domain words
+  // such as website/code/business do not automatically make a short question heavy.
+  return text.length <= 220 && words <= 36;
 }
 
 function upgradeToastTitle(language: string, tier: UpgradeToast["tier"]): string {
@@ -1199,8 +1200,8 @@ export function AstraChat() {
     };
     runPollRef.current = window.setTimeout(() => {
       void poll();
-      runPollRef.current = window.setInterval(() => void poll(), 900);
-    }, 320);
+      runPollRef.current = window.setInterval(() => void poll(), 500);
+    }, 180);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -1308,25 +1309,37 @@ export function AstraChat() {
         : item);
       return reconciled.some((item) => item.id === assistant.id) ? reconciled : [...reconciled, assistant];
     });
+    // The answer is committed at this point. Usage/sidebar refreshes are
+    // supplemental and must never turn a successful answer into a generation error.
     const metadataUsage = turn.assistant_message.metadata?.free_usage as AstraUsage | undefined;
-    const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
-    setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
-    const nudge = typeof turn.assistant_message.metadata?.upgrade_nudge === "string"
-      ? String(turn.assistant_message.metadata.upgrade_nudge)
-      : "";
-    if (nudge) {
-      showUpgradeReminder(
-        nudge,
-        refreshedUsage,
-        typeof turn.assistant_message.metadata?.astra_language === "string" ? String(turn.assistant_message.metadata.astra_language) : "en",
-        {
-          blueprint:
-            turn.assistant_message.metadata?.free_blueprint_only === true
-            || turn.assistant_message.metadata?.free_project_milestone === true,
-        },
-      );
-    }
-    await loadConversations(account.workspace.slug);
+    void (async () => {
+      try {
+        const refreshedUsage = metadataUsage ?? await loadUsage(account.workspace.slug);
+        setAccount((current) => current ? { ...current, usage: refreshedUsage } : current);
+        const nudge = typeof turn.assistant_message.metadata?.upgrade_nudge === "string"
+          ? String(turn.assistant_message.metadata.upgrade_nudge)
+          : "";
+        if (nudge) {
+          showUpgradeReminder(
+            nudge,
+            refreshedUsage,
+            typeof turn.assistant_message.metadata?.astra_language === "string" ? String(turn.assistant_message.metadata.astra_language) : "en",
+            {
+              blueprint:
+                turn.assistant_message.metadata?.free_blueprint_only === true
+                || turn.assistant_message.metadata?.free_project_milestone === true,
+            },
+          );
+        }
+      } catch {
+        // Usage refresh is non-blocking after the answer has been committed.
+      }
+      try {
+        await loadConversations(account.workspace.slug);
+      } catch {
+        // Recent-chat refresh is non-blocking after the answer has been committed.
+      }
+    })();
     return assistant;
   }, [account, companyBrainSelected, effectiveAgentMode, ensureConversation, loadConversations, loadUsage, showUpgradeReminder]);
 
@@ -1356,7 +1369,7 @@ export function AstraChat() {
       }]);
     }
     setComposer("");
-    const lightweightUiTurn = isLightweightUiPrompt(input);
+    const lightweightUiTurn = isQuickUiTurn(input);
     setLightweightTurnActive(lightweightUiTurn);
     setShowGenerationIndicator(false);
     if (generationIndicatorTimerRef.current != null) window.clearTimeout(generationIndicatorTimerRef.current);
@@ -2738,8 +2751,8 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{lightweightTurnActive ? "Thinking…" : "Working…"}</b>{lightweightTurnActive ? null : <small>{publicRunStatus(runEvents)}</small>}</div></div>
-                    {showDetailedProgress && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label}</b>{event.detail ? <small>{event.detail}</small> : null}</div></div>)}</div> : null}
+                    {!streamingText ? <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{publicRunStatus(runEvents)}</b></div></div> : null}
+                    {showDetailedProgress && !streamingText && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{publicRunStatus([event])}</b></div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
                 </article> : null}

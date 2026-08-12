@@ -85,6 +85,7 @@ from app.services.astra_commercial_policy import (
 )
 from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis
 from app.services.astra_runs import RunTextPublisher, emit_run_event, is_cancel_requested, set_run_partial_text
+from app.services.astra_task_envelope import bounded_token_budget, build_task_envelope
 from app.services.astra_web import build_astra_web_context, extract_urls, web_research_requested
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -1264,13 +1265,24 @@ def execute_workspace_turn(
     # to impersonate paid completion. This also gives quality fallback a safe,
     # customer-facing preview path rather than exposing internal QA wording.
     blueprint_only = milestone_mode
-    lightweight_turn = bool(
-        is_astra
-        and not attachment_ids
-        and not use_company_brain
-        and mode in {"smart", "smart_fast"}
-        and is_lightweight_conversation_turn(content, capability=capability)
+    task_envelope = build_task_envelope(
+        text=content,
+        capability=capability,
+        mode=mode,
+        has_attachments=bool(attachment_ids),
+        uses_company_brain=bool(use_company_brain),
+        uses_web_context=bool(web_research_requested(content, mode=mode)),
+        artifact_requested=bool(
+            website_bundle_requested
+            or source_project_bundle_requested
+            or image_generation_requested
+        ),
+        explicit_long_task=bool(website_bundle_requested or source_project_bundle_requested),
+        correction=correction,
+        has_project_context=bool(turn_metadata.get("astra_project_id")),
+        quality_complexity=quality_plan.complexity,
     )
+    lightweight_turn = bool(is_astra and task_envelope.tier == "instant")
     if lightweight_turn:
         quality_mode = "fast"
         quality_plan = build_agent_execution_plan(
@@ -1297,6 +1309,7 @@ def execute_workspace_turn(
         "source_project_bundle_requested": source_project_bundle_requested,
         "astra_agent_mode": mode,
         "astra_free_service_tier": "lite" if lite_mode else "full",
+        **task_envelope.metadata(),
     })
     emit_run_event(run_id, code="conversation_context", label="Understanding your request", category="context")
     history = _conversation_history(
@@ -1673,29 +1686,57 @@ def execute_workspace_turn(
             "astra_correction_detected": correction,
         })
 
-    mode_labels = {
-        "smart": "Working on the best answer",
-        "smart_fast": "Writing a quick focused answer",
-        "smart_think": "Thinking carefully",
-        "smart_pro": "Applying deeper reasoning",
-        "research": "Reviewing the evidence",
-        "research_deep": "Checking multiple sources",
-        "coding": "Planning and writing the solution",
-        "coding_quick_fix": "Diagnosing the smallest safe fix",
-        "coding_build": "Building the solution",
-        "coding_debug": "Debugging and checking the implementation",
-        "coding_architect": "Designing the system architecture",
-        "files_analyze": "Analyzing your files",
-        "business": "Working through the business problem",
+    activity_labels = {
+        "research": "Checking relevant sources",
+        "website_builder": "Planning the website work",
+        "software_builder": "Working through the implementation",
+        "company_ops": "Working through the business context",
+        "image": "Preparing the requested visual",
     }
     emit_run_event(
         run_id,
         code="model_generation",
-        label=("Responding" if lightweight_turn else mode_labels.get(mode, "Thinking through your request")),
-        category=("conversation" if lightweight_turn else mode),
+        label=activity_labels.get(capability, "Understanding and answering your request"),
+        category=("conversation" if task_envelope.tier in {"instant", "standard"} else capability),
     )
 
     root_publisher = RunTextPublisher(run_id)
+    normal_token_budget = bounded_token_budget(
+        configured_max=(
+            settings.astra_free_lite_max_output_tokens
+            if lite_mode
+            else settings.astra_free_heavy_blueprint_max_output_tokens
+            if blueprint_only
+            else settings.astra_free_max_output_tokens
+            if free_plan
+            else settings.astra_code_repair_max_output_tokens
+            if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
+            else settings.astra_personal_max_output_tokens
+            if is_astra
+            else 1000
+        ),
+        envelope=task_envelope,
+        fallback=adaptive_output_token_limit(
+            text=content,
+            capability=capability,
+            mode=mode,
+            configured_max=(
+                settings.astra_free_lite_max_output_tokens
+                if lite_mode
+                else settings.astra_free_heavy_blueprint_max_output_tokens
+                if blueprint_only
+                else settings.astra_free_max_output_tokens
+                if free_plan
+                else settings.astra_code_repair_max_output_tokens
+                if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
+                else settings.astra_personal_max_output_tokens
+                if is_astra
+                else 1000
+            ),
+            lite_mode=lite_mode,
+            blueprint_only=blueprint_only,
+        ),
+    )
     try:
         execution, model, provider = execute_safe_text_analysis(
             db,
@@ -1710,26 +1751,7 @@ def execute_workspace_turn(
                 if image_generation_requested
                 else settings.astra_code_repair_max_output_tokens
                 if website_bundle_requested or source_project_bundle_requested
-                else adaptive_output_token_limit(
-                    text=content,
-                    capability=capability,
-                    mode=mode,
-                    configured_max=(
-                        settings.astra_free_lite_max_output_tokens
-                        if lite_mode
-                        else settings.astra_free_heavy_blueprint_max_output_tokens
-                        if blueprint_only
-                        else settings.astra_free_max_output_tokens
-                        if free_plan
-                        else settings.astra_code_repair_max_output_tokens
-                        if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
-                        else settings.astra_personal_max_output_tokens
-                        if is_astra
-                        else 1000
-                    ),
-                    lite_mode=lite_mode,
-                    blueprint_only=blueprint_only,
-                )
+                else normal_token_budget
             ),
             request_metadata={
                 **turn_metadata,
@@ -1739,14 +1761,16 @@ def execute_workspace_turn(
                 "astra_capability": capability,
                 "astra_quality_mode": quality_mode,
                 "astra_correction_detected": correction,
+                **task_envelope.metadata(),
             },
             context_text=context_text,
             context_metadata=context_metadata,
             context_output_data=context_output_data,
             image_inputs=image_inputs,
-            # Do not stream an unvalidated draft to the customer. The final
-            # accepted answer is published after relevance and completion QA.
-            stream_callback=None,
+            # Instant/standard chat streams progressively through the durable
+            # run partial-text channel. Deep/long work keeps the root draft
+            # private because it may still be materially revised.
+            stream_callback=(root_publisher.publish if task_envelope.stream_root_answer else None),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
@@ -1785,9 +1809,9 @@ def execute_workspace_turn(
             run_id,
             code="website_bundle_generation" if bundle_is_reference_website else "source_project_bundle_generation",
             label=(
-                "Website Builder is creating complete editable source files"
+                "Building and validating your website files"
                 if bundle_is_reference_website
-                else "Build Agent is creating the complete editable source package"
+                else "Building and validating your project files"
             ),
             category="builder",
         )
@@ -1887,7 +1911,7 @@ def execute_workspace_turn(
         emit_run_event(
             run_id,
             code="image_generation",
-            label="Creative Agent is rendering your poster",
+            label="Rendering your requested visual",
             category="image",
         )
         try:
@@ -1948,19 +1972,30 @@ def execute_workspace_turn(
         )
         set_run_partial_text(run_id, answer)
     if is_astra and not asset_rendered:
-        emit_run_event(run_id, code="quality_assurance", label="Checking the answer", category="quality")
-        answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
-            db,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            task_type=task_type,
-            original_request=content,
-            instruction=instruction,
-            root_execution=execution,
-            idempotency_key=idempotency_key,
-            turn_metadata=turn_metadata,
-            run_id=run_id,
+        if task_envelope.tier in {"deep", "long_task"}:
+            emit_run_event(run_id, code="quality_assurance", label="Checking the result", category="quality")
+        root_needs_completion = bool(
+            _provider_continuation_reason(execution, answer, content) is not None
+            or _answer_completion_issues(content, answer)
         )
+        if task_envelope.stream_root_answer and not root_needs_completion:
+            truncated = False
+            continuation_executions = [execution]
+            aggregate_total_tokens = int(execution.total_tokens or 0)
+            aggregate_cost_microusd = int(execution.cost_microusd or 0)
+        else:
+            answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                original_request=content,
+                instruction=instruction,
+                root_execution=execution,
+                idempotency_key=idempotency_key,
+                turn_metadata=turn_metadata,
+                run_id=run_id,
+            )
         answer = normalize_astra_identity_response(content, answer)
 
         control_reply = deterministic_control_reply(content, language)
@@ -1996,7 +2031,7 @@ def execute_workspace_turn(
         best_provider = provider
         best_segments = list(continuation_executions)
         best_assessment = quality_assessment
-        max_quality_attempts = 1 if lightweight_turn else 3
+        max_quality_attempts = task_envelope.max_quality_attempts
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
@@ -2040,24 +2075,7 @@ def execute_workspace_turn(
                 idempotency_key=(
                     f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
                 ),
-                max_output_tokens=adaptive_output_token_limit(
-                    text=content,
-                    capability=capability,
-                    mode=mode,
-                    configured_max=(
-                        settings.astra_free_lite_max_output_tokens
-                        if lite_mode
-                        else settings.astra_free_heavy_blueprint_max_output_tokens
-                        if blueprint_only
-                        else settings.astra_free_max_output_tokens
-                        if free_plan
-                        else settings.astra_code_repair_max_output_tokens
-                        if mode_family(mode) == "coding" or _requested_code_languages(content)
-                        else settings.astra_personal_max_output_tokens
-                    ),
-                    lite_mode=lite_mode,
-                    blueprint_only=blueprint_only,
-                ),
+                max_output_tokens=normal_token_budget,
                 request_metadata=retry_metadata,
                 context_text=context_text,
                 context_metadata=context_metadata,
@@ -2122,7 +2140,7 @@ def execute_workspace_turn(
 
         if (
             quality_assessment.passed
-            and not lightweight_turn
+            and task_envelope.allow_independent_quality_judge
             and should_run_independent_quality_judge(
             free_plan=free_plan,
             quality_mode=quality_mode,
@@ -2135,7 +2153,7 @@ def execute_workspace_turn(
             emit_run_event(
                 run_id,
                 code="independent_quality_judge",
-                label="Independent Quality Judge is reviewing the result",
+                label="Checking the result",
                 category="quality",
             )
             try:

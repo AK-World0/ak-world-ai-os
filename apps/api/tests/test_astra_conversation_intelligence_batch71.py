@@ -118,10 +118,13 @@ def test_batch71_source_hides_internal_quality_language_and_keeps_free_preview_p
 
 def test_customer_progress_ui_hides_infrastructure_and_delays_lightweight_spinner() -> None:
     source = (ROOT / "apps/web/components/astra/astra-chat.tsx").read_text(encoding="utf-8")
-    assert "isLightweightUiPrompt" in source
+    assert "isQuickUiTurn" in source
+    assert "isLightweightUiPrompt" not in source
     assert "lightweightUiTurn ? 450 : 140" in source
     assert "showGenerationIndicator" in source
-    assert 'lightweightTurnActive ? "Thinking…" : "Working…"' in source
+    assert "!streamingText ? <div className={styles.generationProgress}" in source
+    assert "Writing your answer…" not in source
+    assert "Working on it…" not in source
     assert "showDetailedProgress = false" in source
     visible_block = source[source.index("function publicRunStatus"): source.index("function normalizeRealtimeSdp")]
     for internal_term in ("provider", "api", "request sent", "sending request", "router", "model key"):

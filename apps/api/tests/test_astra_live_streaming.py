@@ -73,9 +73,11 @@ def test_astra_ui_streams_under_a_persistent_thinking_indicator() -> None:
     chat = Path("../web/components/astra/astra-chat.tsx").read_text(encoding="utf-8")
     css = Path("../web/components/astra/astra-chat.module.css").read_text(encoding="utf-8")
     assert 'window.setTimeout(() => {' in chat
-    assert 'window.setInterval(() => void poll(), 900)' in chat
-    assert '}, 320);' in chat
-    assert 'lightweightTurnActive ? "Thinking…" : "Working…"' in chat
+    assert 'window.setInterval(() => void poll(), 500)' in chat
+    assert '}, 180);' in chat
+    assert "!streamingText ? <div className={styles.generationProgress}" in chat
+    assert "Writing your answer…" not in chat
+    assert "Working on it…" not in chat
     assert 'streamingText ? "Writing response…"' not in chat
     assert "styles.streamingAnswer" in chat
     assert "streamingText" in chat and "scrollIntoView" in chat

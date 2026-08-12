@@ -115,7 +115,9 @@ def test_streaming_and_ephemeral_voice_are_wired_end_to_end() -> None:
     assert "/realtime/call" in chat
     assert "https://api.openai.com/v1/realtime/calls" not in chat
     assert "run.partial_text" in chat
-    assert 'lightweightTurnActive ? "Thinking…" : "Working…"' in chat
+    assert "!streamingText ? <div className={styles.generationProgress}" in chat
+    assert "Writing your answer…" not in chat
+    assert "Working on it…" not in chat
     assert "styles.streamingAnswer" in chat
     assert 'streamingText ? "Writing response…"' not in chat
     assert "AstraWebSources" in chat

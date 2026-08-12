@@ -43,7 +43,6 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "fast": (
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
@@ -56,33 +55,26 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "reasoning": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "pro": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
     "coding": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
     "builder": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
     "research": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
@@ -94,7 +86,6 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     ),
     "creative": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),

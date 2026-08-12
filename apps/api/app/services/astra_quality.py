@@ -310,11 +310,14 @@ def _has_repeated_substantive_sentences(text: str) -> bool:
 
 def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart") -> bool:
     value = " ".join((text or "").split())
-    if not value or capability in _COMPLEX_CAPABILITIES or mode in {"research", "coding", "business"}:
+    if not value or _DETAIL_REQUEST_RE.search(value):
         return False
-    if _DETAIL_REQUEST_RE.search(value):
+    normalized_mode = normalize_agent_mode(mode)
+    if normalized_mode in {"smart_think", "smart_pro", "research_deep", "coding_architect"}:
         return False
-    return _word_count(value) <= 32
+    # Domain/capability is not a complexity score. A short business, coding,
+    # website or research question can still be a direct conversational turn.
+    return _word_count(value) <= 36 and len(value) <= 220
 
 
 def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
@@ -332,11 +335,15 @@ def response_style_instruction(*, text: str, language: str, capability: str, mod
             "If they ask for one idea, give one strong idea in roughly 2 to 4 short conversational sentences. "
             "Keep it practical and friendly; do not turn it into a dense business report, long feature inventory, or code/build workflow. "
         )
-    if capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"} or _DETAIL_REQUEST_RE.search(value):
+    if (
+        mode_family(normalized_mode) in {"research", "coding", "business"}
+        or _DETAIL_REQUEST_RE.search(value)
+        or _word_count(value) > 80
+    ):
         return (
-            "Match the depth to the task. For technical, research, coding or project work, be complete and practical, "
-            "but keep the customer conversation concise. Do not dump a large source tree or long repetitive code into chat when a project/artifact delivery is the intended outcome. "
-            "Give short useful progress/final guidance and keep internal specialist/provider details private. "
+            "Match the depth to what the user actually asked for. For technical, research, coding or project work, be complete and practical, "
+            "but keep a simple question conversational even when it belongs to a complex domain. Do not dump a large source tree or long repetitive code into chat when an artifact is the intended outcome. "
+            "Give useful progress/final guidance and keep internal specialist/provider details private. "
         )
     if normalized_mode == "smart_fast":
         return (
@@ -379,7 +386,7 @@ def adaptive_output_token_limit(
     normalized_mode = normalize_agent_mode(mode)
     if is_lightweight_conversation_turn(text, capability=capability):
         return min(maximum, 180)
-    if blueprint_only or capability in _COMPLEX_CAPABILITIES or mode_family(normalized_mode) in {"research", "coding", "business"}:
+    if blueprint_only or mode_family(normalized_mode) in {"research", "coding", "business"}:
         return maximum
     if _DETAIL_REQUEST_RE.search(text or ""):
         return maximum
