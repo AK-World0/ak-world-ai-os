@@ -673,21 +673,6 @@ function responseLooksComplete(value: string): boolean {
   return /(?:[.!?)]|```)$/.test(text);
 }
 
-function publicRunStatus(events: AstraRunEvent[]): string {
-  const event = events.at(-1);
-  if (!event) return "Understanding your request…";
-  const key = `${event.code} ${event.category}`.toLowerCase();
-  if (/website|builder|bundle|source_project|software/.test(key)) return "Building and validating your project files…";
-  if (/attachment|files/.test(key)) return "Reading your files…";
-  if (/research|web_research|source/.test(key)) return "Checking relevant sources…";
-  if (/context|memory|knowledge/.test(key)) return "Reviewing the relevant context…";
-  if (/quality|judge|review|qa/.test(key)) return "Checking the result…";
-  if (/final|format|complete/.test(key)) return "Preparing the final result…";
-  if (/model_generation|conversation/.test(key)) return "Understanding your request…";
-  return "Understanding your request…";
-}
-
-
 function normalizeRealtimeSdp(value: string): string {
   const cleaned = value.replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
   const lines = cleaned.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
@@ -1475,7 +1460,19 @@ export function AstraChat() {
         return null;
       }
       const message = friendlyRequestError(caught);
-      setError(message);
+      setError(null);
+      if (!partial) {
+        const inlineMessage = /temporary|connection|server|provider|response|finish/i.test(message)
+          ? "Astra couldn’t finish that response. Please try again."
+          : message;
+        setMessages((current) => [...current, {
+          id: `assistant-error-${Date.now()}`,
+          role: "assistant",
+          text: inlineMessage,
+          metadata: { recoverable_error: true, surface: "astra-ai" },
+          truncated: false,
+        }]);
+      }
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
       return null;
     } finally {
@@ -2751,8 +2748,8 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    {!streamingText ? <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{publicRunStatus(runEvents)}</b></div></div> : null}
-                    {showDetailedProgress && !streamingText && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>{publicRunStatus([event])}</b></div></div>)}</div> : null}
+                    {!streamingText ? <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div> : null}
+                    {showDetailedProgress && !streamingText && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>null</b></div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
                 </article> : null}

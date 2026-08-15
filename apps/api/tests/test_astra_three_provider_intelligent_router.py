@@ -141,10 +141,10 @@ def test_runtime_provider_default_is_stable_when_full_catalog_is_synced() -> Non
 def test_public_progress_and_failure_copy_do_not_expose_internal_provider_workflow() -> None:
     frontend = _read("apps/web/components/astra/astra-chat.tsx")
     research = _read("apps/api/app/services/research_intelligence.py")
-    assert 'return "Understanding your request…"' in frontend
+    assert "Understanding your request" not in frontend
     assert "Writing your answer…" not in frontend
     assert "Working on it…" not in frontend
-    assert 'return "Reviewing the relevant context…"' in frontend
+    assert "Reviewing the relevant context" not in frontend
     assert "Request sending" not in frontend
     assert "Sending request" not in frontend
     assert "Request sent" not in frontend
