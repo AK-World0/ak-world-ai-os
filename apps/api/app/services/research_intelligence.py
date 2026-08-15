@@ -1770,7 +1770,7 @@ def execute_workspace_turn(
             # Instant/standard chat streams progressively through the durable
             # run partial-text channel. Deep/long work keeps the root draft
             # private because it may still be materially revised.
-            stream_callback=(root_publisher.publish if task_envelope.stream_root_answer else None),
+            stream_callback=(root_publisher if task_envelope.stream_root_answer else None),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
