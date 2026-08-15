@@ -1661,7 +1661,7 @@ def execute_workspace_turn(
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
-            + (serious_work_instruction(capability=capability, request=content) if is_astra else "")
+            + (serious_work_instruction(capability=capability, request=content) if is_astra and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
             + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
@@ -1974,9 +1974,25 @@ def execute_workspace_turn(
     if is_astra and not asset_rendered:
         if task_envelope.tier in {"deep", "long_task"}:
             emit_run_event(run_id, code="quality_assurance", label="Checking the result", category="quality")
+        provider_continuation_reason = _provider_continuation_reason(
+            execution,
+            answer,
+            content,
+        )
+        completion_issues = _answer_completion_issues(content, answer)
+
+        instant_chat_bounded_response = bool(
+            task_envelope.tier == "instant"
+            and capability == "chat"
+            and not _requested_code_languages(content)
+        )
+
         root_needs_completion = bool(
-            _provider_continuation_reason(execution, answer, content) is not None
-            or _answer_completion_issues(content, answer)
+            not instant_chat_bounded_response
+            and (
+                provider_continuation_reason is not None
+                or completion_issues
+            )
         )
         if task_envelope.stream_root_answer and not root_needs_completion:
             truncated = False
@@ -2032,6 +2048,8 @@ def execute_workspace_turn(
         best_segments = list(continuation_executions)
         best_assessment = quality_assessment
         max_quality_attempts = task_envelope.max_quality_attempts
+        if task_envelope.tier == "instant" and capability == "chat":
+            max_quality_attempts = max(max_quality_attempts, 2)
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
@@ -2069,7 +2087,7 @@ def execute_workspace_turn(
                     + " "
                     + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
                     + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
-                    + (serious_work_instruction(capability=capability, request=content) if is_astra else "")
+                    + (serious_work_instruction(capability=capability, request=content) if is_astra and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
                     + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                 ),
                 idempotency_key=(
@@ -2283,9 +2301,21 @@ def execute_workspace_turn(
                 quality_judge_issues = ["independent_quality_judge_unavailable"]
 
         if not quality_assessment.passed:
-            # Never erase a substantive answer merely because its presentation was too verbose/report-like.
-            # Hard relevance/completeness failures still fall back safely.
-            if _can_preserve_quality_draft(answer, quality_assessment.reasons):
+            allow_presentation_quality_override = not (
+                task_envelope.tier == "instant"
+                and capability == "chat"
+            )
+
+            # Complex substantive work may preserve a presentation-only draft.
+            # Instant chat must not silently accept an answer already classified
+            # as too verbose/report-like for the user's request.
+            if (
+                allow_presentation_quality_override
+                and _can_preserve_quality_draft(
+                    answer,
+                    quality_assessment.reasons,
+                )
+            ):
                 quality_override = True
                 truncated = _execution_needs_continuation(execution, answer, content)
             elif blueprint_only:
@@ -2301,7 +2331,13 @@ def execute_workspace_turn(
                 # Never throw away a usable customer answer and replace it with a
                 # generic "send it again" failure. Prefer the best substantive
                 # presentation-safe draft produced during this turn.
-                if _can_preserve_quality_draft(best_answer, best_assessment.reasons):
+                if (
+                    allow_presentation_quality_override
+                    and _can_preserve_quality_draft(
+                        best_answer,
+                        best_assessment.reasons,
+                    )
+                ):
                     answer = best_answer
                     truncated = best_truncated
                     execution = best_execution

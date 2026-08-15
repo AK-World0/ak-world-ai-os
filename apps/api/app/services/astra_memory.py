@@ -133,10 +133,20 @@ def relevant_memory_text(
         ).all()
     )
     query_tokens = _tokens(query)
+    if not query_tokens:
+        return ""
+
     ranked: list[tuple[float, AstraUserMemory]] = []
     now = utc_now()
     for item in items:
-        overlap = len(query_tokens & _tokens(item.memory_text))
+        memory_tokens = _tokens(item.memory_text)
+        overlap = len(query_tokens & memory_tokens)
+
+        # Recency/category importance may rank genuinely relevant memories,
+        # but must never make an unrelated memory relevant by itself.
+        if overlap <= 0:
+            continue
+
         age_days = max(0.0, (now - item.updated_at).total_seconds() / 86400)
         recency = max(0.0, 1.0 - min(age_days, 30.0) / 30.0)
         hint_bonus = 1.25 if item.category in {"project", "preference", "decision"} else 0.0

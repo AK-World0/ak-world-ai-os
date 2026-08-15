@@ -1111,7 +1111,11 @@ export function AstraChat() {
       const items = await fetchJson<PersistedMessage[]>(
         `/api/backend/api/v1/workspaces/${encodeURIComponent(account.workspace.slug)}/intelligence/workspace/conversations/${encodeURIComponent(conversation.id)}/messages?limit=200`
       );
+      conversationIdRef.current = conversation.id;
       setConversationId(conversation.id);
+      updateStreamingText("");
+      setRunEvents([]);
+
       const boundProjectId = typeof conversation.metadata?.astra_project_id === "string"
         ? String(conversation.metadata.astra_project_id)
         : "";
@@ -1136,12 +1140,14 @@ export function AstraChat() {
   }, [account]);
 
   function newChat() {
+    conversationIdRef.current = null;
     setConversationId(null);
     setMessages([]);
     setComposer("");
     setAttachments([]);
     setSpecialistMode(null);
     updateStreamingText("");
+    setRunEvents([]);
     setError(null);
     setMobileMenu(false);
   }
