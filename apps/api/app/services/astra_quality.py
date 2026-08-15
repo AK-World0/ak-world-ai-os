@@ -501,6 +501,7 @@ def assess_public_answer(
     language: str,
     capability: str,
     source_count: int = 0,
+    correction: bool = False,
 ) -> AstraQualityAssessment:
     request_value = (request or "").strip()
     answer_value = (answer or "").strip()
@@ -509,6 +510,9 @@ def assess_public_answer(
     answer_keys = request_keywords(answer_value)
     lowered_request = request_value.casefold()
     lowered_answer = answer_value.casefold()
+    correction_active = bool(correction) or is_correction_message(
+        request_value
+    )
 
     if not answer_value:
         reasons.append("empty_answer")
@@ -544,8 +548,11 @@ def assess_public_answer(
         if _word_count(answer_value) > 35:
             reasons.append("style_request_invented_content")
 
-    if is_correction_message(request_value):
-        if not any(marker in lowered_answer for marker in _ACKNOWLEDGEMENT_MARKERS):
+    if correction_active:
+        if not any(
+            marker in lowered_answer
+            for marker in _ACKNOWLEDGEMENT_MARKERS
+        ):
             reasons.append("correction_not_acknowledged")
 
     # Keyword overlap is recorded for diagnostics, but it is not used as a
@@ -604,8 +611,9 @@ def assess_public_answer(
             reasons.append("dense_idea_paragraph")
         if heading_count >= 2 or has_markdown_table:
             reasons.append("report_format_for_simple_request")
-        if answer_value.rstrip().endswith("?") and not request_may_need_clarification(request_value):
-            reasons.append("unnecessary_follow_up_question")
+        # A natural reciprocal conversational question is not itself
+        # a quality failure. Unnecessary clarification is already detected
+        # above using explicit clarification markers.
 
     score = max(0, 100 - 22 * len(set(reasons)))
     return AstraQualityAssessment(

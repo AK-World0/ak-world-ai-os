@@ -460,6 +460,74 @@ def _context_keywords(value: str) -> set[str]:
     }
 
 
+def _is_restatement_of_recent_user(
+    previous_text: str,
+    current_text: str,
+) -> bool:
+    """Detect a same-chat restatement/refinement without a phrase dictionary."""
+    previous_value = " ".join((previous_text or "").strip().split())
+    current_value = " ".join((current_text or "").strip().split())
+
+    if (
+        not previous_value
+        or not current_value
+        or previous_value.casefold() == current_value.casefold()
+    ):
+        return False
+
+    previous_keys = _context_keywords(previous_value)
+    current_keys = _context_keywords(current_value)
+
+    if not previous_keys or not current_keys:
+        return False
+
+    overlap = len(previous_keys & current_keys)
+    coverage = overlap / max(1, len(previous_keys))
+
+    # The latest message substantially repeats the immediately preceding
+    # user intent while adding/rephrasing information. Treat that as a
+    # conversational restatement so the prior assistant answer cannot
+    # become more authoritative than the user.
+    return bool(
+        overlap >= 1
+        and coverage >= 0.60
+        and len(current_keys) >= len(previous_keys)
+    )
+
+
+def _recent_user_restatement(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    current_text: str,
+) -> bool:
+    rows = list(
+        db.scalars(
+            select(AIWorkspaceMessage)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.conversation_id == conversation_id,
+            )
+            .order_by(AIWorkspaceMessage.created_at.desc())
+            .limit(2)
+        ).all()
+    )
+
+    if len(rows) < 2:
+        return False
+
+    latest, previous = rows[0], rows[1]
+
+    if latest.role != "assistant" or previous.role != "user":
+        return False
+
+    return _is_restatement_of_recent_user(
+        previous.content,
+        current_text,
+    )
+
+
 def _conversation_history(
     db: Session,
     *,
@@ -468,6 +536,7 @@ def _conversation_history(
     query: str = "",
     limit: int = 24,
     max_chars: int = 4000,
+    correction: bool | None = None,
 ) -> str:
     conversation = db.scalar(
         select(AIWorkspaceConversation).where(
@@ -487,8 +556,12 @@ def _conversation_history(
         ).all()
     )
     rows.reverse()
-    correction = is_correction_message(query)
-    if correction:
+    correction_active = (
+        is_correction_message(query)
+        if correction is None
+        else bool(correction)
+    )
+    if correction_active:
         # The latest assistant turn is the most likely contradicted assumption.
         # Excluding it prevents one weak answer from becoming authoritative context.
         for index in range(len(rows) - 1, -1, -1):
@@ -521,9 +594,9 @@ def _conversation_history(
     if summary and older:
         summary_cap = max(500, min(len(summary), max_chars // 2))
         rendered.append("DURABLE CONVERSATION SUMMARY:\n" + summary[-summary_cap:])
-    if correction:
+    if correction_active:
         rendered.append(
-            "LATEST USER CORRECTION OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
+            "LATEST USER CORRECTION OR RESTATEMENT OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
             "Do not continue the previous assistant's invented assumption."
         )
     for item in selected:
@@ -1171,6 +1244,11 @@ def execute_workspace_turn(
     if conversation.status != "active":
         raise ResearchIntelligenceError("Conversation is not active")
 
+    # Common turn-level state. It must exist for Astra text, rendered-asset,
+    # and non-Astra execution paths because final metadata is assembled after
+    # those branches converge.
+    terminal_quality_fallback = False
+
     settings = get_settings()
     turn_metadata = dict(metadata or {})
     run_id = str(turn_metadata.get("astra_run_id") or "").strip() or None
@@ -1190,7 +1268,18 @@ def execute_workspace_turn(
         detected=detected_language,
         conversation_metadata=dict(conversation.conversation_metadata or {}),
     )
-    correction = is_correction_message(content)
+    explicit_correction = is_correction_message(content)
+    contextual_restatement = _recent_user_restatement(
+        db,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        current_text=content,
+    )
+    correction = bool(
+        explicit_correction
+        or contextual_restatement
+    )
+
     poster_action, poster_request_text = (
         _poster_turn_state(
             db,
@@ -1295,6 +1384,13 @@ def execute_workspace_turn(
         "astra_detected_language": detected_language,
         "astra_capability": capability,
         "astra_correction_detected": correction,
+        "astra_correction_source": (
+            "explicit"
+            if explicit_correction
+            else "same_chat_restatement"
+            if contextual_restatement
+            else "none"
+        ),
         "astra_quality_mode": quality_mode,
         "astra_lightweight_conversation": lightweight_turn,
         "astra_usage_category": (
@@ -1318,6 +1414,7 @@ def execute_workspace_turn(
         conversation_id=conversation.id,
         query=content,
         max_chars=(settings.astra_free_history_max_chars if free_plan else settings.astra_paid_history_max_chars) if is_astra else 4000,
+        correction=correction,
     )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -1798,6 +1895,7 @@ def execute_workspace_turn(
         language=language,
         capability=capability,
         source_count=len(context_output_data.get("astra_web_sources") or []),
+        correction=correction,
     )
     generated_poster = None
     generated_project_bundle = None
@@ -1904,6 +2002,7 @@ def execute_workspace_turn(
             answer=answer,
             language=language,
             capability="chat",
+            correction=correction,
         )
         set_run_partial_text(run_id, answer)
 
@@ -1969,6 +2068,7 @@ def execute_workspace_turn(
             answer=answer,
             language=language,
             capability="chat",
+            correction=correction,
         )
         set_run_partial_text(run_id, answer)
     if is_astra and not asset_rendered:
@@ -2038,6 +2138,7 @@ def execute_workspace_turn(
             language=language,
             capability=capability,
             source_count=len(context_output_data.get("astra_web_sources") or []),
+            correction=correction,
         )
         excluded_provider_keys = {provider.provider_key}
         best_answer = answer
@@ -2127,6 +2228,7 @@ def execute_workspace_turn(
                 language=language,
                 capability=capability,
                 source_count=len(context_output_data.get("astra_web_sources") or []),
+                correction=correction,
             )
             retry_preservable = _can_preserve_quality_draft(retry_answer, retry_assessment.reasons)
             best_preservable = _can_preserve_quality_draft(best_answer, best_assessment.reasons)
@@ -2275,6 +2377,7 @@ def execute_workspace_turn(
                         language=language,
                         capability=capability,
                         source_count=len(context_output_data.get("astra_web_sources") or []),
+                        correction=correction,
                     )
                     aggregate_total_tokens += revised_tokens
                     aggregate_cost_microusd += revised_cost
@@ -2359,13 +2462,19 @@ def execute_workspace_turn(
                         answer = "A temporary problem interrupted this answer. Your message is saved; use Try again and I’ll answer the same request."
                     quality_override = True
                     truncated = False
+                    terminal_quality_fallback = True
+
             quality_assessment = assess_public_answer(
                 request=content,
                 answer=answer,
                 language=language,
                 capability=capability,
                 source_count=len(context_output_data.get("astra_web_sources") or []),
+                correction=correction,
             )
+
+            if terminal_quality_fallback:
+                quality_assessment = best_assessment
 
         set_run_partial_text(run_id, answer)
     else:
@@ -2421,7 +2530,10 @@ def execute_workspace_turn(
                 if generated_poster
                 else None
             ),
-            "quality_gate_passed": quality_assessment.passed or asset_rendered,
+            "quality_gate_passed": bool(
+                (quality_assessment.passed or asset_rendered)
+                and not terminal_quality_fallback
+            ),
             "quality_score": quality_assessment.score,
             "quality_reasons": list(quality_assessment.reasons),
             "quality_attempt_count": quality_attempt_count,
@@ -2470,7 +2582,10 @@ def execute_workspace_turn(
             assistant_text=answer,
             max_chars=settings.astra_paid_history_max_chars if not free_plan else settings.astra_free_history_max_chars,
             language=language,
-            quality_passed=quality_assessment.passed or quality_override or asset_rendered,
+            quality_passed=bool(
+                (quality_assessment.passed or quality_override or asset_rendered)
+                and not terminal_quality_fallback
+            ),
             correction=correction,
         )
     if is_astra:
@@ -2479,7 +2594,10 @@ def execute_workspace_turn(
             project=project,
             user_text=content,
             assistant_text=answer,
-            quality_passed=quality_assessment.passed or quality_override or asset_rendered,
+            quality_passed=bool(
+                (quality_assessment.passed or quality_override or asset_rendered)
+                and not terminal_quality_fallback
+            ),
             correction=correction,
             milestone_completed=milestone_mode,
             language=language,
@@ -2513,7 +2631,10 @@ def execute_workspace_turn(
             "astra_project_id": project.id if project is not None else None,
             "astra_project_memory_used": bool(context_metadata.get("astra_project_memory_used")),
             "free_project_milestone": milestone_mode,
-            "quality_gate_passed": quality_assessment.passed or image_rendered,
+            "quality_gate_passed": bool(
+                (quality_assessment.passed or image_rendered)
+                and not terminal_quality_fallback
+            ),
             "quality_score": quality_assessment.score,
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
