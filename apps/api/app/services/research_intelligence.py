@@ -345,6 +345,38 @@ def _can_preserve_quality_draft(answer: str, reasons: tuple[str, ...] | list[str
     )
 
 
+_INSTANT_CHAT_MINOR_QUALITY_REASONS = {
+    "unnecessary_follow_up_question",
+}
+
+
+def _can_preserve_instant_chat_draft(
+    answer: str,
+    reasons: tuple[str, ...] | list[str],
+) -> bool:
+    """
+    Preserve a concise, otherwise-usable conversational answer when its
+    only defect is a minor presentation issue. Real relevance, correction,
+    safety, verbosity, report-format and hallucination failures remain hard
+    failures.
+    """
+    value = (answer or "").strip()
+    reason_set = {str(item) for item in reasons}
+
+    return bool(
+        value
+        and len(value.split()) <= 45
+        and reason_set
+        and reason_set.issubset(
+            _INSTANT_CHAT_MINOR_QUALITY_REASONS
+        )
+        and not re.search(
+            r"(?m)^#{1,4}\s+|^\s*[-*]\s+|^\s*\d+[.)]\s+",
+            value,
+        )
+    )
+
+
 def _free_preview_reply(
     *,
     language: str,
@@ -1725,6 +1757,25 @@ def execute_workspace_turn(
             or mode_family(mode) in {"research", "coding", "business"}
         )
     )
+
+    instant_chat_instruction = (
+        "This is a short normal conversation turn. Reply naturally in one "
+        "or two short sentences unless the current request clearly needs a "
+        "little more explanation. Do not create headings, numbered lists, "
+        "menus, capability inventories, example prompts, workflow steps, "
+        "meta-analysis, or multiple speculative interpretations. Infer the "
+        "most likely conversational meaning from the current message and "
+        "same-conversation context. If the user is simply opening or "
+        "continuing the conversation, respond naturally without inventing "
+        "a task or topic. "
+        if (
+            is_astra
+            and task_envelope.tier == "instant"
+            and capability == "chat"
+        )
+        else ""
+    )
+
     if poster_details_needed:
         instruction = _poster_details_instruction(language=language, action=poster_action)
     elif image_generation_requested:
@@ -1756,6 +1807,7 @@ def execute_workspace_turn(
             + blueprint_instruction
             + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
+            + instant_chat_instruction
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
             + (serious_work_instruction(capability=capability, request=content) if is_astra and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
@@ -1796,6 +1848,18 @@ def execute_workspace_turn(
         label=activity_labels.get(capability, "Understanding and answering your request"),
         category=("conversation" if task_envelope.tier in {"instant", "standard"} else capability),
     )
+
+    # Short normal chat may be materially replaced by the quality-retry
+    # path. Do not expose an unvalidated root draft and then visibly erase it.
+    # The UI keeps showing Thinking until the final accepted answer is ready.
+    instant_chat_quality_buffer = bool(
+        is_astra
+        and task_envelope.tier == "instant"
+        and capability == "chat"
+    )
+    turn_metadata[
+        "astra_root_stream_buffered_for_quality"
+    ] = instant_chat_quality_buffer
 
     root_publisher = RunTextPublisher(run_id)
     normal_token_budget = bounded_token_budget(
@@ -1864,10 +1928,16 @@ def execute_workspace_turn(
             context_metadata=context_metadata,
             context_output_data=context_output_data,
             image_inputs=image_inputs,
-            # Instant/standard chat streams progressively through the durable
-            # run partial-text channel. Deep/long work keeps the root draft
-            # private because it may still be materially revised.
-            stream_callback=(root_publisher if task_envelope.stream_root_answer else None),
+            # Standard conversational work may stream progressively.
+            # Instant chat is buffered until deterministic quality validation
+            # because its root draft may be replaced by a concise repair.
+            stream_callback=(
+                None
+                if instant_chat_quality_buffer
+                else root_publisher
+                if task_envelope.stream_root_answer
+                else None
+            ),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
@@ -2258,6 +2328,19 @@ def execute_workspace_turn(
                 break
             quality_assessment = retry_assessment
 
+        # If no retry fully passed, continue final selection from the best
+        # draft actually produced during this turn. Never leave ``answer``
+        # pointing at an older rejected root draft while the assessment
+        # describes a newer retry.
+        if not quality_assessment.passed:
+            answer = best_answer
+            truncated = best_truncated
+            execution = best_execution
+            model = best_model
+            provider = best_provider
+            continuation_executions = best_segments
+            quality_assessment = best_assessment
+
         if (
             quality_assessment.passed
             and task_envelope.allow_independent_quality_judge
@@ -2408,16 +2491,27 @@ def execute_workspace_turn(
                 task_envelope.tier == "instant"
                 and capability == "chat"
             )
+            instant_chat_minor_override = bool(
+                task_envelope.tier == "instant"
+                and capability == "chat"
+                and _can_preserve_instant_chat_draft(
+                    answer,
+                    quality_assessment.reasons,
+                )
+            )
 
             # Complex substantive work may preserve a presentation-only draft.
             # Instant chat must not silently accept an answer already classified
             # as too verbose/report-like for the user's request.
             if (
-                allow_presentation_quality_override
-                and _can_preserve_quality_draft(
-                    answer,
-                    quality_assessment.reasons,
+                (
+                    allow_presentation_quality_override
+                    and _can_preserve_quality_draft(
+                        answer,
+                        quality_assessment.reasons,
+                    )
                 )
+                or instant_chat_minor_override
             ):
                 quality_override = True
                 truncated = _execution_needs_continuation(execution, answer, content)
