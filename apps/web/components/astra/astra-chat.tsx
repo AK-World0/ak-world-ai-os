@@ -1191,8 +1191,8 @@ export function AstraChat() {
     };
     runPollRef.current = window.setTimeout(() => {
       void poll();
-      runPollRef.current = window.setInterval(() => void poll(), 500);
-    }, 180);
+      runPollRef.current = window.setInterval(() => void poll(), 350);
+    }, 120);
   }
 
   const ensureConversation = useCallback(async (input: string, signal?: AbortSignal): Promise<string> => {
@@ -1486,13 +1486,33 @@ export function AstraChat() {
         const inlineMessage = /temporary|connection|server|provider|response|finish/i.test(message)
           ? "Astra couldn’t finish that response. Please try again."
           : message;
-        setMessages((current) => [...current, {
-          id: `assistant-error-${Date.now()}`,
-          role: "assistant",
-          text: inlineMessage,
-          metadata: { recoverable_error: true, surface: "astra-ai" },
-          truncated: false,
-        }]);
+        setMessages((current) => {
+          const next = [...current];
+
+          // Try Again must not create a vertical stack of identical terminal
+          // failure cards. Replace the most recent recoverable error instead.
+          if (
+            options.regenerate
+            && next.length
+            && next[next.length - 1]?.role === "assistant"
+            && next[next.length - 1]?.metadata?.recoverable_error
+          ) {
+            next.pop();
+          }
+
+          next.push({
+            id: `assistant-error-${clientTurnKey}`,
+            role: "assistant",
+            text: inlineMessage,
+            metadata: {
+              recoverable_error: true,
+              surface: "astra-ai",
+            },
+            truncated: false,
+          });
+
+          return next;
+        });
       }
       if (/sign in|free guest/i.test(message) && sessionStatus === "guest") requireAuth(input);
       return null;

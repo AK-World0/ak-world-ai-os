@@ -159,7 +159,7 @@ def build_task_envelope(
     elif (
         normalized_mode == "smart_think"
         and short_shape
-        and complexity == "low"
+        and complexity in {"low", "medium"}
         and not tool_context
         and not correction
         and not has_project_context

@@ -1216,6 +1216,84 @@ def select_astra_route_candidates(
     return profile, candidates
 
 
+
+# Request-local model controls for Astra Fast.
+#
+# These are model capabilities, not customer phrase rules. They apply only
+# when the gateway has already classified the turn as Fast. Deep/Reasoning
+# routes retain the model's normal reasoning behavior.
+_ASTRA_FAST_MODEL_REQUEST_OVERRIDES: dict[
+    tuple[str, str],
+    dict[str, Any],
+] = {
+    (
+        "bluesminds-adapter",
+        "nvidia/nemotron-3-super-120b-a12b",
+    ): {
+        "chat_template_kwargs": {
+            "enable_thinking": False,
+        },
+    },
+}
+
+
+def _apply_astra_generation_overrides(
+    adapter: Any,
+    *,
+    provider: AIProvider,
+    model: AIModelCatalog,
+    request_metadata: dict[str, Any] | None,
+) -> Any:
+    metadata = dict(
+        request_metadata
+        or {}
+    )
+
+    if not bool(
+        metadata.get(
+            "astra_fast_lane"
+        )
+    ):
+        return adapter
+
+    requested = (
+        _ASTRA_FAST_MODEL_REQUEST_OVERRIDES.get(
+            (
+                provider.provider_key,
+                model.model_key,
+            )
+        )
+    )
+
+    if not requested:
+        return adapter
+
+    current = dict(
+        getattr(
+            adapter,
+            "request_overrides",
+            {},
+        )
+        or {}
+    )
+
+    for key, value in requested.items():
+
+        if isinstance(value, dict):
+            merged = dict(
+                current.get(key)
+                or {}
+            )
+            merged.update(value)
+            current[key] = merged
+        else:
+            current[key] = value
+
+    adapter.request_overrides = current
+
+    return adapter
+
+
 def _execute_safe_text_analysis_once(
     db: Session,
     *,
@@ -1331,7 +1409,20 @@ def _execute_safe_text_analysis_once(
         raise AIGatewayError("Idempotency key already used") from exc
 
     try:
-        result = configured_adapter_for_route(db, provider=provider, model=model).execute(
+        adapter = configured_adapter_for_route(
+            db,
+            provider=provider,
+            model=model,
+        )
+
+        adapter = _apply_astra_generation_overrides(
+            adapter,
+            provider=provider,
+            model=model,
+            request_metadata=request_metadata,
+        )
+
+        result = adapter.execute(
             input_text=adapter_input,
             instruction=instruction,
             max_output_tokens=output_limit,
@@ -1532,6 +1623,247 @@ def _zen_free_request_allowed(
     return bool(public_coding_task and not context_text and not image_inputs and not tool_config)
 
 
+
+def _rank_fast_candidates_by_recent_runtime(
+    db: Session,
+    candidates,
+):
+    """
+    Rank Astra Fast candidates using recent real runtime evidence.
+
+    Static model preference remains the cold-start order, but a provider/model
+    that has just timed out should not automatically be tried first again on
+    every new conversational turn.
+
+    This is request routing only. It does not disable providers, mutate model
+    health, change database configuration, or affect Deep/Research routes.
+    """
+    ordered = list(candidates)
+
+    if len(ordered) <= 1:
+        return ordered
+
+    pair_keys = {
+        (
+            candidate[2].id,
+            candidate[1].id,
+        )
+        for candidate in ordered
+    }
+
+    provider_ids = {
+        provider_id
+        for provider_id, _model_id
+        in pair_keys
+    }
+
+    model_ids = {
+        model_id
+        for _provider_id, model_id
+        in pair_keys
+    }
+
+    recent_executions = list(
+        db.scalars(
+            select(AIExecution)
+            .where(
+                AIExecution.provider_id.in_(
+                    provider_ids
+                ),
+                AIExecution.model_id.in_(
+                    model_ids
+                ),
+            )
+            .order_by(
+                AIExecution.created_at.desc()
+            )
+            .limit(96)
+        ).all()
+    )
+
+    history: dict[tuple[str, str], list[AIExecution]] = {
+        key: []
+        for key in pair_keys
+    }
+
+    for execution in recent_executions:
+        metadata = dict(
+            execution.execution_metadata
+            or {}
+        )
+
+        # Deep reasoning, Research and other long-running executions must not
+        # distort Smart/Fast routing latency history.
+        if metadata.get(
+            "astra_fast_lane"
+        ) is not True:
+            continue
+
+        key = (
+            execution.provider_id,
+            execution.model_id,
+        )
+
+        bucket = history.get(key)
+
+        if bucket is None:
+            continue
+
+        if len(bucket) < 8:
+            bucket.append(execution)
+
+    def median_latency(
+        values: list[int],
+    ) -> float:
+        if not values:
+            return 7000.0
+
+        ordered_values = sorted(values)
+        midpoint = len(ordered_values) // 2
+
+        if len(ordered_values) % 2:
+            return float(
+                ordered_values[midpoint]
+            )
+
+        return (
+            ordered_values[midpoint - 1]
+            + ordered_values[midpoint]
+        ) / 2.0
+
+    def score(
+        indexed_candidate,
+    ):
+        original_index, candidate = (
+            indexed_candidate
+        )
+
+        _policy, model, provider = candidate
+
+        recent = history.get(
+            (
+                provider.id,
+                model.id,
+            ),
+            [],
+        )
+
+        if not recent:
+            return (
+                9000.0
+                + original_index * 20.0,
+                original_index,
+            )
+
+        successful_latencies = [
+            int(item.latency_ms)
+            for item in recent
+            if (
+                item.status == "completed"
+                and int(
+                    item.latency_ms or 0
+                ) > 0
+            )
+        ]
+
+        failures = sum(
+            1
+            for item in recent
+            if item.status != "completed"
+        )
+
+        timeout_failures = sum(
+            1
+            for item in recent
+            if (
+                item.status != "completed"
+                and (
+                    "timeout"
+                    in str(
+                        item.error_message or ""
+                    ).casefold()
+                    or "timed out"
+                    in str(
+                        item.error_message or ""
+                    ).casefold()
+                )
+            )
+        )
+
+        consecutive_failures = 0
+
+        for item in recent:
+            if item.status == "completed":
+                break
+
+            consecutive_failures += 1
+
+        latest_success_bonus = (
+            -1800.0
+            if recent
+            and recent[0].status == "completed"
+            else 0.0
+        )
+
+        runtime_score = (
+            median_latency(
+                successful_latencies
+            )
+            + failures * 1400.0
+            + timeout_failures * 2200.0
+            + consecutive_failures * 2600.0
+            + latest_success_bonus
+        )
+
+        return (
+            runtime_score,
+            original_index,
+        )
+
+    ranked = [
+        candidate
+        for _index, candidate
+        in sorted(
+            enumerate(ordered),
+            key=score,
+        )
+    ]
+
+    # AgentRouter uses the governed Claude Code rescue transport. Its response
+    # latency is intentionally tolerated for availability, but it must not
+    # become the leading Smart/Fast route merely because a sparse historical
+    # sample scores better. Fast should lead with a native streaming route and
+    # keep AgentRouter immediately available as the emergency second path.
+    if (
+        len(ranked) > 1
+        and ranked[0][2].provider_key
+        == "agentrouter-adapter"
+    ):
+        for candidate_index in range(
+            1,
+            len(ranked),
+        ):
+            if (
+                ranked[candidate_index][2].provider_key
+                != "agentrouter-adapter"
+            ):
+                rescue = ranked.pop(0)
+                primary = ranked.pop(
+                    candidate_index - 1
+                )
+                ranked.insert(
+                    0,
+                    primary,
+                )
+                ranked.insert(
+                    1,
+                    rescue,
+                )
+                break
+
+    return ranked
+
+
 def execute_safe_text_analysis(
     db: Session,
     *,
@@ -1610,8 +1942,8 @@ def execute_safe_text_analysis(
 
     # This is deliberately request-local. The global 180-second gateway
     # timeout remains untouched for Deep Research, coding and long jobs.
-    fast_lane_budget_seconds = 14.0
-    fast_lane_attempt_seconds = 6.0
+    fast_lane_budget_seconds = 10.5
+    fast_lane_attempt_seconds = 4.5
 
     fast_lane_started_raw = (
         (request_metadata or {}).get(
@@ -1651,6 +1983,17 @@ def execute_safe_text_analysis(
             for candidate in candidates
             if candidate[2].provider_key
             in excluded_provider_keys
+        )
+
+    # Smart/Fast routing reacts to recent observed latency and failure
+    # history. This prevents a model that just timed out from being retried
+    # first on every fresh user message.
+    if fast_lane:
+        candidate_attempts = (
+            _rank_fast_candidates_by_recent_runtime(
+                db,
+                candidate_attempts,
+            )
         )
 
     # Try Again is a genuine alternate attempt, not an identical replay of
@@ -1762,6 +2105,18 @@ def execute_safe_text_analysis(
             "astra_route_profile": astra_profile if is_astra_customer else None,
             "astra_three_provider_only": is_astra_customer,
             "astra_fast_lane": fast_lane,
+            "astra_fast_thinking_disabled": bool(
+                fast_lane
+                and provider.provider_key == "bluesminds-adapter"
+                and _model.model_key
+                == "nvidia/nemotron-3-super-120b-a12b"
+            ),
+            "astra_fast_dynamic_routing": fast_lane,
+            "astra_fast_dynamic_rank": (
+                index + 1
+                if fast_lane
+                else None
+            ),
             "astra_fast_lane_emergency_rescue": bool(
                 fast_lane
                 and provider.provider_key
@@ -1795,6 +2150,36 @@ def execute_safe_text_analysis(
             raise
         except Exception as exc:
             db.rollback()
+
+            # Progressive output is already customer-visible. Once an attempt
+            # has released visible text, never append a second provider's
+            # answer into the same stream after a mid-generation failure.
+            visible_stream_started = bool(
+                getattr(
+                    stream_callback,
+                    "released",
+                    False,
+                )
+            )
+
+            if visible_stream_started:
+                raise AIGatewayError(
+                    "Astra response stream was interrupted "
+                    "after partial output"
+                ) from exc
+
+            # If the failed provider had only produced an unreleased guarded
+            # prefix, discard it before trying another provider. This prevents
+            # fragments from different models being concatenated.
+            reset_for_fallback = getattr(
+                stream_callback,
+                "reset_for_fallback",
+                None,
+            )
+
+            if callable(reset_for_fallback):
+                reset_for_fallback()
+
             kind, _health, _quota = classify_provider_failure(str(exc))
             if kind in {"quota", "authentication", "configuration"}:
                 blocked_provider_keys.add(provider.provider_key)

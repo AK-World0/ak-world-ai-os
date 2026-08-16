@@ -348,6 +348,164 @@ def _can_preserve_quality_draft(answer: str, reasons: tuple[str, ...] | list[str
     )
 
 
+
+def _instant_stream_prefix_is_safe(
+    value: str,
+) -> bool:
+    """
+    Structural preflight for the first visible instant-chat text.
+
+    This deliberately does not contain customer phrases or language-specific
+    intent rules. It only prevents clearly malformed/internal/report-like
+    beginnings from becoming customer-visible before normal QA completes.
+    """
+    prefix = (value or "").lstrip()
+
+    if not prefix:
+        return False
+
+    if re.match(
+        r"^[,;:\)\]\}]",
+        prefix,
+    ):
+        return False
+
+    if re.match(
+        r"^(?:#{1,6}\s|```|[-*]\s+|\d+[.)]\s+)",
+        prefix,
+    ):
+        return False
+
+    lowered = prefix[:240].casefold()
+
+    internal_markers = (
+        "quality_retry",
+        "provider_fallback",
+        "execution tier",
+        "internal_quality",
+        "needs completion",
+        "astra_run_id",
+    )
+
+    if any(
+        marker in lowered
+        for marker in internal_markers
+    ):
+        return False
+
+    return True
+
+
+class _GuardedInstantStreamPublisher:
+    """
+    Buffer only the opening fragment of an instant answer.
+
+    Once the opening is structurally safe, subsequent provider deltas are
+    published immediately through Astra's existing durable run-partial path.
+    """
+
+    def __init__(
+        self,
+        downstream,
+        *,
+        prefix_chars: int = 72,
+    ):
+        self.downstream = downstream
+        self.prefix_chars = max(
+            32,
+            int(prefix_chars),
+        )
+        self.buffer = ""
+        self.released = False
+        self.blocked = False
+
+    def __call__(
+        self,
+        delta: str,
+    ) -> None:
+        if (
+            not delta
+            or self.blocked
+        ):
+            return
+
+        if self.released:
+            self.downstream(delta)
+            return
+
+        self.buffer += delta
+
+        probe = self.buffer.lstrip()
+
+        if (
+            len(probe) >= 24
+            and not _instant_stream_prefix_is_safe(
+                probe
+            )
+        ):
+            self.blocked = True
+            self.buffer = ""
+            return
+
+        has_sentence_boundary = bool(
+            re.search(
+                r"[.!?؟]\s*$",
+                probe,
+            )
+        )
+
+        if (
+            len(probe) >= self.prefix_chars
+            or has_sentence_boundary
+        ):
+            if _instant_stream_prefix_is_safe(
+                probe
+            ):
+                self.downstream(
+                    self.buffer
+                )
+                self.released = True
+                self.buffer = ""
+            else:
+                self.blocked = True
+                self.buffer = ""
+
+    def reset_for_fallback(self) -> None:
+        """
+        A provider may fail before any guarded text becomes visible.
+
+        In that case the next governed provider starts with a completely fresh
+        prefix instead of inheriting characters or a blocked state from the
+        failed attempt.
+        """
+        if self.released:
+            return
+
+        self.buffer = ""
+        self.blocked = False
+
+    def flush(self) -> None:
+        if (
+            self.released
+            or self.blocked
+            or not self.buffer
+        ):
+            return
+
+        if _instant_stream_prefix_is_safe(
+            self.buffer
+        ):
+            self.downstream(
+                self.buffer
+            )
+            self.released = True
+
+        else:
+            self.blocked = True
+
+        self.buffer = ""
+
+
 _INSTANT_CHAT_MINOR_QUALITY_REASONS = {
     "unnecessary_follow_up_question",
 }
@@ -1918,18 +2076,41 @@ def execute_workspace_turn(
         category=("conversation" if task_envelope.tier in {"instant", "standard"} else capability),
     )
 
-    # Short normal chat may be materially replaced by the quality-retry
-    # path. Do not expose an unvalidated root draft and then visibly erase it.
-    # The UI keeps showing Thinking until the final accepted answer is ready.
-    instant_chat_quality_buffer = bool(
-        instant_turn_guard
-        or builder_intake_turn
+    # V10: short conversational turns use guarded progressive streaming.
+    # Only a small opening prefix is held for structural preflight. Once that
+    # prefix is safe, provider deltas flow through the existing durable
+    # run-partial channel instead of leaving the user staring at Responding…
+    # until the whole model + QA pipeline finishes.
+    progressive_instant_stream = bool(
+        is_astra
+        and instant_turn_guard
+        and not _requested_code_languages(
+            content
+        )
     )
+
+    # Non-instant/deep work can still keep drafts private. Short Smart turns
+    # no longer buffer the whole answer for quality replacement.
+    instant_chat_quality_buffer = bool(
+        builder_intake_turn
+        and not progressive_instant_stream
+    )
+
     turn_metadata[
         "astra_root_stream_buffered_for_quality"
     ] = instant_chat_quality_buffer
 
+    turn_metadata[
+        "astra_progressive_instant_stream"
+    ] = progressive_instant_stream
+
     root_publisher = RunTextPublisher(run_id)
+
+    instant_stream_publisher = (
+        _GuardedInstantStreamPublisher(
+            root_publisher
+        )
+    )
     normal_token_budget = bounded_token_budget(
         configured_max=(
             settings.astra_free_lite_max_output_tokens
@@ -2000,15 +2181,22 @@ def execute_workspace_turn(
             # Instant chat is buffered until deterministic quality validation
             # because its root draft may be replaced by a concise repair.
             stream_callback=(
-                None
-                if instant_chat_quality_buffer
-                else root_publisher
-                if task_envelope.stream_root_answer
-                else None
+                instant_stream_publisher
+                if progressive_instant_stream
+                else (
+                    None
+                    if instant_chat_quality_buffer
+                    else (
+                        root_publisher
+                        if task_envelope.stream_root_answer
+                        else None
+                    )
+                )
             ),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
+        instant_stream_publisher.flush()
         root_publisher.flush()
 
     if is_cancel_requested(run_id):
@@ -2295,16 +2483,43 @@ def execute_workspace_turn(
         best_segments = list(continuation_executions)
         best_assessment = quality_assessment
         max_quality_attempts = task_envelope.max_quality_attempts
+
         if (
+            progressive_instant_stream
+            and instant_stream_publisher.released
+        ):
+            # The user is already receiving a structurally validated answer.
+            # Do not generate two or three entirely new answers behind it.
+            max_quality_attempts = 1
+
+        elif (
             instant_turn_guard
             or builder_intake_turn
         ):
-            # Root generation + one bounded repair attempt. A tiny public
-            # message must never wait through several long quality cycles.
+            # If the opening stream was withheld by the structural preflight,
+            # one private repair remains available.
             max_quality_attempts = max(
-                max_quality_attempts,
-                2,
+                1,
+                min(
+                    max_quality_attempts,
+                    2,
+                ),
             )
+
+        turn_metadata[
+            "astra_visible_instant_stream"
+        ] = bool(
+            progressive_instant_stream
+            and instant_stream_publisher.released
+        )
+
+        turn_metadata[
+            "astra_instant_stream_prefix_blocked"
+        ] = bool(
+            progressive_instant_stream
+            and instant_stream_publisher.blocked
+        )
+
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
