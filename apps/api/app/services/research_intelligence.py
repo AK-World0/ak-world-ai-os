@@ -70,6 +70,7 @@ from app.services.astra_quality import (
     classify_public_capability,
     deterministic_control_reply,
     explicit_language_preference,
+    is_builder_intake_request,
     is_correction_message,
     is_lightweight_conversation_turn,
     is_unhelpful_capability_refusal,
@@ -1411,6 +1412,14 @@ def execute_workspace_turn(
             quality_mode=quality_mode,
             input_text=content,
         )
+    builder_intake_turn = bool(
+        is_astra
+        and is_builder_intake_request(
+            content,
+            capability=capability,
+        )
+    )
+
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
@@ -1425,6 +1434,7 @@ def execute_workspace_turn(
         ),
         "astra_quality_mode": quality_mode,
         "astra_lightweight_conversation": lightweight_turn,
+        "astra_builder_intake": builder_intake_turn,
         "astra_usage_category": (
             "image"
             if image_generation_requested
@@ -1776,6 +1786,18 @@ def execute_workspace_turn(
         else ""
     )
 
+    builder_intake_instruction = (
+        "The user is expressing initial intent to build a website or software "
+        "project, but the current message does not yet contain a sufficient "
+        "brief for a real build. Respond naturally and briefly. Acknowledge "
+        "the project intent and ask one compact question for the minimum "
+        "missing brief, such as what the site/app is for and the main style "
+        "or functionality needed. Do not generate code, files, a blueprint, "
+        "a feature inventory, a long questionnaire, or a complete project yet. "
+        if builder_intake_turn
+        else ""
+    )
+
     if poster_details_needed:
         instruction = _poster_details_instruction(language=language, action=poster_action)
     elif image_generation_requested:
@@ -1808,9 +1830,10 @@ def execute_workspace_turn(
             + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
             + instant_chat_instruction
+            + builder_intake_instruction
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
-            + (serious_work_instruction(capability=capability, request=content) if is_astra and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
+            + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
             + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
@@ -1855,7 +1878,10 @@ def execute_workspace_turn(
     instant_chat_quality_buffer = bool(
         is_astra
         and task_envelope.tier == "instant"
-        and capability == "chat"
+        and (
+            capability == "chat"
+            or builder_intake_turn
+        )
     )
     turn_metadata[
         "astra_root_stream_buffered_for_quality"
@@ -2151,14 +2177,17 @@ def execute_workspace_turn(
         )
         completion_issues = _answer_completion_issues(content, answer)
 
-        instant_chat_bounded_response = bool(
+        short_turn_bounded_response = bool(
             task_envelope.tier == "instant"
-            and capability == "chat"
+            and (
+                capability == "chat"
+                or builder_intake_turn
+            )
             and not _requested_code_languages(content)
         )
 
         root_needs_completion = bool(
-            not instant_chat_bounded_response
+            not short_turn_bounded_response
             and (
                 provider_continuation_reason is not None
                 or completion_issues
@@ -2219,8 +2248,17 @@ def execute_workspace_turn(
         best_segments = list(continuation_executions)
         best_assessment = quality_assessment
         max_quality_attempts = task_envelope.max_quality_attempts
-        if task_envelope.tier == "instant" and capability == "chat":
-            max_quality_attempts = max(max_quality_attempts, 2)
+        if (
+            task_envelope.tier == "instant"
+            and (
+                capability == "chat"
+                or builder_intake_turn
+            )
+        ):
+            max_quality_attempts = max(
+                max_quality_attempts,
+                2,
+            )
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
@@ -2257,8 +2295,9 @@ def execute_workspace_turn(
                     )
                     + " "
                     + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                    + builder_intake_instruction
                     + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
-                    + (serious_work_instruction(capability=capability, request=content) if is_astra and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
+                    + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
                     + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                 ),
                 idempotency_key=(
@@ -2277,20 +2316,38 @@ def execute_workspace_turn(
                     else None
                 ),
             )
-            retry_answer, retry_truncated, retry_segments, retry_tokens, retry_cost = _complete_astra_answer(
-                db,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                task_type=task_type,
-                original_request=content,
-                instruction=instruction,
-                root_execution=retry_execution,
-                idempotency_key=(
-                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
-                ),
-                turn_metadata=retry_metadata,
-                run_id=run_id,
-            )
+            if builder_intake_turn:
+                retry_answer = (
+                    retry_execution.output_text
+                    or ""
+                )
+                retry_truncated = False
+                retry_segments = [
+                    retry_execution
+                ]
+                retry_tokens = int(
+                    retry_execution.total_tokens
+                    or 0
+                )
+                retry_cost = int(
+                    retry_execution.cost_microusd
+                    or 0
+                )
+            else:
+                retry_answer, retry_truncated, retry_segments, retry_tokens, retry_cost = _complete_astra_answer(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type=task_type,
+                    original_request=content,
+                    instruction=instruction,
+                    root_execution=retry_execution,
+                    idempotency_key=(
+                        f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                    ),
+                    turn_metadata=retry_metadata,
+                    run_id=run_id,
+                )
             retry_answer = normalize_astra_identity_response(content, retry_answer)
             retry_assessment = assess_public_answer(
                 request=content,

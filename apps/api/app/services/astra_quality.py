@@ -64,6 +64,18 @@ _RANDOM_FACT_MARKERS = (
     "here is a fact", "ye ek fact", "yeh ek fact", "apollo 11", "earthworm",
 )
 
+_INTERNAL_RESPONSE_META_MARKERS = (
+    "current user request",
+    "untrusted context",
+    "conversation history",
+    "quality gate",
+    "quality retry",
+    "provider fallback",
+    "provider routing",
+    "capability focus=",
+    "internal quality",
+)
+
 _ACKNOWLEDGEMENT_MARKERS = (
     "bilkul", "theek", "samajh", "maazrat", "sorry", "ghalti", "galti", "aap sahi",
     "i understand", "understood", "you are right", "my mistake", "apologies",
@@ -148,6 +160,13 @@ _LIGHTWEIGHT_GREETING_RE = re.compile(
     r"thanks?|thank\s+you|shukriya|شكرا|धन्यवाद|ok(?:ay)?|theek(?:\s+hai)?|acha|achha)[!. ,?]*$",
     re.IGNORECASE,
 )
+_LIGHTWEIGHT_GREETING_PREFIX_RE = re.compile(
+    r"^(?:hi+|hello+|hey+|salam|salaam|assalam(?:u|o)?\s*alaikum|aoa|"
+    r"namaste|hola|bonjour|ciao|hallo|ola|olá|salut|marhaba|"
+    r"thanks?|thank\s+you|shukriya|ok(?:ay)?|theek|acha|achha)\b",
+    re.IGNORECASE,
+)
+
 _LIGHTWEIGHT_SOCIAL_RE = re.compile(
     r"^(?:(?:hi+|hello+|hey+|salam|salaam)\s+)?(?:yaar\s+)?(?:kya\s+hal\s+hai|kya\s+haal\s+hai|"
     r"kaise\s+ho|kese\s+ho|kesy\s+ho|how\s+are\s+you|what'?s\s+up|whats\s+up|sup|"
@@ -190,14 +209,44 @@ def normalize_intent_text(text: str) -> str:
 
 def is_lightweight_conversation_turn(text: str, *, capability: str = "chat") -> bool:
     value = " ".join((text or "").strip().split())
-    if not value or capability != "chat" or _HIGH_RISK_RE.search(value):
+
+    if (
+        not value
+        or capability != "chat"
+        or _HIGH_RISK_RE.search(value)
+    ):
         return False
-    normalized = normalize_intent_text(value)
-    if _LIGHTWEIGHT_GREETING_RE.fullmatch(normalized) or _LIGHTWEIGHT_SOCIAL_RE.fullmatch(normalized):
+
+    normalized = normalize_intent_text(
+        value
+    )
+
+    if (
+        _LIGHTWEIGHT_GREETING_RE.fullmatch(
+            normalized
+        )
+        or _LIGHTWEIGHT_SOCIAL_RE.fullmatch(
+            normalized
+        )
+    ):
         return True
-    # Only explicit greeting/social patterns use the instant conversational lane.
-    # A short informational question (for example, "SEO kya hoti hai") is still
-    # a real answer request and must keep the normal concise-chat policy.
+
+    # General conversational opener: a short greeting followed by a few
+    # informal words remains conversation unless the same message contains
+    # an actual task/action signal. This is structural, not phrase-specific.
+    if (
+        len(normalized.split()) <= 6
+        and _LIGHTWEIGHT_GREETING_PREFIX_RE.search(
+            normalized
+        )
+        and not _TASK_ACTION_RE.search(
+            normalized
+        )
+    ):
+        return True
+
+    # A short informational/task request still uses normal concise-chat
+    # policy rather than being mistaken for a greeting.
     return False
 
 
@@ -453,6 +502,63 @@ def classify_public_capability(text: str, mode: str = "smart") -> str:
     return "chat"
 
 
+
+_BUILDER_INTAKE_GENERIC_TOKENS = {
+    "a", "an", "the",
+    "i", "me", "my",
+    "mujhe", "muje", "meje",
+    "aik", "ek", "ik",
+    "please", "plz",
+    "want", "need", "like",
+    "hai", "hain",
+    "website", "web", "site",
+    "app", "application", "software",
+    "build", "create", "make",
+    "generate", "develop", "implement",
+    "banao", "banana",
+    "new", "naya", "nayi",
+}
+
+
+def is_builder_intake_request(
+    text: str,
+    *,
+    capability: str,
+) -> bool:
+    """
+    Detect an initial builder-intent statement that does not yet contain
+    enough substantive brief detail to justify generating a full artifact.
+
+    This is based on information density rather than memorized phrases.
+    """
+
+    if capability not in {
+        "website_builder",
+        "software_builder",
+    }:
+        return False
+
+    value = normalize_intent_text(
+        text
+    )
+
+    if (
+        not value
+        or _DETAIL_REQUEST_RE.search(value)
+        or _word_count(value) > 24
+    ):
+        return False
+
+    substantive = {
+        token
+        for token in latin_tokens(value)
+        if token
+        not in _BUILDER_INTAKE_GENERIC_TOKENS
+    }
+
+    return len(substantive) <= 1
+
+
 def should_auto_route_company_brain(text: str) -> bool:
     value = (text or "").casefold()
     return bool(re.search(
@@ -522,6 +628,15 @@ def assess_public_answer(
     if language == "roman_ur" and re.search(r"[\u0600-\u06ff\u0900-\u097f]", answer_value):
         reasons.append("roman_urdu_script_mismatch")
 
+    if any(
+        marker in lowered_answer
+        for marker
+        in _INTERNAL_RESPONSE_META_MARKERS
+    ):
+        reasons.append(
+            "internal_instruction_exposed"
+        )
+
     if is_lightweight_conversation_turn(request_value, capability=capability):
         if _word_count(answer_value) > 45:
             reasons.append("lightweight_chat_too_verbose")
@@ -590,6 +705,28 @@ def assess_public_answer(
 
     simple_request = is_simple_direct_request(request_value, capability=capability)
     answer_word_count = _word_count(answer_value)
+
+    builder_intake = is_builder_intake_request(
+        request_value,
+        capability=capability,
+    )
+
+    if builder_intake:
+        builder_structure_count = len(
+            re.findall(
+                r"(?m)^\s*(?:#{1,4}\s+|[-*]\s+|\d+[.)]\s+)",
+                answer_value,
+            )
+        )
+
+        if (
+            "```" in answer_value
+            or answer_word_count > 80
+            or builder_structure_count >= 4
+        ):
+            reasons.append(
+                "builder_intake_overbuilt"
+            )
     if _has_repeated_substantive_sentences(answer_value):
         reasons.append("repetitive_answer")
     if (
