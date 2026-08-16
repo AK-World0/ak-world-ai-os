@@ -506,8 +506,11 @@ class _GuardedInstantStreamPublisher:
         self.buffer = ""
 
 
-_INSTANT_CHAT_MINOR_QUALITY_REASONS = {
+_INSTANT_CHAT_SOFT_QUALITY_REASONS = {
     "unnecessary_follow_up_question",
+    "answer_too_verbose_for_simple_request",
+    "report_format_for_simple_request",
+    "dense_idea_paragraph",
 }
 
 
@@ -516,24 +519,26 @@ def _can_preserve_instant_chat_draft(
     reasons: tuple[str, ...] | list[str],
 ) -> bool:
     """
-    Preserve a concise, otherwise-usable conversational answer when its
-    only defect is a minor presentation issue. Real relevance, correction,
-    safety, verbosity, report-format and hallucination failures remain hard
-    failures.
+    Preserve a substantive instant-chat answer when every detected defect is
+    presentation-only.
+
+    Hard semantic relevance, language/script mismatch, internal-instruction
+    exposure, unsafe content, raw markup, repetition and hallucination reasons
+    remain non-preservable. Presentation quality should guide future output,
+    not erase an otherwise usable answer already generated for the customer.
     """
     value = (answer or "").strip()
-    reason_set = {str(item) for item in reasons}
+    reason_set = {
+        str(item)
+        for item in reasons
+    }
 
     return bool(
         value
-        and len(value.split()) <= 45
+        and len(value.split()) <= 260
         and reason_set
         and reason_set.issubset(
-            _INSTANT_CHAT_MINOR_QUALITY_REASONS
-        )
-        and not re.search(
-            r"(?m)^#{1,4}\s+|^\s*[-*]\s+|^\s*\d+[.)]\s+",
-            value,
+            _INSTANT_CHAT_SOFT_QUALITY_REASONS
         )
     )
 
@@ -2971,7 +2976,12 @@ def execute_workspace_turn(
             "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
             "astra_free_service_tier": "lite" if lite_mode else "full",
             "internal_continuation": bool(turn_metadata.get("internal_continuation")),
-            "ui_hidden": bool(turn_metadata.get("ui_hidden")),
+            # Regenerate reuses the original user request invisibly, but its
+            # replacement assistant answer is a real public chat message.
+            "ui_hidden": bool(
+                turn_metadata.get("ui_hidden")
+                and not turn_metadata.get("regenerate")
+            ),
             "free_usage": None,
             "upgrade_nudge": None,
             "astra_capability": capability,

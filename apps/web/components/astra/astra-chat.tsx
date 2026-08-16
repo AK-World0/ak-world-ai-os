@@ -1340,6 +1340,7 @@ export function AstraChat() {
       hiddenUser?: boolean;
       internalContinuation?: boolean;
       regenerate?: boolean;
+      replaceAssistantId?: string;
     } = {},
   ): Promise<UiMessage | null> => {
     const input = rawInput.trim();
@@ -1418,6 +1419,19 @@ export function AstraChat() {
         setGuestUsed(true);
         storeGuestTranscript({ prompt: input, answer: result.answer });
       } else {
+        if (
+          options.regenerate
+          && options.replaceAssistantId
+        ) {
+          setMessages((current) =>
+            current.filter(
+              (item) =>
+                item.id
+                !== options.replaceAssistantId
+            )
+          );
+        }
+
         assistant = await sendAuthenticated(
           input,
           selectedAttachments,
@@ -2219,6 +2233,7 @@ export function AstraChat() {
           {
             hiddenUser: true,
             regenerate: true,
+            replaceAssistantId: messages[index].id,
           },
         );
         return;
