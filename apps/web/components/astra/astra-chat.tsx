@@ -1336,7 +1336,11 @@ export function AstraChat() {
 
   const sendPrompt = useCallback(async (
     rawInput: string,
-    options: { hiddenUser?: boolean; internalContinuation?: boolean } = {},
+    options: {
+      hiddenUser?: boolean;
+      internalContinuation?: boolean;
+      regenerate?: boolean;
+    } = {},
   ): Promise<UiMessage | null> => {
     const input = rawInput.trim();
     if (!input || sending) return null;
@@ -1361,12 +1365,22 @@ export function AstraChat() {
     }
     setComposer("");
     const lightweightUiTurn = isQuickUiTurn(input);
+    const fastUiMode = (
+      specialistMode == null
+      && (
+        agentMode === "smart"
+        || agentMode === "smart_fast"
+      )
+    );
+
     setLightweightTurnActive(lightweightUiTurn);
     setShowGenerationIndicator(false);
     if (generationIndicatorTimerRef.current != null) window.clearTimeout(generationIndicatorTimerRef.current);
     generationIndicatorTimerRef.current = window.setTimeout(
       () => setShowGenerationIndicator(true),
-      lightweightUiTurn ? 450 : 140,
+      fastUiMode
+        ? (lightweightUiTurn ? 900 : 650)
+        : (lightweightUiTurn ? 450 : 140),
     );
     setSending(true);
     setStoppingGeneration(false);
@@ -1410,6 +1424,7 @@ export function AstraChat() {
           {
             ui_hidden: options.hiddenUser === true,
             internal_continuation: options.internalContinuation === true,
+            regenerate: options.regenerate === true,
           },
           controller.signal,
           runId ?? undefined,
@@ -1496,7 +1511,7 @@ export function AstraChat() {
       setStoppingGeneration(false);
       setResponseFinalized(false);
     }
-  }, [account, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder]);
+  }, [account, agentMode, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder, specialistMode]);
 
   async function stopGeneration() {
     if (!sending) return;
@@ -2179,7 +2194,13 @@ export function AstraChat() {
   function regenerateMessage(index: number) {
     for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
       if (messages[cursor].role === "user") {
-        void sendPrompt(messages[cursor].text);
+        void sendPrompt(
+          messages[cursor].text,
+          {
+            hiddenUser: true,
+            regenerate: true,
+          },
+        );
         return;
       }
     }
@@ -2587,7 +2608,27 @@ export function AstraChat() {
   const planLabel = account?.workspace.plan_name ?? "Free";
   const agentLabel = ASTRA_PRIMARY_MODES.find((item) => item.key === agentMode)?.label ?? "Astra Smart";
   const specialistLabel = ASTRA_SPECIALIST_GROUPS.flatMap((group) => group.options).find((item) => item.key === specialistMode)?.label ?? null;
-  const showDetailedProgress = false; // Internal execution events stay private; users see one professional status.
+  const showDetailedProgress =
+    specialistMode === "research"
+    || specialistMode === "research_deep";
+
+  const publicProgressEvents = showDetailedProgress
+    ? runEvents
+        .filter((event) => (
+          event.category === "research"
+          || event.category === "quality"
+        ))
+        .slice(-4)
+    : [];
+
+  const generationStatusLabel =
+    specialistMode === "research"
+    || specialistMode === "research_deep"
+      ? "Researching…"
+      : agentMode === "smart_think"
+        || agentMode === "smart_pro"
+        ? "Thinking…"
+        : "Responding…";
 
   function selectPrimaryMode(option: AstraModeOption<AstraPrimaryMode>) {
     if (option.key === "smart_pro" && account?.workspace.plan_code === "astra_free") {
@@ -2754,8 +2795,8 @@ export function AstraChat() {
                   <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span>
                   <div>
                     <span className={styles.assistantLabel}>Astra AI</span>
-                    {!streamingText ? <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>Thinking…</b></div></div> : null}
-                    {showDetailedProgress && !streamingText && runEvents.length ? <div className={styles.activityTimeline}>{runEvents.slice(-6).map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === runEvents.slice(-6).length - 1 ? styles.activityCurrent : ""}><span /><div><b>null</b></div></div>)}</div> : null}
+                    {!streamingText ? <div className={styles.generationProgress}><span className={styles.generationPulse} /><div><b>{generationStatusLabel}</b></div></div> : null}
+                    {showDetailedProgress && !streamingText && publicProgressEvents.length ? <div className={styles.activityTimeline}>{publicProgressEvents.map((event, eventIndex) => <div key={`${event.code}-${event.at}`} className={eventIndex === publicProgressEvents.length - 1 ? styles.activityCurrent : ""}><span /><div><b>{event.label || "Working…"}</b></div></div>)}</div> : null}
                     {streamingText ? <div className={styles.streamingAnswer} aria-live="polite"><AstraMessage text={streamingText} /><span className={styles.streamingCursor} aria-hidden="true" /></div> : null}
                   </div>
                 </article> : null}

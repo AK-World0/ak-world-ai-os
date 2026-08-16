@@ -154,6 +154,19 @@ def build_task_envelope(
         tier: ExecutionTier = "long_task"
         reason = "explicit_artifact_or_long_task"
 
+    # Think mode is adaptive. A tiny low-complexity conversational
+    # message does not need a full deep-reasoning execution.
+    elif (
+        normalized_mode == "smart_think"
+        and short_shape
+        and complexity == "low"
+        and not tool_context
+        and not correction
+        and not has_project_context
+    ):
+        tier = "instant"
+        reason = "adaptive_think_short_turn"
+
     elif normalized_mode in _DEEP_MODES:
         tier = "deep"
         reason = "explicit_deep_mode"
@@ -191,7 +204,7 @@ def build_task_envelope(
         stream = True
         attempts = 1
         independent_judge = False
-        token_cap: int | None = 320
+        token_cap: int | None = 192
 
     elif tier == "standard":
         route = (

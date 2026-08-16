@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger, Tenant
+from app.services.ai_provider_adapters import provider_timeout_scope
 from app.services.ai_provider_adapters import (
     AgentRouterClaudeCodeAdapter,
     AnthropicCompatibleMessagesAdapter,
@@ -1394,8 +1395,31 @@ def _execute_safe_text_analysis_once(
     except AIGatewayMeteredGovernanceError:
         raise
     except Exception as exc:
-        _record_model_runtime_failure(model, str(exc))
-        _record_provider_runtime_failure(provider, str(exc))
+        failure_detail = (
+            f"{type(exc).__name__} {exc}"
+        ).casefold()
+
+        fast_latency_timeout = bool(
+            (request_metadata or {}).get(
+                "astra_fast_lane"
+            )
+            and (
+                "timeout" in failure_detail
+                or "timed out" in failure_detail
+            )
+        )
+
+        # A deliberately short Fast-mode deadline must not globally mark an
+        # otherwise healthy provider as broken for Deep/Research workloads.
+        if not fast_latency_timeout:
+            _record_model_runtime_failure(
+                model,
+                str(exc),
+            )
+            _record_provider_runtime_failure(
+                provider,
+                str(exc),
+            )
         execution.status = "failed"
         execution.error_message = str(exc)
         execution.completed_at = utc_now()
@@ -1480,11 +1504,56 @@ def execute_safe_text_analysis(
     settings = runtime_settings(db)
     excluded_provider_keys = {
         str(value).strip()
-        for value in ((request_metadata or {}).get("excluded_provider_keys") or [])
+        for value in (
+            (request_metadata or {}).get(
+                "excluded_provider_keys"
+            )
+            or []
+        )
         if str(value).strip()
     }
+
+    excluded_model_keys = {
+        str(value).strip()
+        for value in (
+            (request_metadata or {}).get(
+                "excluded_model_keys"
+            )
+            or []
+        )
+        if str(value).strip()
+    }
+
     blocked_provider_keys: set[str] = set()
     errors: list[str] = []
+
+    fast_lane = bool(
+        is_astra_customer
+        and astra_profile == "fast"
+    )
+
+    fast_lane_provider_keys = {
+        "nara-adapter",
+        "bluesminds-adapter",
+    }
+
+    # This is deliberately request-local. The global 180-second gateway
+    # timeout remains untouched for Deep Research, coding and long jobs.
+    fast_lane_budget_seconds = 8.0
+    fast_lane_attempt_seconds = 3.5
+
+    fast_lane_started_raw = (
+        (request_metadata or {}).get(
+            "astra_fast_lane_turn_started_monotonic"
+        )
+    )
+
+    try:
+        fast_lane_started = float(
+            fast_lane_started_raw
+        )
+    except (TypeError, ValueError):
+        fast_lane_started = time.monotonic()
 
     quality_retry_provider_reuse = bool(
         is_astra_customer
@@ -1513,6 +1582,17 @@ def execute_safe_text_analysis(
             in excluded_provider_keys
         )
 
+    # Try Again is a genuine alternate attempt, not an identical replay of
+    # the same first candidate chain.
+    if (
+        (request_metadata or {}).get("regenerate")
+        and len(candidate_attempts) > 1
+    ):
+        candidate_attempts = (
+            candidate_attempts[1:]
+            + candidate_attempts[:1]
+        )
+
     for index, candidate in enumerate(
         candidate_attempts
     ):
@@ -1522,6 +1602,25 @@ def execute_safe_text_analysis(
             errors.append(
                 f"{provider.provider_key}: "
                 "skipped after provider-wide runtime failure"
+            )
+            continue
+
+        if _model.model_key in excluded_model_keys:
+            errors.append(
+                f"{provider.provider_key}/"
+                f"{_model.model_key}: "
+                "model skipped by governed retry"
+            )
+            continue
+
+        if (
+            fast_lane
+            and provider.provider_key
+            not in fast_lane_provider_keys
+        ):
+            errors.append(
+                f"{provider.provider_key}: "
+                "not eligible for Astra fast lane"
             )
             continue
 
@@ -1552,6 +1651,34 @@ def execute_safe_text_analysis(
                 continue
             configured_ceiling = settings.astra_free_openai_request_cost_ceiling_microusd
             effective_ceiling = configured_ceiling if effective_ceiling is None else min(effective_ceiling, configured_ceiling)
+        provider_timeout_seconds: float | None = None
+
+        if fast_lane:
+            elapsed_seconds = max(
+                0.0,
+                time.monotonic()
+                - fast_lane_started,
+            )
+
+            remaining_seconds = (
+                fast_lane_budget_seconds
+                - elapsed_seconds
+            )
+
+            if remaining_seconds <= 0.25:
+                errors.append(
+                    "Astra fast lane turn budget exhausted"
+                )
+                break
+
+            provider_timeout_seconds = max(
+                0.25,
+                min(
+                    fast_lane_attempt_seconds,
+                    remaining_seconds,
+                ),
+            )
+
         attempt_key = idempotency_key if index == 0 else (f"{(idempotency_key or 'astra')[:140]}-fallback-{index}"[:180])
         attempt_metadata = {
             **(request_metadata or {}),
@@ -1563,17 +1690,28 @@ def execute_safe_text_analysis(
             "response_plan_code": plan_code,
             "astra_route_profile": astra_profile if is_astra_customer else None,
             "astra_three_provider_only": is_astra_customer,
+            "astra_fast_lane": fast_lane,
+            "astra_provider_timeout_seconds":
+                provider_timeout_seconds,
+            "astra_fast_lane_budget_seconds": (
+                fast_lane_budget_seconds
+                if fast_lane
+                else None
+            ),
         }
         try:
-            execution, selected_model, selected_provider = _execute_safe_text_analysis_once(
-                db, tenant_id=tenant_id, user_id=user_id, task_type=task_type,
-                input_text=input_text, instruction=instruction, idempotency_key=attempt_key,
-                max_output_tokens=max_output_tokens, request_metadata=attempt_metadata,
-                context_text=context_text, context_metadata=context_metadata,
-                context_output_data=context_output_data, tool_config=tool_config,
-                request_cost_ceiling_microusd=effective_ceiling, image_inputs=image_inputs,
-                stream_callback=stream_callback, route_override=candidate,
-            )
+            with provider_timeout_scope(
+                provider_timeout_seconds
+            ):
+                execution, selected_model, selected_provider = _execute_safe_text_analysis_once(
+                    db, tenant_id=tenant_id, user_id=user_id, task_type=task_type,
+                    input_text=input_text, instruction=instruction, idempotency_key=attempt_key,
+                    max_output_tokens=max_output_tokens, request_metadata=attempt_metadata,
+                    context_text=context_text, context_metadata=context_metadata,
+                    context_output_data=context_output_data, tool_config=tool_config,
+                    request_cost_ceiling_microusd=effective_ceiling, image_inputs=image_inputs,
+                    stream_callback=stream_callback, route_override=candidate,
+                )
             if execution.status == "completed":
                 return execution, selected_model, selected_provider
             errors.append(f"{provider.provider_key}: execution status {execution.status}")

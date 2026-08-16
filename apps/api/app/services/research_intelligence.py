@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 import hashlib
 import re
 from dataclasses import dataclass
@@ -1428,6 +1430,15 @@ def execute_workspace_turn(
         and task_envelope.tier == "instant"
     )
 
+    # One monotonic clock follows the entire instant turn through provider
+    # fallback and answer-quality repair. Individual gateway calls therefore
+    # cannot each restart a fresh long timeout budget.
+    if instant_turn_guard:
+        turn_metadata.setdefault(
+            "astra_fast_lane_turn_started_monotonic",
+            time.monotonic(),
+        )
+
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
@@ -2269,7 +2280,13 @@ def execute_workspace_turn(
             source_count=len(context_output_data.get("astra_web_sources") or []),
             correction=correction,
         )
-        excluded_provider_keys = {provider.provider_key}
+        excluded_provider_keys = {
+            provider.provider_key
+        }
+        excluded_model_keys = {
+            model.model_key
+        }
+
         best_answer = answer
         best_truncated = truncated
         best_execution = execution
@@ -2282,9 +2299,11 @@ def execute_workspace_turn(
             instant_turn_guard
             or builder_intake_turn
         ):
+            # Root generation + one bounded repair attempt. A tiny public
+            # message must never wait through several long quality cycles.
             max_quality_attempts = max(
                 max_quality_attempts,
-                3,
+                2,
             )
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
@@ -2304,7 +2323,25 @@ def execute_workspace_turn(
                 "internal_quality_retry": True,
                 "quality_retry_attempt": quality_attempt_count,
                 "quality_rejection_reasons": list(quality_assessment.reasons),
-                "excluded_provider_keys": sorted(excluded_provider_keys),
+
+                # Fast repair may stay on the same low-latency provider but
+                # must use a different model. Standard/deep repair retains
+                # the existing different-provider preference.
+                "excluded_provider_keys": (
+                    []
+                    if instant_turn_guard
+                    else sorted(
+                        excluded_provider_keys
+                    )
+                ),
+                "excluded_model_keys": (
+                    sorted(
+                        excluded_model_keys
+                    )
+                    if instant_turn_guard
+                    else []
+                ),
+
                 "astra_capability": capability,
                 "astra_quality_mode": quality_mode,
             }
@@ -2420,7 +2457,13 @@ def execute_workspace_turn(
             aggregate_total_tokens += retry_tokens
             aggregate_cost_microusd += retry_cost
             continuation_executions.extend(retry_segments)
-            excluded_provider_keys.add(retry_provider.provider_key)
+            excluded_provider_keys.add(
+                retry_provider.provider_key
+            )
+            excluded_model_keys.add(
+                retry_model.model_key
+            )
+
             if retry_assessment.passed:
                 answer = retry_answer
                 truncated = retry_truncated

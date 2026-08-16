@@ -199,4 +199,30 @@ def model_profile_metadata(provider_key: str, model_key: str) -> dict[str, Any]:
 
 
 def route_preferences(profile: str) -> tuple[AstraModelPreference, ...]:
-    return ASTRA_ROUTE_MODEL_PREFERENCES.get(profile, ASTRA_ROUTE_MODEL_PREFERENCES["smart"])
+    normalized = (
+        profile or "smart"
+    ).strip().lower()
+
+    # Public Fast/instant chat uses already-verified low-latency,
+    # OpenAI-compatible routes. Claude Code CLI remains available to
+    # deeper Smart/Think/Pro workflows but not the instant lane.
+    if normalized == "fast":
+        return (
+            AstraModelPreference(
+                "nara-adapter",
+                "deepseek-v4-flash-free",
+            ),
+            AstraModelPreference(
+                "bluesminds-adapter",
+                "nvidia/llama-3.3-nemotron-super-49b-v1",
+            ),
+            AstraModelPreference(
+                "bluesminds-adapter",
+                "nvidia/nemotron-mini-4b-instruct-qa-v1",
+            ),
+        )
+
+    return ASTRA_ROUTE_MODEL_PREFERENCES.get(
+        normalized,
+        ASTRA_ROUTE_MODEL_PREFERENCES["smart"],
+    )

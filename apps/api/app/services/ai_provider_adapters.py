@@ -9,9 +9,64 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 import httpx
 
 from app.core.config import Settings
+
+
+_PROVIDER_TIMEOUT_OVERRIDE_SECONDS: ContextVar[float | None] = ContextVar(
+    "astra_provider_timeout_override_seconds",
+    default=None,
+)
+
+
+@contextmanager
+def provider_timeout_scope(seconds: float | None):
+    """
+    Apply a request-local provider deadline.
+
+    Deep, research, coding and background work keep the normal configured
+    gateway timeout whenever no override is active.
+    """
+    normalized = (
+        None
+        if seconds is None
+        else max(0.25, float(seconds))
+    )
+
+    token = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.set(
+        normalized
+    )
+
+    try:
+        yield
+    finally:
+        _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.reset(
+            token
+        )
+
+
+def _effective_provider_timeout_seconds(settings) -> float:
+    configured = max(
+        0.25,
+        float(settings.ai_gateway_timeout_seconds),
+    )
+
+    override = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.get()
+
+    if override is None:
+        return configured
+
+    return max(
+        0.25,
+        min(
+            configured,
+            float(override),
+        ),
+    )
 
 
 class ProviderAdapterError(RuntimeError):
@@ -254,7 +309,7 @@ class OpenAIResponsesAdapter:
         }
         response_request_id: str | None = None
         if stream_callback is None:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
             response_request_id = response.headers.get("x-request-id")
@@ -263,7 +318,7 @@ class OpenAIResponsesAdapter:
             body["stream"] = True
             chunks: list[str] = []
             payload: dict[str, Any] = {}
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream("POST", endpoint, headers=headers, json=body) as response:
                     response_request_id = response.headers.get("x-request-id")
                     if response.is_error:
@@ -370,7 +425,7 @@ class AnthropicMessagesAdapter:
         }
         if instruction:
             body["system"] = instruction
-        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+        with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
             response = client.post(
                 f"{self.settings.anthropic_api_base_url.rstrip('/')}/messages",
                 headers={
@@ -530,7 +585,7 @@ class AgentRouterClaudeCodeAdapter:
                     capture_output=True,
                     cwd=work_dir,
                     env=env,
-                    timeout=self.settings.ai_gateway_timeout_seconds,
+                    timeout=_effective_provider_timeout_seconds(self.settings),
                     check=False,
                 )
             except subprocess.TimeoutExpired as exc:
@@ -685,7 +740,7 @@ class AnthropicCompatibleMessagesAdapter:
         chunks: list[str] = []
 
         if stream_callback is None:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
             response_id = str(payload.get("id") or "") or None
@@ -698,7 +753,7 @@ class AnthropicCompatibleMessagesAdapter:
             ]
             text = "".join(text_parts).strip()
         else:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream("POST", endpoint, headers=headers, json=body) as response:
                     if response.is_error:
                         response.read()
@@ -813,14 +868,14 @@ class GoogleGenerateContentAdapter:
 
         if stream_callback is None:
             endpoint = f"{base_url}/models/{model}:generateContent"
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, "Google AI")
             text, finish_reasons = _google_visible_text(payload)
             usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
         else:
             endpoint = f"{base_url}/models/{model}:streamGenerateContent"
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream(
                     "POST",
                     endpoint,
@@ -950,7 +1005,7 @@ class OpenAICompatibleChatAdapter:
         chunks: list[str] = []
 
         if stream_callback is None:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
             if self.provider_name == "Cloudflare Workers AI":
@@ -965,7 +1020,7 @@ class OpenAICompatibleChatAdapter:
             finish_reason = str(first.get("finish_reason") or payload.get("finish_reason") or "")
             usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         else:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream("POST", endpoint, headers=headers, json=body) as response:
                     if response.is_error:
                         response.read()
