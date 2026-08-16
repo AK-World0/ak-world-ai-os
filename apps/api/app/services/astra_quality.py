@@ -690,11 +690,12 @@ def assess_public_answer(
             reasons.append("style_request_invented_content")
 
     if correction_active:
-        if not any(
-            marker in lowered_answer
-            for marker in _ACKNOWLEDGEMENT_MARKERS
-        ):
-            reasons.append("correction_not_acknowledged")
+        # Correction state is resolved from the conversation semantics upstream.
+        # Do not require a memorized acknowledgement phrase here: a correct
+        # response may naturally acknowledge the user in Arabic, Chinese,
+        # Punjabi, French, mixed language, transliteration, or any other
+        # supported writing style.
+        pass
 
     # Keyword overlap is recorded for diagnostics, but it is not used as a
     # hard rejection by itself. Correct concise answers and semantic synonyms
