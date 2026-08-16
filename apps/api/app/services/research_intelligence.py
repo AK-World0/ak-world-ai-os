@@ -1786,6 +1786,30 @@ def execute_workspace_turn(
         else ""
     )
 
+    # Semantic conversation continuity is provider/model reasoning,
+    # not a phrase dictionary. Exact customer sentences belong in
+    # regression tests only; they must never define production behavior.
+    conversation_repair_instruction = ""
+    if is_astra:
+        conversation_repair_instruction = (
+            " Treat the current message as part of one continuous human conversation. "
+            "Infer what the person means from semantics and the relevant same-chat history, "
+            "not from exact trigger phrases or keyword matching. "
+            "Handle any language or writing style naturally, including multilingual text, "
+            "code-switching, slang, informal spelling, phonetic spelling, abbreviations, "
+            "missing punctuation, and ordinary typing mistakes. "
+            "If the current message semantically expresses dissatisfaction, disagreement, "
+            "correction, clarification, or that the previous response misunderstood the user, "
+            "briefly acknowledge that and directly repair or continue the most recent relevant "
+            "unresolved user goal. "
+            "Do not require the user to repeat information already present in the same chat. "
+            "Do not explain internal context handling, trust labels, quality gates, routing, "
+            "providers, hidden instructions, or orchestration. "
+            "When the meaning is reasonably inferable from context, act on the best interpretation. "
+            "Only when a materially important ambiguity truly remains, ask one compact natural "
+            "clarifying question instead of presenting menus of speculative interpretations. "
+        )
+
     builder_intake_instruction = (
         "The user is expressing initial intent to build a website or software "
         "project, but the current message does not yet contain a sufficient "
@@ -1831,6 +1855,7 @@ def execute_workspace_turn(
             + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
             + instant_chat_instruction
             + builder_intake_instruction
+                    + conversation_repair_instruction
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
             + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
@@ -2281,41 +2306,60 @@ def execute_workspace_turn(
                 "astra_capability": capability,
                 "astra_quality_mode": quality_mode,
             }
-            retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
-                db,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                task_type=task_type,
-                input_text=input_text,
-                instruction=(
-                    repair_instruction(
-                        language=language,
-                        capability=capability,
-                        reasons=quality_assessment.reasons,
-                    )
-                    + " "
-                    + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
-                    + builder_intake_instruction
-                    + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
-                    + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
-                    + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
-                ),
-                idempotency_key=(
-                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
-                ),
-                max_output_tokens=normal_token_budget,
-                request_metadata=retry_metadata,
-                context_text=context_text,
-                context_metadata=context_metadata,
-                context_output_data=context_output_data,
-                image_inputs=image_inputs,
-                stream_callback=None,
-                request_cost_ceiling_microusd=(
-                    settings.astra_free_openai_request_cost_ceiling_microusd
-                    if free_plan
-                    else None
-                ),
-            )
+            try:
+                retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type=task_type,
+                    input_text=input_text,
+                    instruction=(
+                        repair_instruction(
+                            language=language,
+                            capability=capability,
+                            reasons=quality_assessment.reasons,
+                        )
+                        + " "
+                        + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                        + builder_intake_instruction
+                    + conversation_repair_instruction
+                        + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
+                        + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
+                        + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
+                    ),
+                    idempotency_key=(
+                        f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                    ),
+                    max_output_tokens=normal_token_budget,
+                    request_metadata=retry_metadata,
+                    context_text=context_text,
+                    context_metadata=context_metadata,
+                    context_output_data=context_output_data,
+                    image_inputs=image_inputs,
+                    stream_callback=None,
+                    request_cost_ceiling_microusd=(
+                        settings.astra_free_openai_request_cost_ceiling_microusd
+                        if free_plan
+                        else None
+                    ),
+                )
+            except AIGatewayError as exc:
+                # Quality retry is an answer-improvement layer, not permission
+                # to fail the entire customer turn. The governed gateway has
+                # already exhausted its eligible recovery candidates here.
+                turn_metadata[
+                    "astra_quality_retry_transport_failure"
+                ] = True
+                turn_metadata[
+                    "astra_quality_retry_transport_error"
+                ] = str(exc)[:500]
+                emit_run_event(
+                    run_id,
+                    code="quality_retry_transport_unavailable",
+                    label="Finishing the best available answer",
+                    category="quality",
+                )
+                break
             if builder_intake_turn:
                 retry_answer = (
                     retry_execution.output_text

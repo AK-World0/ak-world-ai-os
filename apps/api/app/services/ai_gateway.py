@@ -1485,14 +1485,50 @@ def execute_safe_text_analysis(
     }
     blocked_provider_keys: set[str] = set()
     errors: list[str] = []
-    for index, candidate in enumerate(candidates):
+
+    quality_retry_provider_reuse = bool(
+        is_astra_customer
+        and (request_metadata or {}).get(
+            "internal_quality_retry"
+        )
+        and excluded_provider_keys
+    )
+
+    # Normal quality retry prefers a genuinely different provider.
+    # If every alternative transport fails, the previously rejected
+    # provider may receive the stronger repair prompt as a last-resort
+    # availability recovery. This does not accept its old rejected draft.
+    candidate_attempts = [
+        candidate
+        for candidate in candidates
+        if candidate[2].provider_key
+        not in excluded_provider_keys
+    ]
+
+    if quality_retry_provider_reuse:
+        candidate_attempts.extend(
+            candidate
+            for candidate in candidates
+            if candidate[2].provider_key
+            in excluded_provider_keys
+        )
+
+    for index, candidate in enumerate(
+        candidate_attempts
+    ):
         _policy, _model, provider = candidate
+
         if provider.provider_key in blocked_provider_keys:
-            errors.append(f"{provider.provider_key}: skipped after provider-wide runtime failure")
+            errors.append(
+                f"{provider.provider_key}: "
+                "skipped after provider-wide runtime failure"
+            )
             continue
-        if provider.provider_key in excluded_provider_keys:
-            errors.append(f"{provider.provider_key}: skipped by governed quality retry")
-            continue
+
+        reused_rejected_provider = bool(
+            provider.provider_key
+            in excluded_provider_keys
+        )
         if plan_code == "astra_free" and provider.provider_key == "zen-adapter" and settings.zen_free_public_coding_only:
             if not _zen_free_request_allowed(
                 task_type=task_type,
@@ -1520,8 +1556,10 @@ def execute_safe_text_analysis(
         attempt_metadata = {
             **(request_metadata or {}),
             "provider_fallback_attempt": index + 1,
-            "provider_fallback_count": len(candidates),
+            "provider_fallback_count": len(candidate_attempts),
             "provider_fallback_key": provider.provider_key,
+            "quality_retry_reused_rejected_provider":
+                reused_rejected_provider,
             "response_plan_code": plan_code,
             "astra_route_profile": astra_profile if is_astra_customer else None,
             "astra_three_provider_only": is_astra_customer,
