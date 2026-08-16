@@ -958,6 +958,30 @@ _DANGLING_STEP_PATTERN = re.compile(
 )
 _DANGLING_LIST_MARKER_PATTERN = re.compile(r"^(?:[-*+]\s*|\d+[.)]\s*)$")
 
+# Strong structural cut-off signals that are independent of natural language.
+# These are syntax/shape checks, not dictionaries of customer phrases.
+_DANGLING_PROSE_SEPARATOR_PATTERN = re.compile(
+    r"(?:[/\\,:;=+\-–—]|[\(\[\{])\s*$"
+)
+
+_RESOURCE_TAIL_PATTERN = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://|www\.)\S+$",
+    re.IGNORECASE,
+)
+
+_ABSOLUTE_PATH_TAIL_PATTERN = re.compile(
+    r"^(?:[A-Za-z]:[\\/]|/)\S+$"
+)
+
+
+def _tail_token_is_complete_resource(value: str) -> bool:
+    tokens = value.rsplit(maxsplit=1)
+    token = tokens[-1] if tokens else ""
+    return bool(
+        _RESOURCE_TAIL_PATTERN.match(token)
+        or _ABSOLUTE_PATH_TAIL_PATTERN.match(token)
+    )
+
 
 def _prose_completion_issue(answer: str) -> str | None:
     lines = [line.rstrip() for line in (answer or "").splitlines()]
@@ -965,15 +989,34 @@ def _prose_completion_issue(answer: str) -> str | None:
         lines.pop()
     if not lines:
         return "answer is empty"
+
     last = lines[-1].strip()
+
     if re.match(r"^#{1,6}\s+\S", last):
         return "answer ends with a heading that has no body"
+
     if _DANGLING_STEP_PATTERN.match(last):
         return "answer ends with an unfinished numbered step"
+
     if _DANGLING_LIST_MARKER_PATTERN.match(last):
         return "answer ends with an empty list item"
+
     if last.endswith(("…", "...")) and len(last) < 180:
         return "answer ends with an unfinished ellipsis"
+
+    # URLs and absolute filesystem paths commonly and legitimately end in a
+    # slash/backslash. Do not interpret those resource forms as truncation.
+    if _tail_token_is_complete_resource(last):
+        return None
+
+    # A divider such as "---" is structurally complete even though its final
+    # character is a dash.
+    if re.fullmatch(r"[-–—_=*]{3,}", last):
+        return None
+
+    if _DANGLING_PROSE_SEPARATOR_PATTERN.search(last):
+        return "answer ends with a dangling structural separator"
+
     return None
 
 
@@ -1348,7 +1391,20 @@ def _complete_astra_answer(
             continuation_reason = None
             break
         combined = f"{previous}\n\n{segment_text}".strip()
-        continuation_reason = _provider_continuation_reason(continuation, continuation.output_text or "", original_request)
+
+        # Keep the customer on one progressive assistant response. Internal
+        # continuation segments update the same durable run partial instead of
+        # becoming separate public assistant turns.
+        set_run_partial_text(
+            run_id,
+            combined,
+        )
+
+        continuation_reason = _provider_continuation_reason(
+            continuation,
+            continuation.output_text or "",
+            original_request,
+        )
 
     combined = _strip_continuation_marker(combined)
     provider_still_incomplete = continuation_reason is not None
@@ -2412,20 +2468,15 @@ def execute_workspace_turn(
         )
         completion_issues = _answer_completion_issues(content, answer)
 
-        short_turn_bounded_response = bool(
-            (
-                instant_turn_guard
-                or builder_intake_turn
-            )
-            and not _requested_code_languages(content)
-        )
-
-        root_needs_completion = bool(
-            not short_turn_bounded_response
-            and (
-                provider_continuation_reason is not None
-                or completion_issues
-            )
+        # Completion safety is structural, not based on how short the user
+        # message is. A Fast/Smart turn may still be genuinely truncated or
+        # end in an internal continuation sentinel. Reuse the centralized
+        # detector so incomplete customer-visible output is completed inside
+        # the same governed turn instead of leaking continuation state.
+        root_needs_completion = _execution_needs_continuation(
+            execution,
+            answer,
+            content,
         )
         if task_envelope.stream_root_answer and not root_needs_completion:
             truncated = False

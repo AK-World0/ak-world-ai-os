@@ -667,10 +667,16 @@ function messageTruncated(metadata?: Record<string, unknown>): boolean {
 
 function responseLooksComplete(value: string): boolean {
   const text = value.trim();
-  if (!text || text.endsWith("[CONTINUATION_REQUIRED]")) return false;
+  if (!text || isInternalControlText(text)) return false;
   const fences = text.match(/```/g)?.length ?? 0;
   if (fences % 2 !== 0) return false;
   return /(?:[.!?)]|```)$/.test(text);
+}
+
+function isInternalControlText(value: string): boolean {
+  // Internal orchestration tokens have a structural machine-marker shape.
+  // This is deliberately not a dictionary of customer phrases/languages.
+  return /^\[[A-Z][A-Z0-9_:-]{2,80}\]$/.test(value.trim());
 }
 
 function normalizeRealtimeSdp(value: string): string {
@@ -1124,7 +1130,10 @@ export function AstraChat() {
         : "Astra Project";
       setActiveProject(boundProjectId ? { id: boundProjectId, name: boundProjectName } : null);
       setMessages(items
-        .filter((item) => !(item.role === "user" && item.metadata?.ui_hidden === true))
+        .filter((item) =>
+          item.metadata?.ui_hidden !== true
+          && !(item.role === "assistant" && isInternalControlText(item.content))
+        )
         .map((item) => ({
           id: item.id,
           role: item.role,
@@ -2241,11 +2250,11 @@ export function AstraChat() {
     }
   }
 
-  function continueMessage() {
-    void sendPrompt(
-      "Continue exactly from where your previous response stopped. Do not repeat completed content. Close any incomplete code fence and finish the requested work.",
-      { hiddenUser: true, internalContinuation: true },
-    );
+  function continueMessage(index: number) {
+    // A manual recovery retries the original human request and replaces the
+    // incomplete assistant card. It must not inject an English orchestration
+    // prompt that can be reclassified as a new coding/builder task.
+    regenerateMessage(index);
   }
 
   useEffect(() => {
@@ -2819,11 +2828,16 @@ export function AstraChat() {
           ) : (
             <div className={styles.thread}>
               <div className={styles.threadMessages}>
-                {messages.map((message, index) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
+                {messages
+                  .filter((message) =>
+                    message.metadata?.ui_hidden !== true
+                    && !(message.role === "assistant" && isInternalControlText(message.text))
+                  )
+                  .map((message, index) => <article key={message.id} className={message.role === "user" ? styles.userMessage : styles.assistantMessage}>
                   {message.role === "assistant" ? <span className={styles.assistantIcon}><Sparkle size={16} weight="fill" /></span> : null}
                   <div>{message.role === "assistant" ? <span className={styles.assistantLabel}>Astra AI</span> : null}
                     {message.attachments?.length ? <div className={styles.messageAttachments}>{message.attachments.map((item) => <span key={item.id}><Paperclip size={13} />{item.original_filename}</span>)}</div> : null}
-                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={continueMessage} /><AstraGeneratedAsset metadata={message.metadata} workspaceSlug={account?.workspace.slug} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
+                    {message.role === "assistant" ? <><AstraMessage text={message.text} truncated={message.truncated} onRegenerate={() => regenerateMessage(index)} onContinue={() => continueMessage(index)} /><AstraGeneratedAsset metadata={message.metadata} workspaceSlug={account?.workspace.slug} /><AstraWebSources metadata={message.metadata} />{message.metadata?.free_blueprint_only && typeof message.metadata?.upgrade_nudge === "string" && message.metadata.upgrade_nudge ? <aside className={styles.upgradeNudge}><span><Sparkle size={15} weight="fill" /></span><div><strong>This project is ready for Premium Power</strong><p>{String(message.metadata.upgrade_nudge)}</p></div><button type="button" onClick={() => setPricingOpen(true)}>View plans</button></aside> : null}</> : <><p>{message.text}</p><button type="button" className={styles.editMessageButton} onClick={() => editUserMessage(index)}><PencilSimple size={13} /> Edit & resend</button></>}
                   </div>
                 </article>)}
                 {sending && !responseFinalized && showGenerationIndicator ? <article className={styles.assistantMessage}>
