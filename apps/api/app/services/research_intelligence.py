@@ -1420,6 +1420,14 @@ def execute_workspace_turn(
         )
     )
 
+    # Public instant-turn safeguards are capability-independent.
+    # A semantic domain label may guide the answer, but it must not turn
+    # a short human message into an unbuffered workflow/report/code run.
+    instant_turn_guard = bool(
+        is_astra
+        and task_envelope.tier == "instant"
+    )
+
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
@@ -1778,11 +1786,7 @@ def execute_workspace_turn(
         "same-conversation context. If the user is simply opening or "
         "continuing the conversation, respond naturally without inventing "
         "a task or topic. "
-        if (
-            is_astra
-            and task_envelope.tier == "instant"
-            and capability == "chat"
-        )
+        if instant_turn_guard
         else ""
     )
 
@@ -1864,7 +1868,7 @@ def execute_workspace_turn(
                     + conversation_repair_instruction
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
-            + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
+            + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
             + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
@@ -1907,12 +1911,8 @@ def execute_workspace_turn(
     # path. Do not expose an unvalidated root draft and then visibly erase it.
     # The UI keeps showing Thinking until the final accepted answer is ready.
     instant_chat_quality_buffer = bool(
-        is_astra
-        and task_envelope.tier == "instant"
-        and (
-            capability == "chat"
-            or builder_intake_turn
-        )
+        instant_turn_guard
+        or builder_intake_turn
     )
     turn_metadata[
         "astra_root_stream_buffered_for_quality"
@@ -2209,9 +2209,8 @@ def execute_workspace_turn(
         completion_issues = _answer_completion_issues(content, answer)
 
         short_turn_bounded_response = bool(
-            task_envelope.tier == "instant"
-            and (
-                capability == "chat"
+            (
+                instant_turn_guard
                 or builder_intake_turn
             )
             and not _requested_code_languages(content)
@@ -2280,11 +2279,8 @@ def execute_workspace_turn(
         best_assessment = quality_assessment
         max_quality_attempts = task_envelope.max_quality_attempts
         if (
-            task_envelope.tier == "instant"
-            and (
-                capability == "chat"
-                or builder_intake_turn
-            )
+            instant_turn_guard
+            or builder_intake_turn
         ):
             max_quality_attempts = max(
                 max_quality_attempts,
@@ -2330,7 +2326,7 @@ def execute_workspace_turn(
                         + builder_intake_instruction
                     + conversation_repair_instruction
                         + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
-                        + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and (capability != "chat" or task_envelope.tier in {"deep", "long_task"}) else "")
+                        + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
                         + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                     ),
                     idempotency_key=(
@@ -2595,12 +2591,10 @@ def execute_workspace_turn(
 
         if not quality_assessment.passed:
             allow_presentation_quality_override = not (
-                task_envelope.tier == "instant"
-                and capability == "chat"
+                instant_turn_guard
             )
             instant_chat_minor_override = bool(
-                task_envelope.tier == "instant"
-                and capability == "chat"
+                instant_turn_guard
                 and _can_preserve_instant_chat_draft(
                     answer,
                     quality_assessment.reasons,
