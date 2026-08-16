@@ -1115,33 +1115,103 @@ def select_astra_route_candidates(
         seen.add(key)
         candidates.append((policy, model, provider))
 
-    # Recovery safety: if a provider changed aliases after discovery, keep Astra
-    # inside the approved three-provider boundary and use another explicitly
-    # route-eligible model rather than leaking into legacy fallbacks.
-    if not candidates:
+    # Recovery safety: keep Astra inside the approved provider boundary.
+    #
+    # Fast chat must not become dependent on only one surviving model.
+    # If fewer than two preferred Fast candidates survive health,
+    # configuration or discovery filters, top up from other active,
+    # explicitly Astra-routing-eligible text models.
+    minimum_candidate_count = (
+        2
+        if profile == "fast"
+        else 1
+    )
+
+    if len(candidates) < minimum_candidate_count:
         models = db.scalars(
-            select(AIModelCatalog).where(AIModelCatalog.status == "active")
+            select(AIModelCatalog).where(
+                AIModelCatalog.status == "active"
+            )
         ).all()
+
         for model in models:
             metadata = dict(model.model_metadata or {})
-            if not bool(metadata.get("astra_routing_eligible")):
+
+            if not bool(
+                metadata.get("astra_routing_eligible")
+            ):
                 continue
-            if image_inputs and not bool(metadata.get("astra_supports_vision")):
+
+            # Do not silently promote unproven vision-only routes into
+            # the public Fast text lane.
+            if (
+                profile == "fast"
+                and bool(metadata.get("astra_supports_vision"))
+            ):
                 continue
-            provider = db.get(AIProvider, model.provider_id)
-            if provider is None or provider.status != "active" or provider.provider_key not in ASTRA_APPROVED_PROVIDER_KEYS:
+
+            if (
+                image_inputs
+                and not bool(metadata.get("astra_supports_vision"))
+            ):
                 continue
+
+            provider = db.get(
+                AIProvider,
+                model.provider_id,
+            )
+
+            if (
+                provider is None
+                or provider.status != "active"
+                or provider.provider_key
+                not in ASTRA_APPROVED_PROVIDER_KEYS
+            ):
+                continue
+
+            if (
+                profile == "fast"
+                and provider.provider_key
+                not in {
+                    "bluesminds-adapter",
+                    "agentrouter-adapter",
+                    "nara-adapter",
+                }
+            ):
+                continue
+
             if _model_circuit_open(model):
                 continue
+
             try:
-                configured_adapter_for_route(db, provider=provider, model=model)
+                configured_adapter_for_route(
+                    db,
+                    provider=provider,
+                    model=model,
+                )
             except Exception:
                 continue
-            key = (provider.provider_key, model.model_key)
+
+            key = (
+                provider.provider_key,
+                model.model_key,
+            )
+
             if key in seen:
                 continue
+
             seen.add(key)
-            candidates.append((policy, model, provider))
+
+            candidates.append(
+                (
+                    policy,
+                    model,
+                    provider,
+                )
+            )
+
+            if len(candidates) >= minimum_candidate_count:
+                break
 
     return profile, candidates
 
@@ -1535,12 +1605,13 @@ def execute_safe_text_analysis(
     fast_lane_provider_keys = {
         "nara-adapter",
         "bluesminds-adapter",
+        "agentrouter-adapter",
     }
 
     # This is deliberately request-local. The global 180-second gateway
     # timeout remains untouched for Deep Research, coding and long jobs.
-    fast_lane_budget_seconds = 8.0
-    fast_lane_attempt_seconds = 3.5
+    fast_lane_budget_seconds = 14.0
+    fast_lane_attempt_seconds = 6.0
 
     fast_lane_started_raw = (
         (request_metadata or {}).get(
@@ -1691,6 +1762,11 @@ def execute_safe_text_analysis(
             "astra_route_profile": astra_profile if is_astra_customer else None,
             "astra_three_provider_only": is_astra_customer,
             "astra_fast_lane": fast_lane,
+            "astra_fast_lane_emergency_rescue": bool(
+                fast_lane
+                and provider.provider_key
+                == "agentrouter-adapter"
+            ),
             "astra_provider_timeout_seconds":
                 provider_timeout_seconds,
             "astra_fast_lane_budget_seconds": (

@@ -208,17 +208,22 @@ def route_preferences(profile: str) -> tuple[AstraModelPreference, ...]:
     # deeper Smart/Think/Pro workflows but not the instant lane.
     if normalized == "fast":
         return (
+            # Best current live latency evidence.
             AstraModelPreference(
-                "nara-adapter",
-                "deepseek-v4-flash-free",
+                "bluesminds-adapter",
+                "nvidia/nemotron-3-super-120b-a12b",
             ),
+
+            # Availability rescue when the preferred Fast route fails.
+            AstraModelPreference(
+                "agentrouter-adapter",
+                "claude-opus-4-8",
+            ),
+
+            # Final governed availability fallback.
             AstraModelPreference(
                 "bluesminds-adapter",
                 "nvidia/llama-3.3-nemotron-super-49b-v1",
-            ),
-            AstraModelPreference(
-                "bluesminds-adapter",
-                "nvidia/nemotron-mini-4b-instruct-qa-v1",
             ),
         )
 
