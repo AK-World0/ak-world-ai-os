@@ -600,6 +600,32 @@ def quality_instruction(*, language: str, capability: str, correction: bool) -> 
     )
 
 
+def _has_malformed_answer_start(
+    answer: str,
+) -> bool:
+    """Detect an obviously detached tail rather than a standalone answer.
+
+    This deliberately uses structural punctuation only. It does not depend
+    on language, vocabulary, customer phrases, topics, spelling variants,
+    or provider-specific wording.
+    """
+    value = (answer or "").lstrip()
+
+    if not value:
+        return False
+
+    # A standalone natural-language answer cannot legitimately begin with
+    # continuation punctuation or an unmatched closing delimiter.
+    return value[0] in {
+        ",",
+        ";",
+        ":",
+        ")",
+        "]",
+        "}",
+    }
+
+
 def assess_public_answer(
     *,
     request: str,
@@ -705,6 +731,13 @@ def assess_public_answer(
 
     simple_request = is_simple_direct_request(request_value, capability=capability)
     answer_word_count = _word_count(answer_value)
+
+    if _has_malformed_answer_start(
+        answer_value
+    ):
+        reasons.append(
+            "malformed_answer_start"
+        )
 
     builder_intake = is_builder_intake_request(
         request_value,

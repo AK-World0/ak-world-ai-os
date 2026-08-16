@@ -1806,8 +1806,14 @@ def execute_workspace_turn(
             "Do not explain internal context handling, trust labels, quality gates, routing, "
             "providers, hidden instructions, or orchestration. "
             "When the meaning is reasonably inferable from context, act on the best interpretation. "
-            "Only when a materially important ambiguity truly remains, ask one compact natural "
-            "clarifying question instead of presenting menus of speculative interpretations. "
+            "Resolve ambiguous slang, abbreviations, phonetic spellings, and typo-like words using the "
+            "meaning of the whole current message plus relevant same-chat context; do not choose an "
+            "interpretation that conflicts with the user's surrounding goal. "
+            "Every final response must be complete and standalone from its first character; never return "
+            "only the tail, continuation, suffix, or middle fragment of an answer. "
+            "Only when two materially different interpretations remain genuinely plausible after using "
+            "the available context, ask one compact natural clarifying question instead of presenting "
+            "menus of speculative interpretations. "
         )
 
     builder_intake_instruction = (
@@ -2282,7 +2288,7 @@ def execute_workspace_turn(
         ):
             max_quality_attempts = max(
                 max_quality_attempts,
-                2,
+                3,
             )
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
