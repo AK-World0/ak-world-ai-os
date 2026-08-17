@@ -719,16 +719,34 @@ def assess_public_answer(
     if is_unhelpful_capability_refusal(request=request_value, answer=answer_value, capability=capability):
         reasons.append("unhelpful_capability_refusal")
 
-    if capability == "research" and source_count > 0:
-        cited = {
-            int(value)
-            for value in re.findall(r"\[(\d{1,3})\]", answer_value)
-            if value.isdigit()
-        }
-        if not cited:
-            reasons.append("research_missing_inline_citations")
-        elif any(rank < 1 or rank > source_count for rank in cited):
-            reasons.append("research_invalid_source_citation")
+    if capability == "research":
+        if source_count <= 0:
+            reasons.append(
+                "research_missing_verified_sources"
+            )
+        else:
+            cited = {
+                int(value)
+                for value in re.findall(
+                    r"\[(\d{1,3})\]",
+                    answer_value,
+                )
+                if value.isdigit()
+            }
+
+            if not cited:
+                reasons.append(
+                    "research_missing_inline_citations"
+                )
+
+            elif any(
+                rank < 1
+                or rank > source_count
+                for rank in cited
+            ):
+                reasons.append(
+                    "research_invalid_source_citation"
+                )
 
     simple_request = is_simple_direct_request(request_value, capability=capability)
     answer_word_count = _word_count(answer_value)

@@ -114,6 +114,30 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _temporal_grounding_text(
+    now: datetime | None = None,
+) -> str:
+    current = now or utc_now()
+
+    if current.tzinfo is None:
+        current = current.replace(
+            tzinfo=UTC
+        )
+
+    current = current.astimezone(
+        UTC
+    )
+
+    return (
+        f"CURRENT SYSTEM UTC DATETIME: {current.isoformat()}. "
+        f"CURRENT SYSTEM UTC DATE: {current.date().isoformat()}. "
+        "Treat this system date as authoritative for relative-time reasoning. "
+        "Never call a calendar date future when it is on or before the current "
+        "system date. For facts that may have changed recently, rely on supplied "
+        "live public web evidence rather than the model's training-memory cutoff."
+    )
+
+
 _REFERENCE_WEBSITE_PREVIEW_RE = re.compile(
     r"\b(?:reference website|reference web site|same website|same look|same design|same layout|"
     r"is tarah ki website|isi tarah ki website|jaisi website|jesi website|hoo bahoo|hu bahu)\b",
@@ -1874,6 +1898,19 @@ def execute_workspace_turn(
         or detect_language(content)
     )
 
+    preliminary_capability = (
+        classify_public_capability(
+            content,
+            mode=mode,
+        )
+        if is_astra
+        else "chat"
+    )
+
+    # The extra semantic-model preflight is reserved for genuinely
+    # context-dependent general conversation. A clearly standalone research,
+    # business, coding, image, voice, website or attachment request goes
+    # directly to its normal answer path instead of paying an extra inference.
     semantic_resolution = (
         _resolve_semantic_turn(
             db,
@@ -1883,7 +1920,11 @@ def execute_workspace_turn(
             content=content,
             idempotency_key=idempotency_key,
         )
-        if is_astra
+        if (
+            is_astra
+            and preliminary_capability == "chat"
+            and not attachment_ids
+        )
         else None
     )
 
@@ -1966,7 +2007,7 @@ def execute_workspace_turn(
         if explicit_image_request
         else "website_builder"
         if website_bundle_requested or free_reference_preview_requested
-        else classify_public_capability(content, mode=mode)
+        else preliminary_capability
         if is_astra
         else "chat"
     )
@@ -2205,10 +2246,25 @@ def execute_workspace_turn(
     db.add(user_message)
     db.flush()
 
-    semantic_turn_note = ""
+    turn_now_utc = utc_now()
+
+    turn_metadata[
+        "astra_current_datetime_utc"
+    ] = turn_now_utc.isoformat()
+
+    turn_metadata[
+        "astra_current_date_utc"
+    ] = turn_now_utc.date().isoformat()
+
+    semantic_turn_note = (
+        _temporal_grounding_text(
+            turn_now_utc
+        )
+        + "\n\n"
+    )
 
     if semantic_resolution is not None:
-        semantic_turn_note = (
+        semantic_turn_note += (
             "INTERNAL SEMANTIC TURN RESOLUTION — never mention or quote this "
             "internal note to the user. "
             f"relation={semantic_resolution.relation}; "
@@ -2393,58 +2449,140 @@ def execute_workspace_turn(
             },
         }
 
-    direct_web_urls = extract_urls(content)
-    if is_astra and not explicit_image_request and web_research_requested(content, mode=mode):
-        if free_plan and not direct_web_urls:
-            # Free includes one user-provided website visit, not open-ended web search/deep research.
-            context_metadata.update({
-                "astra_web_research_used": False,
-                "astra_web_searched": False,
-                "astra_web_research_premium_locked": True,
-            })
-        else:
-            specialist_agents.extend(["Web Research Agent", "Browser Agent"])
-            emit_run_event(run_id, code="web_research", label="Checking relevant public sources", category="research")
-            web_settings = settings
-            if free_plan:
-                web_settings = settings.model_copy(update={
+    direct_web_urls = extract_urls(
+        content
+    )
+
+    web_context_requested = bool(
+        is_astra
+        and not explicit_image_request
+        and web_research_requested(
+            content,
+            mode=mode,
+        )
+    )
+
+    if web_context_requested:
+        specialist_agents.extend([
+            "Web Research Agent",
+            "Browser Agent",
+        ])
+
+        emit_run_event(
+            run_id,
+            code="web_research",
+            label="Checking relevant public sources",
+            category="research",
+        )
+
+        web_settings = settings
+
+        if free_plan:
+            # Free receives one bounded live-verification preview so Astra can
+            # answer current/freshness-sensitive questions honestly. This is
+            # deliberately not Deep Research: one normal search plan, one
+            # verified page budget and bounded context only.
+            web_settings = settings.model_copy(
+                update={
                     "astra_web_max_pages": 1,
                     "astra_web_max_direct_urls": 1,
-                    "astra_web_context_max_chars": settings.astra_free_web_context_max_chars,
-                    "astra_web_page_max_chars": min(settings.astra_web_page_max_chars, settings.astra_free_web_context_max_chars),
-                })
-            web_context = build_astra_web_context(
-                content,
-                mode=("smart" if free_plan else mode),
-                settings=web_settings,
-                capture_visuals=bool(website_bundle_requested and not free_plan),
-            )
-            if web_context.text:
-                context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
-            if web_context.visual_inputs:
-                image_inputs = [*image_inputs, *web_context.visual_inputs]
-                specialist_agents.append("Visual Reference Analyst")
-            web_sources = [
-                {
-                    "title": item.title,
-                    "url": item.url,
-                    "source_type": item.source_type,
+                    "astra_web_context_max_chars":
+                        settings.astra_free_web_context_max_chars,
+                    "astra_web_page_max_chars": min(
+                        settings.astra_web_page_max_chars,
+                        settings.astra_free_web_context_max_chars,
+                    ),
                 }
-                for item in web_context.sources
+            )
+
+        web_context = build_astra_web_context(
+            content,
+            mode=(
+                "smart"
+                if free_plan
+                else mode
+            ),
+            settings=web_settings,
+            capture_visuals=bool(
+                website_bundle_requested
+                and not free_plan
+            ),
+        )
+
+        if web_context.text:
+            context_sections.append(
+                "LIVE PUBLIC WEB EVIDENCE:\n"
+                + web_context.text
+            )
+
+        if web_context.visual_inputs:
+            image_inputs = [
+                *image_inputs,
+                *web_context.visual_inputs,
             ]
-            context_metadata.update({
-                "astra_web_research_used": bool(web_context.sources),
-                "astra_web_search_provider": web_context.provider,
-                "astra_web_searched": web_context.searched,
-                "astra_web_crawled_pages": web_context.crawled_pages,
-                "astra_web_query_count": web_context.query_count,
-                "astra_reference_visual_capture_count": len(web_context.visual_inputs or []),
-            })
-            context_output_data["astra_web_sources"] = web_sources
-            user_message.message_metadata = {
-                **dict(user_message.message_metadata or {}),
-                "web_sources": web_sources,
+
+            specialist_agents.append(
+                "Visual Reference Analyst"
+            )
+
+        # Error notes are useful diagnostics but are not evidence and therefore
+        # must never increase the research source count used by the quality gate.
+        usable_web_sources = [
+            item
+            for item in web_context.sources
+            if (
+                str(item.url or "").strip()
+                and item.source_type != "web_error"
+            )
+        ]
+
+        web_sources = [
+            {
+                "title": item.title,
+                "url": item.url,
+                "source_type": item.source_type,
             }
+            for item in usable_web_sources
+        ]
+
+        context_metadata.update({
+            "astra_web_research_used":
+                bool(web_sources),
+            "astra_web_search_provider":
+                web_context.provider,
+            "astra_web_searched":
+                web_context.searched,
+            "astra_web_crawled_pages":
+                web_context.crawled_pages,
+            "astra_web_query_count":
+                web_context.query_count,
+            "astra_reference_visual_capture_count":
+                len(
+                    web_context.visual_inputs
+                    or []
+                ),
+            "astra_web_research_premium_locked":
+                False,
+            "astra_web_free_preview":
+                bool(
+                    free_plan
+                    and not direct_web_urls
+                ),
+            "astra_web_verified_source_count":
+                len(web_sources),
+        })
+
+        context_output_data[
+            "astra_web_sources"
+        ] = web_sources
+
+        user_message.message_metadata = {
+            **dict(
+                user_message.message_metadata
+                or {}
+            ),
+            "web_sources": web_sources,
+        }
 
     if use_company_brain:
         emit_run_event(run_id, code="company_brain", label="Reviewing your approved company knowledge", category="knowledge")
@@ -3044,6 +3182,15 @@ def execute_workspace_turn(
         best_segments = list(continuation_executions)
         best_assessment = quality_assessment
         max_quality_attempts = task_envelope.max_quality_attempts
+
+        if (
+            "research_missing_verified_sources"
+            in quality_assessment.reasons
+        ):
+            # A different language model cannot manufacture missing live
+            # evidence. Do not waste another provider call trying to repair
+            # a retrieval-layer failure.
+            max_quality_attempts = 1
 
         if (
             progressive_instant_stream
