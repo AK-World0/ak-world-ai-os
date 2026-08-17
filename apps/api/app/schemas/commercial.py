@@ -156,6 +156,15 @@ class ProviderControlRead(BaseModel):
     last_test_status: str
     last_tested_at: datetime | None
     last_error: str
+    health_state: str = "unknown"
+    quota_state: str = "unknown"
+    failure_kind: str = ""
+    routing_ready: bool = False
+    discovered_models: list[str] = Field(default_factory=list)
+    discovered_models_at: datetime | None = None
+    model_discovery_status: str = "untested"
+    model_discovery_error: str = ""
+    model_discovery_source: str = ""
     usage_count_30d: int
     cost_microusd_30d: int
 
@@ -286,6 +295,15 @@ class ProviderTestRead(BaseModel):
     response_preview: str
     latency_ms: int
     tested_at: datetime
+
+
+class ProviderModelDiscoveryRead(BaseModel):
+    ok: bool
+    provider_key: str
+    models: list[str]
+    source: str
+    message: str
+    discovered_at: datetime
 
 
 class CommercialAuditEntry(BaseModel):

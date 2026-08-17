@@ -2,12 +2,71 @@ from __future__ import annotations
 
 import json
 import time
+import tempfile
+import subprocess
+import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
+
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import httpx
 
 from app.core.config import Settings
+
+
+_PROVIDER_TIMEOUT_OVERRIDE_SECONDS: ContextVar[float | None] = ContextVar(
+    "astra_provider_timeout_override_seconds",
+    default=None,
+)
+
+
+@contextmanager
+def provider_timeout_scope(seconds: float | None):
+    """
+    Apply a request-local provider deadline.
+
+    Deep, research, coding and background work keep the normal configured
+    gateway timeout whenever no override is active.
+    """
+    normalized = (
+        None
+        if seconds is None
+        else max(0.25, float(seconds))
+    )
+
+    token = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.set(
+        normalized
+    )
+
+    try:
+        yield
+    finally:
+        _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.reset(
+            token
+        )
+
+
+def _effective_provider_timeout_seconds(settings) -> float:
+    configured = max(
+        0.25,
+        float(settings.ai_gateway_timeout_seconds),
+    )
+
+    override = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.get()
+
+    if override is None:
+        return configured
+
+    return max(
+        0.25,
+        min(
+            configured,
+            float(override),
+        ),
+    )
 
 
 class ProviderAdapterError(RuntimeError):
@@ -250,7 +309,7 @@ class OpenAIResponsesAdapter:
         }
         response_request_id: str | None = None
         if stream_callback is None:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
             response_request_id = response.headers.get("x-request-id")
@@ -259,7 +318,7 @@ class OpenAIResponsesAdapter:
             body["stream"] = True
             chunks: list[str] = []
             payload: dict[str, Any] = {}
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream("POST", endpoint, headers=headers, json=body) as response:
                     response_request_id = response.headers.get("x-request-id")
                     if response.is_error:
@@ -366,7 +425,7 @@ class AnthropicMessagesAdapter:
         }
         if instruction:
             body["system"] = instruction
-        with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+        with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
             response = client.post(
                 f"{self.settings.anthropic_api_base_url.rstrip('/')}/messages",
                 headers={
@@ -391,6 +450,376 @@ class AnthropicMessagesAdapter:
             data={"provider_response_id": payload.get("id"), "adapter_mode": "anthropic_messages_api", "stop_reason": payload.get("stop_reason"), "truncated": payload.get("stop_reason") == "max_tokens"},
             input_tokens=int(usage.get("input_tokens") or 0),
             output_tokens=int(usage.get("output_tokens") or 0),
+            latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
+        )
+
+
+class AgentRouterClaudeCodeAdapter:
+    """AgentRouter Claude transport executed through the official Claude Code client."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+        auth_mode: str = "bearer",
+    ) -> None:
+        if auth_mode != "bearer":
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code transport requires bearer-token authentication"
+            )
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+
+    def _redact(self, value: str) -> str:
+        cleaned = value or ""
+        if self.api_key:
+            cleaned = cleaned.replace(self.api_key, "[REDACTED]")
+        return cleaned[:1000]
+
+    @staticmethod
+    def _payload(stdout: str) -> dict[str, Any]:
+        cleaned = stdout.strip()
+        if not cleaned:
+            raise ProviderAdapterError("AgentRouter Claude Code returned empty stdout")
+        candidates = [cleaned, *reversed([line for line in cleaned.splitlines() if line.strip()])]
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict):
+                return payload
+        raise ProviderAdapterError("AgentRouter Claude Code returned invalid JSON output")
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code tool execution is disabled in this governed adapter"
+            )
+        if image_inputs:
+            raise ProviderAdapterError(
+                "AgentRouter Claude Code image input is not enabled in this adapter"
+            )
+        if not input_text.strip():
+            raise ProviderAdapterError("AgentRouter Claude Code requires non-empty input")
+
+        started = time.perf_counter()
+        base_url = self.api_base_url.rstrip("/") + "/"
+
+        with tempfile.TemporaryDirectory(prefix="astra-agentrouter-claude-") as temp_name:
+            temp_root = Path(temp_name)
+            home = temp_root / "home"
+            config_dir = temp_root / "claude"
+            work_dir = temp_root / "work"
+            home.mkdir(mode=0o700)
+            config_dir.mkdir(mode=0o700)
+            work_dir.mkdir(mode=0o700)
+
+            command = [
+                "claude",
+                "--bare",
+                "-p",
+                "--model",
+                self.model,
+                "--output-format",
+                "json",
+                "--max-turns",
+                "1",
+                "--no-session-persistence",
+                "--tools",
+                "",
+            ]
+
+            system_prompt = temp_root / "system-prompt.txt"
+            system_prompt.write_text(
+                instruction.strip()
+                if instruction and instruction.strip()
+                else (
+                    "Answer the user's request directly, accurately, and concisely. "
+                    "Do not use tools or make external changes."
+                ),
+                encoding="utf-8",
+            )
+            system_prompt.chmod(0o600)
+            command.extend(["--system-prompt-file", str(system_prompt)])
+
+            env = os.environ.copy()
+            # Force the gateway's verified Bearer-token path. Do not inherit an
+            # unrelated direct-Anthropic key from the API container.
+            env.pop("ANTHROPIC_API_KEY", None)
+            env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            env.update({
+                "HOME": str(home),
+                "CLAUDE_CONFIG_DIR": str(config_dir),
+                "ANTHROPIC_BASE_URL": base_url,
+                "ANTHROPIC_AUTH_TOKEN": self.api_key,
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1, int(max_output_tokens))),
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
+                "DISABLE_AUTOUPDATER": "1",
+                "DISABLE_TELEMETRY": "1",
+                "DISABLE_ERROR_REPORTING": "1",
+            })
+
+            try:
+                completed = subprocess.run(
+                    command,
+                    input=input_text,
+                    text=True,
+                    capture_output=True,
+                    cwd=work_dir,
+                    env=env,
+                    timeout=_effective_provider_timeout_seconds(self.settings),
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Claude Code request timed out"
+                ) from exc
+            except OSError as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Claude Code client could not start: "
+                    f"{self._redact(str(exc))}"
+                ) from exc
+
+        if completed.returncode != 0:
+            detail = self._redact(
+                (completed.stderr or "").strip()
+                or (completed.stdout or "").strip()
+                or f"exit code {completed.returncode}"
+            )
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code request failed: {detail}"
+            )
+
+        try:
+            payload = self._payload(completed.stdout or "")
+        except ProviderAdapterError as exc:
+            raise ProviderAdapterError(self._redact(str(exc))) from exc
+
+        if bool(payload.get("is_error")):
+            detail = self._redact(str(payload.get("result") or payload.get("error") or "unknown error"))
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code returned an error: {detail}"
+            )
+
+        text = str(payload.get("result") or "").strip()
+        if not text:
+            raise ProviderAdapterError(
+                f"{self.provider_name} Claude Code returned no text output"
+            )
+
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+        input_tokens = int(usage.get("input_tokens") or usage.get("inputTokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or usage.get("outputTokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + (instruction or ""))
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+
+        if stream_callback is not None:
+            stream_callback(text)
+
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": payload.get("session_id"),
+                "session_id": payload.get("session_id"),
+                "adapter_mode": "agentrouter_claude_code_cli",
+                "streamed": stream_callback is not None,
+                "stream_bridge": "single_chunk" if stream_callback is not None else None,
+                "stop_reason": "completed",
+                "truncated": False,
+                "claude_code_total_cost_usd": payload.get("total_cost_usd"),
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
+        )
+
+
+class AnthropicCompatibleMessagesAdapter:
+    """Anthropic Messages-compatible gateway adapter with configurable URL/auth.
+
+    This is separate from the direct Anthropic adapter because third-party routers
+    commonly use a Bearer token and may accept either a root URL or a /v1 URL.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+        auth_mode: str = "bearer",
+    ) -> None:
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+        self.auth_mode = auth_mode
+
+    def _endpoint(self) -> str:
+        base = self.api_base_url.rstrip("/")
+        if base.endswith("/v1"):
+            return f"{base}/messages"
+        return f"{base}/v1/messages"
+
+    def _headers(self) -> dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "anthropic-version": self.settings.anthropic_version,
+        }
+        if self.auth_mode == "x-api-key":
+            headers["x-api-key"] = self.api_key
+        else:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(f"{self.provider_name} tool execution is not enabled in this adapter")
+        started = time.perf_counter()
+        message_content: Any = input_text
+        if image_inputs:
+            blocks: list[dict[str, Any]] = []
+            for image in image_inputs:
+                blocks.append({
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image["media_type"],
+                        "data": image["data_base64"],
+                    },
+                })
+            blocks.append({"type": "text", "text": input_text})
+            message_content = blocks
+
+        body: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": max_output_tokens,
+            "messages": [{"role": "user", "content": message_content}],
+            "stream": stream_callback is not None,
+        }
+        if instruction:
+            body["system"] = instruction
+
+        endpoint = self._endpoint()
+        headers = self._headers()
+        response_id: str | None = None
+        stop_reason = ""
+        usage: dict[str, Any] = {}
+        chunks: list[str] = []
+
+        if stream_callback is None:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
+                response = client.post(endpoint, headers=headers, json=body)
+            payload = _json_or_error(response, self.provider_name)
+            response_id = str(payload.get("id") or "") or None
+            stop_reason = str(payload.get("stop_reason") or "")
+            usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+            text_parts = [
+                str(item.get("text") or "")
+                for item in payload.get("content") or []
+                if isinstance(item, dict) and item.get("type") == "text"
+            ]
+            text = "".join(text_parts).strip()
+        else:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
+                with client.stream("POST", endpoint, headers=headers, json=body) as response:
+                    if response.is_error:
+                        response.read()
+                        _json_or_error(response, self.provider_name)
+                    for line in response.iter_lines():
+                        event = _sse_json(line)
+                        if event is None:
+                            continue
+                        event_type = str(event.get("type") or "")
+                        if event_type == "error" or isinstance(event.get("error"), dict):
+                            detail = event.get("error")
+                            if isinstance(detail, dict):
+                                message = str(detail.get("message") or detail)
+                            else:
+                                message = str(detail or event)
+                            raise ProviderAdapterError(
+                                f"{self.provider_name} streaming request failed: {message[:500]}"
+                            )
+                        if event_type == "message_start":
+                            message = event.get("message") if isinstance(event.get("message"), dict) else {}
+                            response_id = str(message.get("id") or response_id or "") or None
+                            event_usage = message.get("usage")
+                            if isinstance(event_usage, dict):
+                                usage.update(event_usage)
+                        elif event_type == "content_block_delta":
+                            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                            delta_text = str(delta.get("text") or "") if delta.get("type") == "text_delta" else ""
+                            if delta_text:
+                                chunks.append(delta_text)
+                                stream_callback(delta_text)
+                        elif event_type == "message_delta":
+                            delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
+                            reason = str(delta.get("stop_reason") or "")
+                            if reason:
+                                stop_reason = reason
+                            event_usage = event.get("usage")
+                            if isinstance(event_usage, dict):
+                                usage.update(event_usage)
+            text = "".join(chunks).strip()
+
+        if not text:
+            raise ProviderAdapterError(f"{self.provider_name} returned no text output")
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + (instruction or ""))
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+        truncated = stop_reason.strip().lower() in {"max_tokens", "length", "max_output_tokens"}
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": response_id,
+                "adapter_mode": (
+                    "anthropic_compatible_messages_stream"
+                    if stream_callback is not None
+                    else "anthropic_compatible_messages"
+                ),
+                "streamed": stream_callback is not None,
+                "stop_reason": stop_reason,
+                "truncated": truncated,
+                "incomplete_reason": "max_output_tokens" if truncated else None,
+                "usage_estimated": not bool(usage),
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
             latency_ms=max(1, int((time.perf_counter() - started) * 1000)),
         )
 
@@ -439,14 +868,14 @@ class GoogleGenerateContentAdapter:
 
         if stream_callback is None:
             endpoint = f"{base_url}/models/{model}:generateContent"
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, "Google AI")
             text, finish_reasons = _google_visible_text(payload)
             usage = payload.get("usageMetadata") if isinstance(payload.get("usageMetadata"), dict) else {}
         else:
             endpoint = f"{base_url}/models/{model}:streamGenerateContent"
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream(
                     "POST",
                     endpoint,
@@ -536,13 +965,22 @@ class OpenAICompatibleChatAdapter:
     ) -> ProviderTextResult:
         if tool_config:
             raise ProviderAdapterError(f"{self.provider_name} tool execution is not enabled in this adapter")
-        if image_inputs:
-            raise ProviderAdapterError(f"{self.provider_name} image input is not enabled for this model")
         started = time.perf_counter()
-        messages: list[dict[str, str]] = []
+        messages: list[dict[str, Any]] = []
         if instruction:
             messages.append({"role": "system", "content": instruction})
-        messages.append({"role": "user", "content": input_text})
+        if image_inputs:
+            content: list[dict[str, Any]] = [{"type": "text", "text": input_text}]
+            for image in image_inputs:
+                content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{image['media_type']};base64,{image['data_base64']}",
+                    },
+                })
+            messages.append({"role": "user", "content": content})
+        else:
+            messages.append({"role": "user", "content": input_text})
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -567,7 +1005,7 @@ class OpenAICompatibleChatAdapter:
         chunks: list[str] = []
 
         if stream_callback is None:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 response = client.post(endpoint, headers=headers, json=body)
             payload = _json_or_error(response, self.provider_name)
             if self.provider_name == "Cloudflare Workers AI":
@@ -582,7 +1020,7 @@ class OpenAICompatibleChatAdapter:
             finish_reason = str(first.get("finish_reason") or payload.get("finish_reason") or "")
             usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
         else:
-            with httpx.Client(timeout=self.settings.ai_gateway_timeout_seconds) as client:
+            with httpx.Client(timeout=_effective_provider_timeout_seconds(self.settings)) as client:
                 with client.stream("POST", endpoint, headers=headers, json=body) as response:
                     if response.is_error:
                         response.read()

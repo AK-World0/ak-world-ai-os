@@ -14,7 +14,7 @@ from app.models.billing import PlanEntitlement, SubscriptionPlan, TenantSubscrip
 PLAN_DEFINITIONS: dict[str, dict[str, Any]] = {
     "astra_free": {
         "name": "Free",
-        "description": "Astra AI personal chat with controlled daily requests and safe tool previews.",
+        "description": "Astra AI personal chat with long-form Free conversations, contextual heavy-project gating and safe tool previews.",
         "sort_order": 1,
         "is_public": False,
         "product_family": "astra_chat",

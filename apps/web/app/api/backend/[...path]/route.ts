@@ -57,7 +57,6 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       cache: "no-store",
       signal: upstreamSignal
     });
-    const payload = await response.arrayBuffer();
     const responseHeaders = new Headers();
     const responseContentType = response.headers.get("content-type");
     if (responseContentType) responseHeaders.set("Content-Type", responseContentType);
@@ -67,7 +66,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       cookieStore.set(SESSION_COOKIE_NAME, "", { path: "/", maxAge: 0 });
     }
 
-    return new NextResponse(payload, { status: response.status, headers: responseHeaders });
+    // Pass the upstream body through instead of buffering it. This preserves
+    // progressive/SSE-capable responses while remaining valid for JSON/binary APIs.
+    return new NextResponse(response.body, { status: response.status, headers: responseHeaders });
   } catch (error) {
     const name = error instanceof Error ? error.name : "";
     if (name === "TimeoutError" || name === "AbortError") {

@@ -74,14 +74,11 @@ def test_free_conversion_ui_is_non_blocking_localized_and_tiered() -> None:
     assert "Create an account and receive" not in chat
 
 
-def test_upgrade_thresholds_and_free_allowances_match_commercial_policy() -> None:
+def test_free_allowances_keep_scarce_tool_limits_without_ui_text_counters() -> None:
     settings = Settings(app_env="test")
-    assert settings.astra_free_soft_upgrade_after == 12
-    assert settings.astra_free_strong_upgrade_after == 14
-    assert settings.astra_free_full_quality_requests == 15
-    assert settings.astra_free_daily_text_requests == 20
     assert settings.astra_free_daily_image_generations == 2
     assert settings.astra_free_daily_file_analyses == 1
+    assert settings.astra_free_daily_website_analyses == 1
     assert settings.astra_free_max_pdf_pages == 6
 
 def test_cloudflare_adapter_unwraps_api_envelope_without_exposing_reasoning(monkeypatch) -> None:

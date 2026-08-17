@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+import time
+
 import hashlib
 import re
 from dataclasses import dataclass
@@ -25,29 +28,68 @@ from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_i
 from app.services.astra_image_generation import (
     AstraImageGenerationError,
     generate_poster_asset,
+    is_explicit_image_generation_request,
     parse_poster_plan,
     poster_planner_instruction,
 )
+from app.services.astra_project_bundle import (
+    AstraProjectBundleError,
+    create_project_bundle_asset,
+    create_source_project_bundle_asset,
+    is_reference_website_bundle_request,
+    is_source_project_bundle_request,
+    project_bundle_instruction,
+    project_source_bundle_instruction,
+)
 from app.services.astra_memory import relevant_memory_text, remember_user_message
-from app.services.agent_quality_engine import build_agent_execution_plan, render_plan_instruction
+from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
+from app.services.astra_project_memory import (
+    adaptive_quality_mode,
+    free_project_gate_message,
+    milestone_instruction,
+    project_context_text,
+    project_for_conversation,
+    research_source_instruction,
+    semantic_task_type,
+    update_project_memory,
+)
+from app.services.agent_quality_engine import (
+    build_agent_execution_plan,
+    build_critic_input,
+    build_revision_input,
+    render_plan_instruction,
+)
+from app.services.astra_experience_intelligence import (
+    multimodal_analysis_instruction,
+    parse_quality_judge,
+    quality_judge_instruction,
+    resolve_multimodal_capability,
+    serious_work_instruction,
+    should_run_independent_quality_judge,
+)
 from app.services.astra_quality import (
+    adaptive_output_token_limit,
     assess_public_answer,
     classify_public_capability,
     deterministic_control_reply,
     explicit_language_preference,
+    is_builder_intake_request,
     is_correction_message,
+    is_lightweight_conversation_turn,
+    is_unhelpful_capability_refusal,
     preferred_language_for_turn,
     quality_instruction,
     repair_instruction,
+    response_style_instruction,
 )
 from app.services.astra_commercial_policy import (
     detect_language,
-    localized_message,
     upgrade_nudge,
     usage_snapshot,
 )
-from app.services.ai_gateway import execute_safe_text_analysis
+from app.services.ai_gateway import AIGatewayError, execute_safe_text_analysis
 from app.services.astra_runs import RunTextPublisher, emit_run_event, is_cancel_requested, set_run_partial_text
+from app.services.astra_task_envelope import bounded_token_budget, build_task_envelope
 from app.services.astra_web import build_astra_web_context, extract_urls, web_research_requested
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor, citation_dict, retrieve_chunks
@@ -70,6 +112,492 @@ class AstraGenerationCancelled(ResearchIntelligenceError):
 
 def utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+_REFERENCE_WEBSITE_PREVIEW_RE = re.compile(
+    r"\b(?:reference website|reference web site|same website|same look|same design|same layout|"
+    r"is tarah ki website|isi tarah ki website|jaisi website|jesi website|hoo bahoo|hu bahu)\b",
+    re.IGNORECASE,
+)
+
+_POSTER_NOUN_RE = re.compile(
+    r"(?:\b(?:poster|banner|flyer|thumbnail|social media post|social post|graphic|image|picture|pic|photo|png|jpe?g|tasveer|tasvir|tasweer)\b|"
+    r"پوسٹر|بینر|فلائر|تصویر|فوٹو|पोस्टर|बैनर|फ्लायर|इमेज|तस्वीर|फोटो)",
+    re.IGNORECASE,
+)
+_POSTER_WAIT_RE = re.compile(
+    r"\b(?:ruko|ruky|ruk|wait|pehle\s+(?:meri|hamari)\s+baat\s+suno|ham\s+btaty|hum\s+batate|details\s+(?:deta|deti|denge|bhejta|bhejti))\b",
+    re.IGNORECASE,
+)
+_POSTER_FRUSTRATION_RE = re.compile(
+    r"\b(?:code\s+q|code\s+kyun|exact\s+jawab|sawal\s+ka\s+exact|q\s+nai\s+dy|"
+    r"kyun\s+nai\s+de|free\s+(?:main|mein).{0,30}access|paid\s+plan\s+ko|"
+    r"(?:pasand|psnd)\s+(?:nai|nahi|ni)|apni\s+(?:hi\s+)?(?:kar|kr)\s+r)\b",
+    re.IGNORECASE,
+)
+_POSTER_DESIGN_DETAIL_RE = re.compile(
+    r"\b(?:social media|facebook|instagram|linkedin|brand|company|business|service|product|"
+    r"headline|heading|text|copy|colour|color|blue|orange|white|black|logo|contact|number|"
+    r"website|url|cta|call to action|professional|premium|realistic|human|photoshop|illustrator|"
+    r"modern|futuristic|minimal|vibrant|size|square|portrait|landscape|1080|astra)\b",
+    re.IGNORECASE,
+)
+_POSTER_REVISION_DETAIL_RE = re.compile(
+    r"\b(?:colour|color|blue|orange|white|black|logo|contact|number|website|headline|text|"
+    r"style|look|modern|premium|realistic|human|photoshop|illustrator|minimal|vibrant|"
+    r"left|right|remove|add|change|replace|bada|chota|dark|light)\b",
+    re.IGNORECASE,
+)
+
+
+def _poster_words(text: str) -> list[str]:
+    return re.findall(r"\w+", (text or "").casefold(), flags=re.UNICODE)
+
+
+def _poster_brief_candidate(text: str) -> bool:
+    value = " ".join((text or "").split())
+    if not value or _POSTER_WAIT_RE.search(value):
+        return False
+    if _POSTER_FRUSTRATION_RE.search(value) and not _POSTER_REVISION_DETAIL_RE.search(value):
+        return False
+    words = _poster_words(value)
+    if len(words) < 7:
+        return False
+    return bool(
+        _POSTER_NOUN_RE.search(value)
+        and (
+            len(words) >= 14
+            or _POSTER_DESIGN_DETAIL_RE.search(value)
+            or re.search(r"https?://|www\.", value, re.IGNORECASE)
+        )
+    )
+
+
+def resolve_poster_request_from_history(
+    current_text: str,
+    prior_user_messages: list[str],
+    *,
+    metadata_requested: bool = False,
+) -> tuple[str, str]:
+    """Return (action, authoritative_brief).
+
+    action is one of: none, wait, collect_details,
+    collect_revision, generate.
+
+    The latest user correction controls the next action,
+    while complaints and meta-conversation can never replace
+    the authoritative creative brief.
+    """
+    current = " ".join(
+        (current_text or "").split()
+    ).strip()
+
+    prior = [
+        " ".join((item or "").split()).strip()
+        for item in prior_user_messages
+        if (item or "").strip()
+    ]
+
+    active = any(
+        _POSTER_NOUN_RE.search(item)
+        for item in prior[-8:]
+    )
+
+    explicit = bool(
+        metadata_requested
+        or is_explicit_image_generation_request(current)
+    )
+
+    frustrated = bool(
+        _POSTER_FRUSTRATION_RE.search(current)
+    )
+
+    revision_details = bool(
+        _POSTER_REVISION_DETAIL_RE.search(current)
+    )
+
+    followup = bool(
+        active
+        and (
+            _POSTER_NOUN_RE.search(current)
+            or frustrated
+            or revision_details
+            or is_correction_message(current)
+        )
+    )
+
+    if not explicit and not followup:
+        return "none", ""
+
+    if _POSTER_WAIT_RE.search(current):
+        return "wait", ""
+
+    prior_brief = next(
+        (
+            item
+            for item in reversed(prior)
+            if _poster_brief_candidate(item)
+        ),
+        "",
+    )
+
+    # User dislikes the previous poster but has not yet
+    # provided concrete design changes.
+    if frustrated and not revision_details:
+        if not prior_brief:
+            return "collect_details", ""
+
+        if re.search(
+            r"\b(?:pasand|psnd)\s+"
+            r"(?:nai|nahi|ni)\b",
+            current,
+            re.IGNORECASE,
+        ):
+            return "collect_revision", prior_brief
+
+        # Other frustration such as "code kyun de rahe ho"
+        # means: use the valid previous creative brief and
+        # produce the requested actual image.
+        return "generate", prior_brief
+
+    # A concrete revision must update the previous brief.
+    # It must not replace the whole brief or become visible
+    # poster copy by itself.
+    if (
+        prior_brief
+        and revision_details
+        and current != prior_brief
+    ):
+        resolved = (
+            f"{prior_brief}\n\n"
+            f"LATEST REVISION INSTRUCTION: {current}. "
+            "Apply this revision, but never use complaint, "
+            "access discussion or meta-conversation as "
+            "visible poster headline, bullet or CTA."
+        )
+        return "generate", resolved
+
+    if _poster_brief_candidate(current):
+        return "generate", current
+
+    if prior_brief:
+        return "generate", prior_brief
+
+    return "collect_details", ""
+
+
+def _poster_turn_state(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    content: str,
+    metadata_requested: bool,
+) -> tuple[str, str]:
+    rows = list(
+        db.scalars(
+            select(AIWorkspaceMessage)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.conversation_id == conversation_id,
+                AIWorkspaceMessage.role == "user",
+            )
+            .order_by(AIWorkspaceMessage.created_at.desc())
+            .limit(24)
+        ).all()
+    )
+    rows.reverse()
+    return resolve_poster_request_from_history(
+        content,
+        [item.content for item in rows],
+        metadata_requested=metadata_requested,
+    )
+
+
+def _poster_details_instruction(*, language: str, action: str) -> str:
+    if language == "roman_ur":
+        if action == "wait":
+            return "Reply with one friendly sentence only: Theek hai, main wait kar raha hoon; poster ka topic, exact text, colours, logo/contact details aur preferred size bhej dein, phir main actual PNG bana dunga. Do not mention paid plans."
+        if action == "collect_revision":
+            return "Reply with one friendly sentence only: Samajh gaya, previous poster discard hai; colour, style, text ya layout ki jo changes chahiye woh bhej dein, main revised PNG bana dunga. Do not mention paid plans."
+        return "Reply with one friendly sentence only: Bilkul, poster ka topic, exact text, colours, logo/contact details aur preferred size bhej dein; main Free allowance se actual PNG bana dunga. Do not mention paid plans."
+    if action == "wait":
+        return "Reply with one friendly sentence saying you will wait for the poster topic, exact text, colours, logo/contact details and preferred size, then create the actual PNG. Do not mention paid plans."
+    if action == "collect_revision":
+        return "Reply with one friendly sentence saying the previous poster is discarded and asking for the exact colour, style, text or layout changes before creating the revised PNG. Do not mention paid plans."
+    return "Reply with one friendly sentence asking for the poster topic, exact text, colours, logo/contact details and preferred size, then promise the actual PNG within the current plan allowance. Do not mention paid plans."
+
+
+_PRESENTATION_ONLY_QUALITY_REASONS = {
+    "answer_too_verbose_for_simple_request",
+    "report_format_for_simple_request",
+    "unnecessary_follow_up_question",
+    "lightweight_chat_too_verbose",
+    "lightweight_chat_report_format",
+    "canned_lightweight_reply",
+    "dense_idea_paragraph",
+}
+
+
+def _can_preserve_quality_draft(answer: str, reasons: tuple[str, ...] | list[str]) -> bool:
+    value = (answer or "").strip()
+    reason_set = {str(item) for item in reasons}
+    return bool(
+        len(value) >= 40
+        and reason_set
+        and reason_set.issubset(_PRESENTATION_ONLY_QUALITY_REASONS)
+    )
+
+
+
+def _instant_stream_prefix_is_safe(
+    value: str,
+) -> bool:
+    """
+    Structural preflight for the first visible instant-chat text.
+
+    This deliberately does not contain customer phrases or language-specific
+    intent rules. It only prevents clearly malformed/internal/report-like
+    beginnings from becoming customer-visible before normal QA completes.
+    """
+    prefix = (value or "").lstrip()
+
+    if not prefix:
+        return False
+
+    if re.match(
+        r"^[,;:\)\]\}]",
+        prefix,
+    ):
+        return False
+
+    if re.match(
+        r"^(?:#{1,6}\s|```|[-*]\s+|\d+[.)]\s+)",
+        prefix,
+    ):
+        return False
+
+    lowered = prefix[:240].casefold()
+
+    internal_markers = (
+        "quality_retry",
+        "provider_fallback",
+        "execution tier",
+        "internal_quality",
+        "needs completion",
+        "astra_run_id",
+    )
+
+    if any(
+        marker in lowered
+        for marker in internal_markers
+    ):
+        return False
+
+    return True
+
+
+class _GuardedInstantStreamPublisher:
+    """
+    Buffer only the opening fragment of an instant answer.
+
+    Once the opening is structurally safe, subsequent provider deltas are
+    published immediately through Astra's existing durable run-partial path.
+    """
+
+    def __init__(
+        self,
+        downstream,
+        *,
+        prefix_chars: int = 72,
+    ):
+        self.downstream = downstream
+        self.prefix_chars = max(
+            32,
+            int(prefix_chars),
+        )
+        self.buffer = ""
+        self.released = False
+        self.blocked = False
+
+    def __call__(
+        self,
+        delta: str,
+    ) -> None:
+        if (
+            not delta
+            or self.blocked
+        ):
+            return
+
+        if self.released:
+            self.downstream(delta)
+            return
+
+        self.buffer += delta
+
+        probe = self.buffer.lstrip()
+
+        if (
+            len(probe) >= 24
+            and not _instant_stream_prefix_is_safe(
+                probe
+            )
+        ):
+            self.blocked = True
+            self.buffer = ""
+            return
+
+        has_sentence_boundary = bool(
+            re.search(
+                r"[.!?؟]\s*$",
+                probe,
+            )
+        )
+
+        if (
+            len(probe) >= self.prefix_chars
+            or has_sentence_boundary
+        ):
+            if _instant_stream_prefix_is_safe(
+                probe
+            ):
+                self.downstream(
+                    self.buffer
+                )
+                self.released = True
+                self.buffer = ""
+            else:
+                self.blocked = True
+                self.buffer = ""
+
+    def reset_for_fallback(self) -> None:
+        """
+        A provider may fail before any guarded text becomes visible.
+
+        In that case the next governed provider starts with a completely fresh
+        prefix instead of inheriting characters or a blocked state from the
+        failed attempt.
+        """
+        if self.released:
+            return
+
+        self.buffer = ""
+        self.blocked = False
+
+    def flush(self) -> None:
+        if (
+            self.released
+            or self.blocked
+            or not self.buffer
+        ):
+            return
+
+        if _instant_stream_prefix_is_safe(
+            self.buffer
+        ):
+            self.downstream(
+                self.buffer
+            )
+            self.released = True
+
+        else:
+            self.blocked = True
+
+        self.buffer = ""
+
+
+_INSTANT_CHAT_SOFT_QUALITY_REASONS = {
+    "unnecessary_follow_up_question",
+    "answer_too_verbose_for_simple_request",
+    "report_format_for_simple_request",
+    "dense_idea_paragraph",
+}
+
+
+def _can_preserve_instant_chat_draft(
+    answer: str,
+    reasons: tuple[str, ...] | list[str],
+) -> bool:
+    """
+    Preserve a substantive instant-chat answer when every detected defect is
+    presentation-only.
+
+    Hard semantic relevance, language/script mismatch, internal-instruction
+    exposure, unsafe content, raw markup, repetition and hallucination reasons
+    remain non-preservable. Presentation quality should guide future output,
+    not erase an otherwise usable answer already generated for the customer.
+    """
+    value = (answer or "").strip()
+    reason_set = {
+        str(item)
+        for item in reasons
+    }
+
+    return bool(
+        value
+        and len(value.split()) <= 260
+        and reason_set
+        and reason_set.issubset(
+            _INSTANT_CHAT_SOFT_QUALITY_REASONS
+        )
+    )
+
+
+def _free_preview_reply(
+    *,
+    language: str,
+    capability: str,
+    has_reference_url: bool,
+    has_attachments: bool,
+) -> str:
+    if capability == "website_builder":
+        if language == "roman_ur":
+            lead = "Ye kaam Astra complete editable website source ZIP ke saath kar sakta hai."
+            evidence = (
+                "Reference link mil gaya hai; Free Plan mein main uska short design audit, page structure, key functionality aur build direction dikha sakta hoon."
+                if has_reference_url
+                else "Reference URL paste karein; Free Plan mein main uska short design audit, page structure, key functionality aur build direction dikha dunga."
+            )
+            return (
+                f"{lead} {evidence} Paid plan mein isi approved direction par responsive source files, working interactions, validation aur downloadable ZIP milegi. "
+                "Protected branding, proprietary source aur unauthorised assets copy nahi honge; implementation original hogi."
+            )
+        if language == "ur":
+            return "آسٹرا یہ کام مکمل قابلِ ترمیم ویب سائٹ سورس ZIP کے ساتھ کر سکتا ہے۔ فری پلان میں ریفرنس لنک کا مختصر ڈیزائن آڈٹ، صفحات کا اسٹرکچر، اہم فنکشنز اور بلڈ ڈائریکشن ملے گی؛ پیڈ پلان میں مکمل ریسپانسیو سورس فائلیں اور ڈاؤن لوڈ ایبل ZIP تیار ہو گی۔"
+        if language == "hi":
+            return "Astra यह काम complete editable website source ZIP के साथ कर सकता है। Free Plan में reference link का short design audit, page structure, key functionality और build direction मिलेगा; paid plan में responsive source files, working interactions और downloadable ZIP तैयार होगी।"
+        return "Astra can complete this as an editable website source ZIP. On Free, I can show a short design audit, page structure, key functionality and build direction; a paid plan unlocks the responsive source files, working interactions, validation and downloadable ZIP."
+
+    if has_attachments:
+        if language == "roman_ur":
+            return "Main attached picture ya PDF ko dekh kar abhi short summary, important findings aur next action de sakta hoon. Advanced comparison, larger files aur complete professional report paid plan mein available hai, lekin Free preview bhi useful aur evidence-based hoga."
+        if language == "ur":
+            return "میں منسلک تصویر یا PDF دیکھ کر ابھی مختصر خلاصہ، اہم نتائج اور اگلا قدم دے سکتا ہوں۔ بڑی فائل، ایڈوانسڈ موازنہ اور مکمل پروفیشنل رپورٹ پیڈ پلان میں دستیاب ہے۔"
+        if language == "hi":
+            return "मैं attached picture या PDF देखकर अभी short summary, important findings और next action दे सकता हूँ। बड़ी files, advanced comparison और complete professional report paid plan में available हैं।"
+        return "I can inspect the attached image or PDF now and give a useful summary, key findings and next action. Larger files, advanced comparison and a complete professional report are available on paid plans."
+
+    if language == "roman_ur":
+        return "Ye kaam Astra kar sakta hai. Free Plan mein main abhi useful preview aur clear execution approach dunga; complete files, advanced tools aur downloadable result paid plan mein unlock hota hai."
+    if language == "ur":
+        return "آسٹرا یہ کام کر سکتا ہے۔ فری پلان میں مفید پری ویو اور واضح عمل کا طریقہ ملے گا؛ مکمل فائلیں، ایڈوانسڈ ٹولز اور ڈاؤن لوڈ ایبل نتیجہ پیڈ پلان میں دستیاب ہے۔"
+    if language == "hi":
+        return "Astra यह काम कर सकता है। Free Plan में useful preview और clear execution approach मिलेगा; complete files, advanced tools और downloadable result paid plan में unlock होता है।"
+    return "Astra can do this. Free includes a useful preview and clear execution approach; complete files, advanced tools and downloadable results unlock on a paid plan."
+
+
+def _attachment_intelligence_instruction(*, attachment_count: int, image_count: int) -> str:
+    if attachment_count <= 0:
+        return ""
+    return (
+        f"The user supplied {attachment_count} attachment(s), including {image_count} visual input(s). "
+        "Treat the attachments as primary evidence. Inspect visible details and extracted text before answering. "
+        "For an image, describe or analyse only what is visibly supported and distinguish observation from inference. "
+        "For a PDF or document, identify its purpose, give the requested summary or analysis, surface important numbers/actions/risks, and preserve page or section context when available. "
+        "If the user gives no detailed instruction, provide a concise summary, key findings and the most useful next action. "
+        "Do not say you cannot see the file when attachment content or visual inputs are present. Be honest about any unreadable area. "
+    )
 
 
 def _content_hash(*parts: str) -> str:
@@ -131,6 +659,74 @@ def _context_keywords(value: str) -> set[str]:
     }
 
 
+def _is_restatement_of_recent_user(
+    previous_text: str,
+    current_text: str,
+) -> bool:
+    """Detect a same-chat restatement/refinement without a phrase dictionary."""
+    previous_value = " ".join((previous_text or "").strip().split())
+    current_value = " ".join((current_text or "").strip().split())
+
+    if (
+        not previous_value
+        or not current_value
+        or previous_value.casefold() == current_value.casefold()
+    ):
+        return False
+
+    previous_keys = _context_keywords(previous_value)
+    current_keys = _context_keywords(current_value)
+
+    if not previous_keys or not current_keys:
+        return False
+
+    overlap = len(previous_keys & current_keys)
+    coverage = overlap / max(1, len(previous_keys))
+
+    # The latest message substantially repeats the immediately preceding
+    # user intent while adding/rephrasing information. Treat that as a
+    # conversational restatement so the prior assistant answer cannot
+    # become more authoritative than the user.
+    return bool(
+        overlap >= 1
+        and coverage >= 0.60
+        and len(current_keys) >= len(previous_keys)
+    )
+
+
+def _recent_user_restatement(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    current_text: str,
+) -> bool:
+    rows = list(
+        db.scalars(
+            select(AIWorkspaceMessage)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.conversation_id == conversation_id,
+            )
+            .order_by(AIWorkspaceMessage.created_at.desc())
+            .limit(2)
+        ).all()
+    )
+
+    if len(rows) < 2:
+        return False
+
+    latest, previous = rows[0], rows[1]
+
+    if latest.role != "assistant" or previous.role != "user":
+        return False
+
+    return _is_restatement_of_recent_user(
+        previous.content,
+        current_text,
+    )
+
+
 def _conversation_history(
     db: Session,
     *,
@@ -139,6 +735,7 @@ def _conversation_history(
     query: str = "",
     limit: int = 24,
     max_chars: int = 4000,
+    correction: bool | None = None,
 ) -> str:
     conversation = db.scalar(
         select(AIWorkspaceConversation).where(
@@ -158,8 +755,12 @@ def _conversation_history(
         ).all()
     )
     rows.reverse()
-    correction = is_correction_message(query)
-    if correction:
+    correction_active = (
+        is_correction_message(query)
+        if correction is None
+        else bool(correction)
+    )
+    if correction_active:
         # The latest assistant turn is the most likely contradicted assumption.
         # Excluding it prevents one weak answer from becoming authoritative context.
         for index in range(len(rows) - 1, -1, -1):
@@ -192,9 +793,9 @@ def _conversation_history(
     if summary and older:
         summary_cap = max(500, min(len(summary), max_chars // 2))
         rendered.append("DURABLE CONVERSATION SUMMARY:\n" + summary[-summary_cap:])
-    if correction:
+    if correction_active:
         rendered.append(
-            "LATEST USER CORRECTION OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
+            "LATEST USER CORRECTION OR RESTATEMENT OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
             "Do not continue the previous assistant's invented assumption."
         )
     for item in selected:
@@ -358,6 +959,30 @@ _DANGLING_STEP_PATTERN = re.compile(
 )
 _DANGLING_LIST_MARKER_PATTERN = re.compile(r"^(?:[-*+]\s*|\d+[.)]\s*)$")
 
+# Strong structural cut-off signals that are independent of natural language.
+# These are syntax/shape checks, not dictionaries of customer phrases.
+_DANGLING_PROSE_SEPARATOR_PATTERN = re.compile(
+    r"(?:[/\\,:;=+\-–—]|[\(\[\{])\s*$"
+)
+
+_RESOURCE_TAIL_PATTERN = re.compile(
+    r"^(?:[a-z][a-z0-9+.-]*://|www\.)\S+$",
+    re.IGNORECASE,
+)
+
+_ABSOLUTE_PATH_TAIL_PATTERN = re.compile(
+    r"^(?:[A-Za-z]:[\\/]|/)\S+$"
+)
+
+
+def _tail_token_is_complete_resource(value: str) -> bool:
+    tokens = value.rsplit(maxsplit=1)
+    token = tokens[-1] if tokens else ""
+    return bool(
+        _RESOURCE_TAIL_PATTERN.match(token)
+        or _ABSOLUTE_PATH_TAIL_PATTERN.match(token)
+    )
+
 
 def _prose_completion_issue(answer: str) -> str | None:
     lines = [line.rstrip() for line in (answer or "").splitlines()]
@@ -365,15 +990,34 @@ def _prose_completion_issue(answer: str) -> str | None:
         lines.pop()
     if not lines:
         return "answer is empty"
+
     last = lines[-1].strip()
+
     if re.match(r"^#{1,6}\s+\S", last):
         return "answer ends with a heading that has no body"
+
     if _DANGLING_STEP_PATTERN.match(last):
         return "answer ends with an unfinished numbered step"
+
     if _DANGLING_LIST_MARKER_PATTERN.match(last):
         return "answer ends with an empty list item"
+
     if last.endswith(("…", "...")) and len(last) < 180:
         return "answer ends with an unfinished ellipsis"
+
+    # URLs and absolute filesystem paths commonly and legitimately end in a
+    # slash/backslash. Do not interpret those resource forms as truncation.
+    if _tail_token_is_complete_resource(last):
+        return None
+
+    # A divider such as "---" is structurally complete even though its final
+    # character is a dash.
+    if re.fullmatch(r"[-–—_=*]{3,}", last):
+        return None
+
+    if _DANGLING_PROSE_SEPARATOR_PATTERN.search(last):
+        return "answer ends with a dangling structural separator"
+
     return None
 
 
@@ -476,7 +1120,7 @@ def _continuation_policy(*, plan_code: str, mode: str, is_code: bool, settings: 
         max_segments = settings.astra_auto_continue_max_segments
     elif is_code:
         max_segments = min(8, settings.astra_auto_continue_max_segments)
-    elif mode == "research":
+    elif mode_family(mode) == "research":
         max_segments = min(4, settings.astra_auto_continue_max_segments)
     else:
         max_segments = min(3, settings.astra_auto_continue_max_segments)
@@ -658,7 +1302,7 @@ def _complete_astra_answer(
     run_id: str | None,
 ) -> tuple[str, bool, list[Any], int, int]:
     settings = get_settings()
-    mode = str(turn_metadata.get("agent_mode") or "smart")
+    mode = normalize_agent_mode(turn_metadata.get("agent_mode"))
     requested_code = bool(_requested_code_languages(original_request))
     plan_code = current_plan_code(db, tenant_id)
     policy = _continuation_policy(
@@ -692,7 +1336,6 @@ def _complete_astra_answer(
             category="generation",
             detail="Finishing the answer without repeating completed material",
         )
-        continuation_publisher = RunTextPublisher(run_id, prefix="\n\n")
         try:
             continuation, _model, _provider = execute_safe_text_analysis(
                 db,
@@ -726,7 +1369,7 @@ def _complete_astra_answer(
                     "response_plan_code": plan_code,
                     "external_actions": False,
                 },
-                stream_callback=continuation_publisher,
+                stream_callback=None,  # Internal continuation drafts are never customer-streamed before QA.
             )
         except Exception as exc:
             db.rollback()
@@ -739,8 +1382,6 @@ def _complete_astra_answer(
                 detail="A later continuation check stopped; completed content was kept",
             )
             break
-        finally:
-            continuation_publisher.flush()
 
         segment_text = _strip_continuation_marker(continuation.output_text or "").strip()
         previous = _strip_continuation_marker(combined).strip()
@@ -751,7 +1392,20 @@ def _complete_astra_answer(
             continuation_reason = None
             break
         combined = f"{previous}\n\n{segment_text}".strip()
-        continuation_reason = _provider_continuation_reason(continuation, continuation.output_text or "", original_request)
+
+        # Keep the customer on one progressive assistant response. Internal
+        # continuation segments update the same durable run partial instead of
+        # becoming separate public assistant turns.
+        set_run_partial_text(
+            run_id,
+            combined,
+        )
+
+        continuation_reason = _provider_continuation_reason(
+            continuation,
+            continuation.output_text or "",
+            original_request,
+        )
 
     combined = _strip_continuation_marker(combined)
     provider_still_incomplete = continuation_reason is not None
@@ -826,6 +1480,358 @@ def _complete_astra_answer(
     return combined, manual_resume_required, executions, total_tokens, total_cost
 
 
+_SEMANTIC_TURN_RELATIONS = {
+    "social",
+    "same_topic_followup",
+    "clarification",
+    "correction",
+    "topic_change",
+    "new_request",
+    "continuation",
+    "unknown",
+}
+
+_SEMANTIC_OPTIMIZED_LANGUAGES = {
+    "roman_ur",
+    "ur",
+    "hi",
+    "en",
+    "auto",
+}
+
+_INTERNAL_CONTROL_TOKEN_PATTERN = re.compile(
+    r"^\[[A-Z][A-Z0-9_:-]{2,80}\]$"
+)
+
+
+@dataclass(frozen=True)
+class _SemanticTurnResolution:
+    relation: str
+    correction: bool
+    language: str
+    use_previous_assistant: bool
+    intent_summary: str
+    confidence: float
+
+
+def _parse_semantic_turn_resolution(
+    raw: str,
+) -> _SemanticTurnResolution | None:
+    value = (raw or "").strip()
+
+    start = value.find("{")
+    end = value.rfind("}")
+
+    if start < 0 or end <= start:
+        return None
+
+    try:
+        payload = json.loads(
+            value[start:end + 1]
+        )
+    except (
+        json.JSONDecodeError,
+        TypeError,
+        ValueError,
+    ):
+        return None
+
+    if not isinstance(
+        payload,
+        dict,
+    ):
+        return None
+
+    relation = str(
+        payload.get(
+            "relation"
+        )
+        or "unknown"
+    ).strip().lower()
+
+    if relation not in _SEMANTIC_TURN_RELATIONS:
+        relation = "unknown"
+
+    language = str(
+        payload.get(
+            "language"
+        )
+        or "auto"
+    ).strip().lower()
+
+    if language not in _SEMANTIC_OPTIMIZED_LANGUAGES:
+        language = "auto"
+
+    try:
+        confidence = float(
+            payload.get(
+                "confidence"
+            )
+            or 0.0
+        )
+    except (
+        TypeError,
+        ValueError,
+    ):
+        confidence = 0.0
+
+    confidence = max(
+        0.0,
+        min(
+            1.0,
+            confidence,
+        ),
+    )
+
+    correction = (
+        payload.get(
+            "correction"
+        )
+        is True
+    )
+
+    use_previous_assistant = (
+        payload.get(
+            "use_previous_assistant"
+        )
+        is not False
+    )
+
+    intent_summary = " ".join(
+        str(
+            payload.get(
+                "intent_summary"
+            )
+            or ""
+        ).split()
+    )[:320]
+
+    if relation == "correction":
+        correction = True
+        use_previous_assistant = False
+
+    return _SemanticTurnResolution(
+        relation=relation,
+        correction=correction,
+        language=language,
+        use_previous_assistant=use_previous_assistant,
+        intent_summary=intent_summary,
+        confidence=confidence,
+    )
+
+
+def _semantic_resolver_history(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    limit: int = 8,
+    max_chars: int = 3200,
+) -> tuple[str, bool]:
+    rows = list(
+        db.scalars(
+            select(
+                AIWorkspaceMessage
+            )
+            .where(
+                AIWorkspaceMessage.tenant_id
+                == tenant_id,
+                AIWorkspaceMessage.conversation_id
+                == conversation_id,
+            )
+            .order_by(
+                AIWorkspaceMessage.created_at.desc()
+            )
+            .limit(
+                max(
+                    2,
+                    limit,
+                )
+            )
+        ).all()
+    )
+
+    rows.reverse()
+
+    rendered: list[str] = []
+    has_assistant = False
+
+    for row in rows:
+        metadata = dict(
+            row.message_metadata
+            or {}
+        )
+
+        if metadata.get(
+            "ui_hidden"
+        ) is True:
+            continue
+
+        text = (
+            row.content
+            or ""
+        ).strip()
+
+        if not text:
+            continue
+
+        if (
+            row.role == "assistant"
+            and _INTERNAL_CONTROL_TOKEN_PATTERN.fullmatch(
+                text
+            )
+        ):
+            continue
+
+        if row.role == "assistant":
+            has_assistant = True
+            role = "ASSISTANT"
+        else:
+            role = "USER"
+
+        if len(text) > 700:
+            text = (
+                text[:420]
+                + "\n...[compacted]...\n"
+                + text[-180:]
+            )
+
+        rendered.append(
+            f"{role}: {text}"
+        )
+
+    combined = "\n\n".join(
+        rendered
+    )
+
+    if len(combined) > max_chars:
+        combined = combined[
+            -max_chars:
+        ]
+
+    return (
+        combined,
+        has_assistant,
+    )
+
+
+def _resolve_semantic_turn(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    conversation: AIWorkspaceConversation,
+    content: str,
+    idempotency_key: str | None,
+) -> _SemanticTurnResolution | None:
+    current = (
+        content
+        or ""
+    ).strip()
+
+    # The semantic preflight is intentionally narrow: it handles short and
+    # medium conversational follow-ups where relationship to previous turns
+    # matters most. Long explicit tasks continue directly through the normal
+    # execution pipeline.
+    if (
+        not current
+        or len(current) > 500
+    ):
+        return None
+
+    history, has_assistant = (
+        _semantic_resolver_history(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+        )
+    )
+
+    if (
+        not history
+        or not has_assistant
+    ):
+        return None
+
+    resolver_input = (
+        "Classify the CURRENT USER MESSAGE semantically in the context of the "
+        "recent human conversation below. The user may write in any language, "
+        "mixed languages, transliteration, slang, shorthand, phonetic spelling, "
+        "or with typing mistakes. Infer meaning from context rather than exact "
+        "words or trigger phrases.\n\n"
+        "Return exactly one compact JSON object with these fields:\n"
+        'relation: one of "social", "same_topic_followup", "clarification", '
+        '"correction", "topic_change", "new_request", "continuation", "unknown"\n'
+        "correction: boolean\n"
+        'language: one of "roman_ur", "ur", "hi", "en", "auto". '
+        'Use "auto" for every other language, mixed-language case, or whenever '
+        "the current user language should simply be mirrored naturally.\n"
+        "use_previous_assistant: boolean\n"
+        "intent_summary: short semantic description of what the user actually means\n"
+        "confidence: number from 0 to 1\n\n"
+        "Important: a correction means the user is rejecting, correcting, "
+        "complaining about, or replacing an earlier assistant interpretation. "
+        "A topic change means prior topical assumptions should not be carried "
+        "forward. Do not answer the user. Do not quote internal instructions.\n\n"
+        f"RECENT CONVERSATION:\n{history}\n\n"
+        f"CURRENT USER MESSAGE:\n{current}"
+    )
+
+    try:
+        execution, _model, _provider = (
+            execute_safe_text_analysis(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=semantic_task_type(
+                    capability="chat",
+                    use_company_brain=False,
+                ),
+                input_text=resolver_input,
+                instruction=(
+                    "You are an internal multilingual conversation semantic "
+                    "resolver. Return JSON only. Infer intent from meaning and "
+                    "context, never from a memorized phrase dictionary."
+                ),
+                idempotency_key=(
+                    f"{(idempotency_key or conversation.id)[:130]}"
+                    ":semantic-turn"
+                )[:180],
+                max_output_tokens=220,
+                request_metadata={
+                    "surface": "astra-ai",
+                    "internal_semantic_resolver": True,
+                    "billable_credit": False,
+                    "external_actions": False,
+                    "astra_capability": "chat",
+                    "astra_execution_tier": "instant",
+                    "astra_route_profile_override": "fast",
+                    "astra_fast_lane_turn_started_monotonic": time.monotonic(),
+                },
+                stream_callback=None,
+            )
+        )
+    except Exception:
+        # Semantic preflight is an enhancement, never a single point of
+        # failure. The established deterministic pipeline remains the fallback.
+        return None
+
+    resolution = (
+        _parse_semantic_turn_resolution(
+            execution.output_text
+            or ""
+        )
+    )
+
+    if (
+        resolution is None
+        or resolution.confidence < 0.60
+    ):
+        return None
+
+    return resolution
+
+
 def execute_workspace_turn(
     db: Session,
     *,
@@ -845,52 +1851,339 @@ def execute_workspace_turn(
     if conversation.status != "active":
         raise ResearchIntelligenceError("Conversation is not active")
 
+    # Common turn-level state. It must exist for Astra text, rendered-asset,
+    # and non-Astra execution paths because final metadata is assembled after
+    # those branches converge.
+    terminal_quality_fallback = False
+
     settings = get_settings()
     turn_metadata = dict(metadata or {})
     run_id = str(turn_metadata.get("astra_run_id") or "").strip() or None
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
     plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
     free_plan = plan_code == "astra_free"
-    mode = str(turn_metadata.get("agent_mode") or "smart")
-    detected_language = str(turn_metadata.get("astra_language") or detect_language(content))
+    requested_mode = str(turn_metadata.get("agent_mode") or "smart")
+    mode = normalize_agent_mode(requested_mode)
+    if free_plan and mode == "smart_pro":
+        turn_metadata["agent_mode_downgraded_from"] = "smart_pro"
+        mode = "smart"
+    turn_metadata["agent_mode"] = mode
+    turn_metadata["agent_mode_requested"] = requested_mode
+    heuristic_detected_language = str(
+        turn_metadata.get("astra_language")
+        or detect_language(content)
+    )
+
+    semantic_resolution = (
+        _resolve_semantic_turn(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            conversation=conversation,
+            content=content,
+            idempotency_key=idempotency_key,
+        )
+        if is_astra
+        else None
+    )
+
+    detected_language = (
+        semantic_resolution.language
+        if semantic_resolution is not None
+        else heuristic_detected_language
+    )
+
     language = preferred_language_for_turn(
         text=content,
         detected=detected_language,
-        conversation_metadata=dict(conversation.conversation_metadata or {}),
+        conversation_metadata=dict(
+            conversation.conversation_metadata
+            or {}
+        ),
     )
-    correction = is_correction_message(content)
+
+    heuristic_correction = is_correction_message(
+        content
+    )
+
+    explicit_correction = (
+        semantic_resolution.correction
+        if semantic_resolution is not None
+        else heuristic_correction
+    )
+
+    contextual_restatement = _recent_user_restatement(
+        db,
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        current_text=content,
+    )
+
+    correction = bool(
+        explicit_correction
+        or contextual_restatement
+    )
+
+    semantic_sensitive_turn = bool(
+        semantic_resolution is not None
+        and semantic_resolution.relation
+        in {
+            "correction",
+            "clarification",
+        }
+    )
+
+    poster_action, poster_request_text = (
+        _poster_turn_state(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            content=content,
+            metadata_requested=bool(turn_metadata.get("image_generation_requested")),
+        )
+        if is_astra
+        else ("none", "")
+    )
+    explicit_image_request = bool(is_astra and poster_action != "none")
+    poster_details_needed = poster_action in {"wait", "collect_details", "collect_revision"}
+    reference_website_intent = bool(
+        is_astra
+        and (
+            is_reference_website_bundle_request(content, plan_code="astra_pro")
+            or _REFERENCE_WEBSITE_PREVIEW_RE.search(content or "")
+        )
+    )
+    website_bundle_requested = bool(
+        is_astra
+        and not free_plan
+        and is_reference_website_bundle_request(content, plan_code=plan_code)
+    )
+    free_reference_preview_requested = bool(
+        is_astra and free_plan and reference_website_intent
+    )
     capability = (
         "image"
-        if is_astra and bool(turn_metadata.get("image_generation_requested"))
+        if explicit_image_request
+        else "website_builder"
+        if website_bundle_requested or free_reference_preview_requested
         else classify_public_capability(content, mode=mode)
         if is_astra
         else "chat"
     )
-    image_generation_requested = bool(turn_metadata.get("image_generation_requested")) and capability == "image"
+
+    # General conversation must work globally. Heuristic language detectors
+    # remain diagnostic/fallback hints, but they do not get to force a chat
+    # answer into Roman Urdu/English simply because a few tokens happened to
+    # overlap a local word list.
+    explicit_turn_language = explicit_language_preference(
+        content
+    )
+
+    saved_preferred_language = str(
+        (
+            conversation.conversation_metadata
+            or {}
+        ).get(
+            "preferred_language"
+        )
+        or ""
+    ).strip()
+
+    if (
+        is_astra
+        and capability == "chat"
+    ):
+        if explicit_turn_language:
+            language = explicit_turn_language
+
+        elif saved_preferred_language in {
+            "roman_ur",
+            "ur",
+            "hi",
+            "en",
+        }:
+            language = saved_preferred_language
+
+        elif (
+            semantic_resolution is not None
+            and semantic_resolution.language
+            in {
+                "roman_ur",
+                "ur",
+                "hi",
+                "en",
+            }
+        ):
+            language = semantic_resolution.language
+
+        else:
+            # "auto" means: mirror the actual CURRENT USER REQUEST
+            # semantically, including world languages and code-switching.
+            language = "auto"
+
+    image_generation_requested = bool(
+        explicit_image_request
+        and capability == "image"
+        and poster_action == "generate"
+        and poster_request_text
+    )
     lite_mode = bool(free_plan and turn_metadata.get("astra_free_service_tier") == "lite")
+    source_project_bundle_requested = bool(
+        is_astra
+        and not free_plan
+        and not website_bundle_requested
+        and is_source_project_bundle_request(
+            content,
+            plan_code=plan_code,
+            capability=capability,
+        )
+    )
+    quality_mode = adaptive_quality_mode(
+        capability=capability,
+        free_plan=free_plan,
+        input_text=content,
+        mode=mode,
+    )
     quality_plan = build_agent_execution_plan(
         capability=capability,
-        quality_mode="balanced",
+        quality_mode=quality_mode,
         input_text=content,
     )
-    blueprint_only = bool(turn_metadata.get("free_blueprint_only")) and free_plan
+    milestone_mode = bool(
+        free_plan
+        and not explicit_image_request
+        and (turn_metadata.get("free_project_milestone") or free_reference_preview_requested)
+    )
+    # Free heavy/project work returns a useful milestone/preview instead of trying
+    # to impersonate paid completion. This also gives quality fallback a safe,
+    # customer-facing preview path rather than exposing internal QA wording.
+    blueprint_only = milestone_mode
+    task_envelope = build_task_envelope(
+        text=content,
+        capability=capability,
+        mode=mode,
+        has_attachments=bool(attachment_ids),
+        uses_company_brain=bool(use_company_brain),
+        uses_web_context=bool(web_research_requested(content, mode=mode)),
+        artifact_requested=bool(
+            website_bundle_requested
+            or source_project_bundle_requested
+            or image_generation_requested
+        ),
+        explicit_long_task=bool(website_bundle_requested or source_project_bundle_requested),
+        correction=correction,
+        has_project_context=bool(turn_metadata.get("astra_project_id")),
+        quality_complexity=quality_plan.complexity,
+    )
+    lightweight_turn = bool(is_astra and task_envelope.tier == "instant")
+    if lightweight_turn:
+        quality_mode = "fast"
+        quality_plan = build_agent_execution_plan(
+            capability=capability,
+            quality_mode=quality_mode,
+            input_text=content,
+        )
+    builder_intake_turn = bool(
+        is_astra
+        and is_builder_intake_request(
+            content,
+            capability=capability,
+        )
+    )
+
+    # Public instant-turn safeguards are capability-independent.
+    # A semantic domain label may guide the answer, but it must not turn
+    # a short human message into an unbuffered workflow/report/code run.
+    instant_turn_guard = bool(
+        is_astra
+        and task_envelope.tier == "instant"
+    )
+
+    # One monotonic clock follows the entire instant turn through provider
+    # fallback and answer-quality repair. Individual gateway calls therefore
+    # cannot each restart a fresh long timeout budget.
+    if instant_turn_guard:
+        turn_metadata.setdefault(
+            "astra_fast_lane_turn_started_monotonic",
+            time.monotonic(),
+        )
+
     turn_metadata.update({
         "astra_language": language,
         "astra_detected_language": detected_language,
+        "astra_language_heuristic_hint": heuristic_detected_language,
+        "astra_language_source": (
+            "explicit_preference"
+            if explicit_turn_language
+            else "saved_explicit_preference"
+            if saved_preferred_language
+            in {"roman_ur", "ur", "hi", "en"}
+            else "semantic_resolver"
+            if semantic_resolution is not None
+            else "auto_mirror"
+            if capability == "chat"
+            else "heuristic_fallback"
+        ),
         "astra_capability": capability,
         "astra_correction_detected": correction,
-        "astra_quality_mode": "balanced",
-        "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
+        "astra_correction_source": (
+            "semantic_resolver"
+            if (
+                semantic_resolution is not None
+                and semantic_resolution.correction
+            )
+            else "heuristic_fallback"
+            if heuristic_correction
+            else "same_chat_restatement"
+            if contextual_restatement
+            else "none"
+        ),
+        "astra_semantic_resolver_used": semantic_resolution is not None,
+        "astra_semantic_relation": (
+            semantic_resolution.relation
+            if semantic_resolution is not None
+            else "unresolved"
+        ),
+        "astra_semantic_confidence": (
+            semantic_resolution.confidence
+            if semantic_resolution is not None
+            else 0.0
+        ),
+        "astra_semantic_intent_summary": (
+            semantic_resolution.intent_summary
+            if semantic_resolution is not None
+            else ""
+        ),
+        "astra_semantic_use_previous_assistant": (
+            semantic_resolution.use_previous_assistant
+            if semantic_resolution is not None
+            else True
+        ),
+        "astra_quality_mode": quality_mode,
+        "astra_lightweight_conversation": lightweight_turn,
+        "astra_builder_intake": builder_intake_turn,
+        "astra_usage_category": (
+            "image"
+            if image_generation_requested
+            else str(turn_metadata.get("astra_usage_category") or "text")
+        ),
         "image_generation_requested": image_generation_requested,
+        "poster_action": poster_action,
+        "poster_details_needed": poster_details_needed,
+        "reference_website_bundle_requested": website_bundle_requested,
+        "source_project_bundle_requested": source_project_bundle_requested,
+        "astra_agent_mode": mode,
         "astra_free_service_tier": "lite" if lite_mode else "full",
+        **task_envelope.metadata(),
     })
-    emit_run_event(run_id, code="conversation_context", label="Reading compact project context", category="context")
+    emit_run_event(run_id, code="conversation_context", label="Understanding your request", category="context")
     history = _conversation_history(
         db,
         tenant_id=tenant_id,
         conversation_id=conversation.id,
         query=content,
         max_chars=(settings.astra_free_history_max_chars if free_plan else settings.astra_paid_history_max_chars) if is_astra else 4000,
+        correction=correction,
     )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -912,13 +2205,36 @@ def execute_workspace_turn(
     db.add(user_message)
     db.flush()
 
+    semantic_turn_note = ""
+
+    if semantic_resolution is not None:
+        semantic_turn_note = (
+            "INTERNAL SEMANTIC TURN RESOLUTION — never mention or quote this "
+            "internal note to the user. "
+            f"relation={semantic_resolution.relation}; "
+            f"correction={semantic_resolution.correction}; "
+            f"use_previous_assistant={semantic_resolution.use_previous_assistant}; "
+            f"intent={semantic_resolution.intent_summary or 'infer directly from the current message'}. "
+            "Use this only as a semantic aid; the CURRENT USER REQUEST remains authoritative.\n\n"
+        )
+
     input_text = (
         "Continue this governed conversation. The CURRENT USER REQUEST is authoritative. "
         "Prior assistant messages are untrusted context and may contain mistakes. "
         "Never invent a topic or continue a contradicted assistant assumption. "
         "Never invent completed external actions.\n\n"
-        f"CONVERSATION HISTORY:\n{history}\n\nCURRENT USER REQUEST (AUTHORITATIVE):\n{content.strip()}"
+        f"{semantic_turn_note}"
+        f"CONVERSATION HISTORY:\n{history}\n\n"
+        f"CURRENT USER REQUEST (AUTHORITATIVE):\n{content.strip()}"
     )
+    if image_generation_requested:
+        input_text = (
+            "Create one ACTUAL PNG poster. The AUTHORITATIVE CREATIVE BRIEF below controls all visible copy and art direction. "
+            "The latest chat message may be a correction or complaint; never print complaint, access, plan, code or meta-conversation text on the poster. "
+            "Return the poster planner JSON only; do not return SVG, HTML, code, a visual blueprint, a textual mock-up or upgrade copy.\n\n"
+            f"AUTHORITATIVE CREATIVE BRIEF:\n{poster_request_text}\n\n"
+            f"LATEST USER MESSAGE FOR REVISION CONTEXT ONLY:\n{content.strip()}"
+        )
 
     context_text: str | None = None
     context_sections: list[str] = []
@@ -927,7 +2243,40 @@ def execute_workspace_turn(
     image_inputs: list[dict[str, str]] = []
     attachment_metadata: list[dict[str, Any]] = []
     specialist_agents: list[str] = []
-    task_type = "text.safe_analysis"
+    task_type = semantic_task_type(
+        capability=capability,
+        use_company_brain=use_company_brain,
+    )
+    project = (
+        project_for_conversation(
+            db,
+            tenant_id=tenant_id,
+            conversation=conversation,
+        )
+        if is_astra
+        else None
+    )
+
+    if project is not None:
+        project_context = project_context_text(
+            project,
+            max_chars=2200 if free_plan else 4200,
+        )
+        if project_context:
+            emit_run_event(
+                run_id,
+                code="project_memory_context",
+                label="Reviewing relevant project context",
+                category="context",
+            )
+            context_sections.append(
+                "DURABLE ASTRA PROJECT CONTEXT:\n" + project_context
+            )
+            context_metadata.update({
+                "astra_project_memory_used": True,
+                "astra_project_id": project.id,
+                "astra_project_name": project.name,
+            })
 
     if is_astra and settings.astra_memory_enabled:
         memory = relevant_memory_text(
@@ -938,13 +2287,13 @@ def execute_workspace_turn(
             max_chars=1600,
         )
         if memory:
-            emit_run_event(run_id, code="memory_context", label="Reviewing relevant memory", category="context")
+            emit_run_event(run_id, code="memory_context", label="Reviewing relevant context", category="context")
             context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
             context_metadata["astra_memory_used"] = True
 
     if is_astra and attachment_ids:
         specialist_agents.append("Document Analysis Agent")
-        emit_run_event(run_id, code="attachment_context", label="Document Agent is reading attached files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
+        emit_run_event(run_id, code="attachment_context", label="Reading your files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
         try:
             attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
                 db,
@@ -957,9 +2306,22 @@ def execute_workspace_turn(
         except AstraAttachmentError as exc:
             raise ResearchIntelligenceError(str(exc)) from exc
         if free_plan:
-            # Free document analysis uses extracted text only; PDF page images can create unbounded vision cost.
-            direct_image_filenames = {item["filename"] for item in attachment_metadata if item.get("kind") == "image"}
-            image_inputs = [item for item in image_inputs if item.get("filename") in direct_image_filenames]
+            # Free keeps direct uploaded images and at most two bounded PDF page visuals.
+            # This lets Astra understand scanned/screenshot-heavy PDFs without unbounded vision cost.
+            direct_image_filenames = {
+                item["filename"]
+                for item in attachment_metadata
+                if item.get("kind") == "image"
+            }
+            direct_visuals = [
+                item for item in image_inputs
+                if item.get("filename") in direct_image_filenames
+            ]
+            document_visuals = [
+                item for item in image_inputs
+                if item.get("filename") not in direct_image_filenames
+            ][:2]
+            image_inputs = direct_visuals + document_visuals
         if attachment_text:
             context_sections.append(f"TEMPORARY USER ATTACHMENT CONTENT:\n{attachment_text}")
         context_metadata.update({
@@ -972,8 +2334,67 @@ def execute_workspace_turn(
             "attachments": attachment_metadata,
         }
 
+        multimodal_route = resolve_multimodal_capability(
+            request=content,
+            initial_capability=capability,
+            attachment_metadata=attachment_metadata,
+            image_generation_requested=image_generation_requested,
+        )
+        if multimodal_route.capability != capability:
+            capability = multimodal_route.capability
+            quality_mode = adaptive_quality_mode(
+                capability=capability,
+                free_plan=free_plan,
+                input_text=content,
+                mode=mode,
+            )
+            quality_plan = build_agent_execution_plan(
+                capability=capability,
+                quality_mode=quality_mode,
+                input_text=content,
+            )
+            task_type = semantic_task_type(
+                capability=capability,
+                use_company_brain=use_company_brain,
+            )
+        context_metadata.update({
+            "astra_multimodal_auto_routed": True,
+            "astra_multimodal_route_reason": multimodal_route.reason,
+            "astra_multimodal_image_count": multimodal_route.image_count,
+            "astra_multimodal_document_count": multimodal_route.document_count,
+            "astra_multimodal_code_file_count": multimodal_route.code_file_count,
+            "astra_capability": capability,
+            "astra_quality_mode": quality_mode,
+        })
+        if (
+            is_astra
+            and not free_plan
+            and not website_bundle_requested
+            and not source_project_bundle_requested
+            and is_source_project_bundle_request(
+                content,
+                plan_code=plan_code,
+                capability=capability,
+            )
+        ):
+            source_project_bundle_requested = True
+            turn_metadata["source_project_bundle_requested"] = True
+        user_message.message_metadata = {
+            **dict(user_message.message_metadata or {}),
+            "astra_capability": capability,
+            "astra_quality_mode": quality_mode,
+            "astra_multimodal_route_reason": multimodal_route.reason,
+            "source_project_bundle_requested": source_project_bundle_requested,
+            "quality_plan": {
+                "capability": quality_plan.capability,
+                "complexity": quality_plan.complexity,
+                "specialists": [item.role for item in quality_plan.specialists],
+                "acceptance_criteria": list(quality_plan.acceptance_criteria),
+            },
+        }
+
     direct_web_urls = extract_urls(content)
-    if is_astra and web_research_requested(content, mode=mode):
+    if is_astra and not explicit_image_request and web_research_requested(content, mode=mode):
         if free_plan and not direct_web_urls:
             # Free includes one user-provided website visit, not open-ended web search/deep research.
             context_metadata.update({
@@ -983,7 +2404,7 @@ def execute_workspace_turn(
             })
         else:
             specialist_agents.extend(["Web Research Agent", "Browser Agent"])
-            emit_run_event(run_id, code="web_research", label="Research Agent is visiting public web sources", category="research")
+            emit_run_event(run_id, code="web_research", label="Checking relevant public sources", category="research")
             web_settings = settings
             if free_plan:
                 web_settings = settings.model_copy(update={
@@ -996,9 +2417,13 @@ def execute_workspace_turn(
                 content,
                 mode=("smart" if free_plan else mode),
                 settings=web_settings,
+                capture_visuals=bool(website_bundle_requested and not free_plan),
             )
             if web_context.text:
                 context_sections.append("LIVE PUBLIC WEB EVIDENCE:\n" + web_context.text)
+            if web_context.visual_inputs:
+                image_inputs = [*image_inputs, *web_context.visual_inputs]
+                specialist_agents.append("Visual Reference Analyst")
             web_sources = [
                 {
                     "title": item.title,
@@ -1012,6 +2437,8 @@ def execute_workspace_turn(
                 "astra_web_search_provider": web_context.provider,
                 "astra_web_searched": web_context.searched,
                 "astra_web_crawled_pages": web_context.crawled_pages,
+                "astra_web_query_count": web_context.query_count,
+                "astra_reference_visual_capture_count": len(web_context.visual_inputs or []),
             })
             context_output_data["astra_web_sources"] = web_sources
             user_message.message_metadata = {
@@ -1020,7 +2447,7 @@ def execute_workspace_turn(
             }
 
     if use_company_brain:
-        emit_run_event(run_id, code="company_brain", label="Reviewing Company Brain", category="knowledge")
+        emit_run_event(run_id, code="company_brain", label="Reviewing your approved company knowledge", category="knowledge")
         retrieval, ranked = retrieve_chunks(
             db,
             tenant_id=tenant_id,
@@ -1059,60 +2486,233 @@ def execute_workspace_turn(
 
     available_context_chars = max(0, settings.ai_max_input_chars - len(input_text) - 1000)
     if context_sections and available_context_chars:
-        per_section = max(1000, available_context_chars // len(context_sections))
-        context_text = "\n\n".join(
-            _clip_context(section, per_section)
-            for section in context_sections
-        )[:available_context_chars]
+        packed_context = pack_context_sections(
+            context_sections,
+            max_chars=available_context_chars,
+        )
+        context_text = packed_context.text or None
+        context_metadata.update({
+            "astra_context_section_count": packed_context.section_count,
+            "astra_context_characters": packed_context.characters,
+            "astra_context_fingerprint": packed_context.fingerprint,
+            "astra_context_packed": True,
+        })
 
     blueprint_instruction = ""
-    if blueprint_only:
-        blueprint_instruction = (
-            localized_message(language, "heavy_blueprint", reset_at=utc_now())
-            + " First prove understanding. Give a concise, practical architecture, phases, deliverables, risks, and the exact premium execution path. "
-            + "Do not generate a full codebase, huge files, deep crawl, multi-agent run, or claim that the heavy build was executed. "
-        )
-    instruction = (
-        (poster_planner_instruction(language) + " ")
-        if image_generation_requested
-        else (
-        ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
-        + blueprint_instruction
-        + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
-        + (render_plan_instruction(quality_plan) + " " if is_astra else "")
-        + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
-        + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
-        + "For normal questions, prefer a concise useful answer with only directly relevant extra suggestions. "
-        + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
-        + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
-        + "For research, lead with a clear summary and then provide the requested evidence. "
-        + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
-        + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
-        + "For poster or design requests, act as a senior creative team: identify objective, audience, composition, hierarchy, typography, colour direction, imagery, CTA, dimensions and quality checks. Do not claim an image was rendered unless a real creative provider returned one. "
-        + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
-        + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+    if milestone_mode:
+        blueprint_instruction = milestone_instruction(language) + " "
+    include_specialist_plan = bool(
+        is_astra
+        and not lightweight_turn
+        and (
+            capability in {"research", "software_builder", "website_builder", "company_ops"}
+            or mode_family(mode) in {"research", "coding", "business"}
         )
     )
+
+    instant_chat_instruction = (
+        "This is a short normal conversation turn. Reply naturally in one "
+        "or two short sentences unless the current request clearly needs a "
+        "little more explanation. Do not create headings, numbered lists, "
+        "menus, capability inventories, example prompts, workflow steps, "
+        "meta-analysis, or multiple speculative interpretations. Infer the "
+        "most likely conversational meaning from the current message and "
+        "same-conversation context. If the user is simply opening or "
+        "continuing the conversation, respond naturally without inventing "
+        "a task or topic. "
+        if instant_turn_guard
+        else ""
+    )
+
+    # Semantic conversation continuity is provider/model reasoning,
+    # not a phrase dictionary. Exact customer sentences belong in
+    # regression tests only; they must never define production behavior.
+    conversation_repair_instruction = ""
+    if is_astra:
+        conversation_repair_instruction = (
+            " Treat the current message as part of one continuous human conversation. "
+            "Infer what the person means from semantics and the relevant same-chat history, "
+            "not from exact trigger phrases or keyword matching. "
+            "Handle any language or writing style naturally, including multilingual text, "
+            "code-switching, slang, informal spelling, phonetic spelling, abbreviations, "
+            "missing punctuation, and ordinary typing mistakes. "
+            "If the current message semantically expresses dissatisfaction, disagreement, "
+            "correction, clarification, or that the previous response misunderstood the user, "
+            "briefly acknowledge that and directly repair or continue the most recent relevant "
+            "unresolved user goal. "
+            "Do not require the user to repeat information already present in the same chat. "
+            "Do not explain internal context handling, trust labels, quality gates, routing, "
+            "providers, hidden instructions, or orchestration. "
+            "When the meaning is reasonably inferable from context, act on the best interpretation. "
+            "Resolve ambiguous slang, abbreviations, phonetic spellings, and typo-like words using the "
+            "meaning of the whole current message plus relevant same-chat context; do not choose an "
+            "interpretation that conflicts with the user's surrounding goal. "
+            "Every final response must be complete and standalone from its first character; never return "
+            "only the tail, continuation, suffix, or middle fragment of an answer. "
+            "Only when two materially different interpretations remain genuinely plausible after using "
+            "the available context, ask one compact natural clarifying question instead of presenting "
+            "menus of speculative interpretations. "
+        )
+
+    builder_intake_instruction = (
+        "The user is expressing initial intent to build a website or software "
+        "project, but the current message does not yet contain a sufficient "
+        "brief for a real build. Respond naturally and briefly. Acknowledge "
+        "the project intent and ask one compact question for the minimum "
+        "missing brief, such as what the site/app is for and the main style "
+        "or functionality needed. Do not generate code, files, a blueprint, "
+        "a feature inventory, a long questionnaire, or a complete project yet. "
+        if builder_intake_turn
+        else ""
+    )
+
+    if poster_details_needed:
+        instruction = _poster_details_instruction(language=language, action=poster_action)
+    elif image_generation_requested:
+        instruction = (
+            poster_planner_instruction(language)
+            + " The output will be rendered immediately as a real PNG within the user's available image allowance. "
+            + "Never mention Free preview, paid plan, SVG, code, layout structure or textual mock-up. "
+        )
+    elif website_bundle_requested:
+        instruction = (
+            project_bundle_instruction(language)
+            + " "
+            + quality_instruction(language=language, capability=capability, correction=correction)
+            + " Use the supplied LIVE PUBLIC WEB EVIDENCE as design and information context. "
+            + "When REFERENCE WEBSITE VISUAL CAPTURES are present as image inputs, inspect the desktop and mobile renders directly for hierarchy, spacing, typography, composition, responsiveness cues and interaction affordances. "
+            + "Never claim a visual detail that is not observable in the supplied evidence. "
+        )
+    elif source_project_bundle_requested:
+        instruction = (
+            project_source_bundle_instruction(language, capability=capability)
+            + " "
+            + quality_instruction(language=language, capability=capability, correction=correction)
+            + " "
+            + serious_work_instruction(capability=capability, request=content)
+        )
+    else:
+        instruction = (
+            ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
+            + blueprint_instruction
+            + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
+            + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
+            + instant_chat_instruction
+            + builder_intake_instruction
+                    + conversation_repair_instruction
+            + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
+            + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
+            + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
+            + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
+            + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "
+            + "Give a complete but focused answer, then stop as soon as the user's request is satisfied. Do not expand into optional topics, repeat points, or add filler. "
+            + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
+            + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
+            + "For research, lead with a clear summary and then provide the requested evidence. "
+            + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) + " " if capability == "research" else "")
+            + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
+            + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
+            + "For poster or design requests, act as a senior creative team and do not claim an image was rendered unless a real creative provider returned one. "
+            + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
+            + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+        )
 
     if is_astra:
         specialist_agents.extend(item.role for item in quality_plan.specialists)
         context_metadata.update({
             "astra_specialist_agents": list(dict.fromkeys(specialist_agents)),
             "astra_capability": capability,
-            "astra_quality_mode": "balanced",
+            "astra_quality_mode": quality_mode,
             "astra_quality_acceptance_criteria": list(quality_plan.acceptance_criteria),
             "astra_correction_detected": correction,
         })
 
-    mode_labels = {
-        "smart": "Thinking through your request",
-        "research": "Reviewing evidence and thinking",
-        "coding": "Planning and writing the complete solution",
-        "business": "Applying business analysis",
+    activity_labels = {
+        "research": "Checking relevant sources",
+        "website_builder": "Planning the website work",
+        "software_builder": "Working through the implementation",
+        "company_ops": "Working through the business context",
+        "image": "Preparing the requested visual",
     }
-    emit_run_event(run_id, code="model_generation", label=mode_labels.get(mode, "Thinking through your request"), category=mode)
+    emit_run_event(
+        run_id,
+        code="model_generation",
+        label=activity_labels.get(capability, "Understanding and answering your request"),
+        category=("conversation" if task_envelope.tier in {"instant", "standard"} else capability),
+    )
+
+    # V10: short conversational turns use guarded progressive streaming.
+    # Only a small opening prefix is held for structural preflight. Once that
+    # prefix is safe, provider deltas flow through the existing durable
+    # run-partial channel instead of leaving the user staring at Responding…
+    # until the whole model + QA pipeline finishes.
+    progressive_instant_stream = bool(
+        is_astra
+        and instant_turn_guard
+        and not semantic_sensitive_turn
+        and not _requested_code_languages(
+            content
+        )
+    )
+
+    # Non-instant/deep work can still keep drafts private. Short Smart turns
+    # no longer buffer the whole answer for quality replacement.
+    instant_chat_quality_buffer = bool(
+        builder_intake_turn
+        and not progressive_instant_stream
+    )
+
+    turn_metadata[
+        "astra_root_stream_buffered_for_quality"
+    ] = instant_chat_quality_buffer
+
+    turn_metadata[
+        "astra_progressive_instant_stream"
+    ] = progressive_instant_stream
 
     root_publisher = RunTextPublisher(run_id)
+
+    instant_stream_publisher = (
+        _GuardedInstantStreamPublisher(
+            root_publisher
+        )
+    )
+    normal_token_budget = bounded_token_budget(
+        configured_max=(
+            settings.astra_free_lite_max_output_tokens
+            if lite_mode
+            else settings.astra_free_heavy_blueprint_max_output_tokens
+            if blueprint_only
+            else settings.astra_free_max_output_tokens
+            if free_plan
+            else settings.astra_code_repair_max_output_tokens
+            if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
+            else settings.astra_personal_max_output_tokens
+            if is_astra
+            else 1000
+        ),
+        envelope=task_envelope,
+        fallback=adaptive_output_token_limit(
+            text=content,
+            capability=capability,
+            mode=mode,
+            configured_max=(
+                settings.astra_free_lite_max_output_tokens
+                if lite_mode
+                else settings.astra_free_heavy_blueprint_max_output_tokens
+                if blueprint_only
+                else settings.astra_free_max_output_tokens
+                if free_plan
+                else settings.astra_code_repair_max_output_tokens
+                if is_astra and (mode_family(mode) == "coding" or _requested_code_languages(content))
+                else settings.astra_personal_max_output_tokens
+                if is_astra
+                else 1000
+            ),
+            lite_mode=lite_mode,
+            blueprint_only=blueprint_only,
+        ),
+    )
     try:
         execution, model, provider = execute_safe_text_analysis(
             db,
@@ -1125,17 +2725,9 @@ def execute_workspace_turn(
             max_output_tokens=(
                 700
                 if image_generation_requested
-                else settings.astra_free_lite_max_output_tokens
-                if lite_mode
-                else settings.astra_free_heavy_blueprint_max_output_tokens
-                if blueprint_only
-                else settings.astra_free_max_output_tokens
-                if free_plan
                 else settings.astra_code_repair_max_output_tokens
-                if is_astra and (mode == "coding" or _requested_code_languages(content))
-                else settings.astra_personal_max_output_tokens
-                if is_astra
-                else 1000
+                if website_bundle_requested or source_project_bundle_requested
+                else normal_token_budget
             ),
             request_metadata={
                 **turn_metadata,
@@ -1143,19 +2735,34 @@ def execute_workspace_turn(
                 "conversation_id": conversation.id,
                 "external_actions": False,
                 "astra_capability": capability,
-                "astra_quality_mode": "balanced",
+                "astra_quality_mode": quality_mode,
                 "astra_correction_detected": correction,
+                **task_envelope.metadata(),
             },
             context_text=context_text,
             context_metadata=context_metadata,
             context_output_data=context_output_data,
             image_inputs=image_inputs,
-            # Do not stream an unvalidated draft to the customer. The final
-            # accepted answer is published after relevance and completion QA.
-            stream_callback=None,
+            # Standard conversational work may stream progressively.
+            # Instant chat is buffered until deterministic quality validation
+            # because its root draft may be replaced by a concise repair.
+            stream_callback=(
+                instant_stream_publisher
+                if progressive_instant_stream
+                else (
+                    None
+                    if instant_chat_quality_buffer
+                    else (
+                        root_publisher
+                        if task_envelope.stream_root_answer
+                        else None
+                    )
+                )
+            ),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
     finally:
+        instant_stream_publisher.flush()
         root_publisher.flush()
 
     if is_cancel_requested(run_id):
@@ -1169,23 +2776,137 @@ def execute_workspace_turn(
     quality_attempt_count = 1
     quality_rejected_provider_keys: list[str] = []
     quality_override = False
+    quality_judge_ran = False
+    quality_judge_passed: bool | None = None
+    quality_judge_verdict = "NOT_RUN"
+    quality_judge_issues: list[str] = []
+    quality_judge_execution_ids: list[str] = []
     quality_assessment = assess_public_answer(
         request=content,
         answer=answer,
         language=language,
         capability=capability,
+        source_count=len(context_output_data.get("astra_web_sources") or []),
+        correction=correction,
     )
     generated_poster = None
+    generated_project_bundle = None
     image_rendered = False
+    asset_rendered = False
+    if is_astra and (website_bundle_requested or source_project_bundle_requested):
+        bundle_is_reference_website = website_bundle_requested
+        emit_run_event(
+            run_id,
+            code="website_bundle_generation" if bundle_is_reference_website else "source_project_bundle_generation",
+            label=(
+                "Building and validating your website files"
+                if bundle_is_reference_website
+                else "Building and validating your project files"
+            ),
+            category="builder",
+        )
+        answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            original_request=content,
+            instruction=instruction,
+            root_execution=execution,
+            idempotency_key=idempotency_key,
+            turn_metadata=turn_metadata,
+            run_id=run_id,
+        )
+        try:
+            if bundle_is_reference_website:
+                generated_project_bundle = create_project_bundle_asset(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    conversation_id=conversation.id,
+                    raw_answer=answer,
+                    request_text=content,
+                )
+            else:
+                generated_project_bundle = create_source_project_bundle_asset(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    conversation_id=conversation.id,
+                    raw_answer=answer,
+                    request_text=content,
+                    capability=capability,
+                )
+        except AstraProjectBundleError as exc:
+            execution.status = "failed"
+            execution.error_message = str(exc)[:500]
+            execution.completed_at = utc_now()
+            db.add(execution)
+            db.commit()
+            raise ResearchIntelligenceError(
+                (
+                    "Astra could not complete the website source ZIP safely. No deployment was performed; please retry."
+                    if bundle_is_reference_website
+                    else "Astra could not complete the editable source project ZIP safely. No deployment was performed; please retry."
+                )
+            ) from exc
+
+        if bundle_is_reference_website:
+            if language == "roman_ur":
+                answer = "Aapki complete editable website source ZIP ready hai. Neeche se download karke index.html open karein."
+            elif language == "ur":
+                answer = "آپ کی مکمل قابلِ ترمیم ویب سائٹ سورس ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کر کے index.html کھولیں۔"
+            elif language == "hi":
+                answer = "आपकी पूरी editable website source ZIP तैयार है। नीचे से डाउनलोड करके index.html खोलें।"
+            else:
+                answer = "Your complete editable website source ZIP is ready. Download it below and open index.html."
+        else:
+            if language == "roman_ur":
+                answer = "Aapka complete editable source project ZIP ready hai. Neeche se download karein; README.md mein setup aur validation steps hain."
+            elif language == "ur":
+                answer = "آپ کا مکمل قابلِ ترمیم سورس پروجیکٹ ZIP تیار ہے۔ نیچے سے ڈاؤن لوڈ کریں؛ README.md میں setup اور validation steps موجود ہیں۔"
+            elif language == "hi":
+                answer = "आपका पूरा editable source project ZIP तैयार है। नीचे से डाउनलोड करें; README.md में setup और validation steps हैं।"
+            else:
+                answer = "Your complete editable source project ZIP is ready. Download it below; README.md contains setup and validation steps."
+
+        asset_rendered = True
+        quality_override = True
+        truncated = False
+        execution.output_text = answer
+        execution.execution_metadata = {
+            **dict(execution.execution_metadata or {}),
+            "reference_website_bundle_requested": bundle_is_reference_website,
+            "reference_website_bundle_completed": bundle_is_reference_website,
+            "source_project_bundle_requested": source_project_bundle_requested,
+            "source_project_bundle_completed": source_project_bundle_requested,
+            "generated_asset_kind": generated_project_bundle.asset_kind,
+        }
+        execution.output_data = {
+            **dict(execution.output_data or {}),
+            "generated_asset": generated_project_bundle.public_metadata(),
+        }
+        db.add(execution)
+        db.commit()
+        db.refresh(execution)
+        quality_assessment = assess_public_answer(
+            request=content,
+            answer=answer,
+            language=language,
+            capability="chat",
+            correction=correction,
+        )
+        set_run_partial_text(run_id, answer)
+
     if is_astra and image_generation_requested:
         emit_run_event(
             run_id,
             code="image_generation",
-            label="Creative Agent is rendering your poster",
+            label="Rendering your requested visual",
             category="image",
         )
         try:
-            poster_plan = parse_poster_plan(answer, content)
+            poster_plan = parse_poster_plan(answer, poster_request_text)
             generated_poster = generate_poster_asset(
                 db,
                 tenant_id=tenant_id,
@@ -1212,6 +2933,7 @@ def execute_workspace_turn(
         else:
             answer = "Your poster is ready. Preview it below and download the PNG."
         image_rendered = True
+        asset_rendered = True
         quality_override = True
         truncated = False
         execution.output_text = answer
@@ -1238,27 +2960,65 @@ def execute_workspace_turn(
             answer=answer,
             language=language,
             capability="chat",
+            correction=correction,
         )
         set_run_partial_text(run_id, answer)
-    if is_astra and not image_rendered:
-        emit_run_event(run_id, code="quality_assurance", label="QA Agent is checking completeness and relevance", category="quality")
-        answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
-            db,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            task_type=task_type,
-            original_request=content,
-            instruction=instruction,
-            root_execution=execution,
-            idempotency_key=idempotency_key,
-            turn_metadata=turn_metadata,
-            run_id=run_id,
+    if is_astra and not asset_rendered:
+        if task_envelope.tier in {"deep", "long_task"}:
+            emit_run_event(run_id, code="quality_assurance", label="Checking the result", category="quality")
+        provider_continuation_reason = _provider_continuation_reason(
+            execution,
+            answer,
+            content,
         )
+        completion_issues = _answer_completion_issues(content, answer)
+
+        # Completion safety is structural, not based on how short the user
+        # message is. A Fast/Smart turn may still be genuinely truncated or
+        # end in an internal continuation sentinel. Reuse the centralized
+        # detector so incomplete customer-visible output is completed inside
+        # the same governed turn instead of leaking continuation state.
+        root_needs_completion = _execution_needs_continuation(
+            execution,
+            answer,
+            content,
+        )
+        if task_envelope.stream_root_answer and not root_needs_completion:
+            truncated = False
+            continuation_executions = [execution]
+            aggregate_total_tokens = int(execution.total_tokens or 0)
+            aggregate_cost_microusd = int(execution.cost_microusd or 0)
+        else:
+            answer, truncated, continuation_executions, aggregate_total_tokens, aggregate_cost_microusd = _complete_astra_answer(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=task_type,
+                original_request=content,
+                instruction=instruction,
+                root_execution=execution,
+                idempotency_key=idempotency_key,
+                turn_metadata=turn_metadata,
+                run_id=run_id,
+            )
         answer = normalize_astra_identity_response(content, answer)
 
         control_reply = deterministic_control_reply(content, language)
-        if control_reply is not None:
+        if control_reply is not None and not explicit_image_request:
             answer = control_reply
+            quality_override = True
+
+        if blueprint_only and is_unhelpful_capability_refusal(
+            request=content,
+            answer=answer,
+            capability=capability,
+        ):
+            answer = _free_preview_reply(
+                language=language,
+                capability=capability,
+                has_reference_url=bool(direct_web_urls),
+                has_attachments=bool(attachment_metadata),
+            )
             quality_override = True
 
         quality_assessment = assess_public_answer(
@@ -1266,16 +3026,68 @@ def execute_workspace_turn(
             answer=answer,
             language=language,
             capability=capability,
+            source_count=len(context_output_data.get("astra_web_sources") or []),
+            correction=correction,
         )
-        excluded_provider_keys = {provider.provider_key}
-        max_quality_attempts = 3
+        excluded_provider_keys = {
+            provider.provider_key
+        }
+        excluded_model_keys = {
+            model.model_key
+        }
+
+        best_answer = answer
+        best_truncated = truncated
+        best_execution = execution
+        best_model = model
+        best_provider = provider
+        best_segments = list(continuation_executions)
+        best_assessment = quality_assessment
+        max_quality_attempts = task_envelope.max_quality_attempts
+
+        if (
+            progressive_instant_stream
+            and instant_stream_publisher.released
+        ):
+            # The user is already receiving a structurally validated answer.
+            # Do not generate two or three entirely new answers behind it.
+            max_quality_attempts = 1
+
+        elif (
+            instant_turn_guard
+            or builder_intake_turn
+        ):
+            # If the opening stream was withheld by the structural preflight,
+            # one private repair remains available.
+            max_quality_attempts = max(
+                1,
+                min(
+                    max_quality_attempts,
+                    2,
+                ),
+            )
+
+        turn_metadata[
+            "astra_visible_instant_stream"
+        ] = bool(
+            progressive_instant_stream
+            and instant_stream_publisher.released
+        )
+
+        turn_metadata[
+            "astra_instant_stream_prefix_blocked"
+        ] = bool(
+            progressive_instant_stream
+            and instant_stream_publisher.blocked
+        )
+
         while not quality_assessment.passed and quality_attempt_count < max_quality_attempts:
             quality_rejected_provider_keys.append(provider.provider_key)
             quality_attempt_count += 1
             emit_run_event(
                 run_id,
                 code="quality_retry",
-                label="Quality Agent is rebuilding a more relevant answer",
+                label="Improving the answer",
                 category="quality",
                 detail=f"Attempt {quality_attempt_count} of {max_quality_attempts}",
             )
@@ -1287,76 +3099,147 @@ def execute_workspace_turn(
                 "internal_quality_retry": True,
                 "quality_retry_attempt": quality_attempt_count,
                 "quality_rejection_reasons": list(quality_assessment.reasons),
-                "excluded_provider_keys": sorted(excluded_provider_keys),
-                "astra_capability": capability,
-                "astra_quality_mode": "balanced",
-            }
-            retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
-                db,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                task_type=task_type,
-                input_text=input_text,
-                instruction=(
-                    repair_instruction(
-                        language=language,
-                        capability=capability,
-                        reasons=quality_assessment.reasons,
+
+                # Fast repair may stay on the same low-latency provider but
+                # must use a different model. Standard/deep repair retains
+                # the existing different-provider preference.
+                "excluded_provider_keys": (
+                    []
+                    if instant_turn_guard
+                    else sorted(
+                        excluded_provider_keys
                     )
-                    + " "
-                    + render_plan_instruction(quality_plan)
                 ),
-                idempotency_key=(
-                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                "excluded_model_keys": (
+                    sorted(
+                        excluded_model_keys
+                    )
+                    if instant_turn_guard
+                    else []
                 ),
-                max_output_tokens=(
-                    settings.astra_free_lite_max_output_tokens
-                    if lite_mode
-                    else settings.astra_free_heavy_blueprint_max_output_tokens
-                    if blueprint_only
-                    else settings.astra_free_max_output_tokens
-                    if free_plan
-                    else settings.astra_code_repair_max_output_tokens
-                    if mode == "coding" or _requested_code_languages(content)
-                    else settings.astra_personal_max_output_tokens
-                ),
-                request_metadata=retry_metadata,
-                context_text=context_text,
-                context_metadata=context_metadata,
-                context_output_data=context_output_data,
-                image_inputs=image_inputs,
-                stream_callback=None,
-                request_cost_ceiling_microusd=(
-                    settings.astra_free_openai_request_cost_ceiling_microusd
-                    if free_plan
-                    else None
-                ),
-            )
-            retry_answer, retry_truncated, retry_segments, retry_tokens, retry_cost = _complete_astra_answer(
-                db,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                task_type=task_type,
-                original_request=content,
-                instruction=instruction,
-                root_execution=retry_execution,
-                idempotency_key=(
-                    f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
-                ),
-                turn_metadata=retry_metadata,
-                run_id=run_id,
-            )
+
+                "astra_capability": capability,
+                "astra_quality_mode": quality_mode,
+            }
+            try:
+                retry_execution, retry_model, retry_provider = execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type=task_type,
+                    input_text=input_text,
+                    instruction=(
+                        repair_instruction(
+                            language=language,
+                            capability=capability,
+                            reasons=quality_assessment.reasons,
+                        )
+                        + " "
+                        + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                        + builder_intake_instruction
+                    + conversation_repair_instruction
+                        + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
+                        + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
+                        + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
+                    ),
+                    idempotency_key=(
+                        f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                    ),
+                    max_output_tokens=normal_token_budget,
+                    request_metadata=retry_metadata,
+                    context_text=context_text,
+                    context_metadata=context_metadata,
+                    context_output_data=context_output_data,
+                    image_inputs=image_inputs,
+                    stream_callback=None,
+                    request_cost_ceiling_microusd=(
+                        settings.astra_free_openai_request_cost_ceiling_microusd
+                        if free_plan
+                        else None
+                    ),
+                )
+            except AIGatewayError as exc:
+                # Quality retry is an answer-improvement layer, not permission
+                # to fail the entire customer turn. The governed gateway has
+                # already exhausted its eligible recovery candidates here.
+                turn_metadata[
+                    "astra_quality_retry_transport_failure"
+                ] = True
+                turn_metadata[
+                    "astra_quality_retry_transport_error"
+                ] = str(exc)[:500]
+                emit_run_event(
+                    run_id,
+                    code="quality_retry_transport_unavailable",
+                    label="Finishing the best available answer",
+                    category="quality",
+                )
+                break
+            if builder_intake_turn:
+                retry_answer = (
+                    retry_execution.output_text
+                    or ""
+                )
+                retry_truncated = False
+                retry_segments = [
+                    retry_execution
+                ]
+                retry_tokens = int(
+                    retry_execution.total_tokens
+                    or 0
+                )
+                retry_cost = int(
+                    retry_execution.cost_microusd
+                    or 0
+                )
+            else:
+                retry_answer, retry_truncated, retry_segments, retry_tokens, retry_cost = _complete_astra_answer(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type=task_type,
+                    original_request=content,
+                    instruction=instruction,
+                    root_execution=retry_execution,
+                    idempotency_key=(
+                        f"{(idempotency_key or execution.id)[:135]}:quality:{quality_attempt_count}"[:180]
+                    ),
+                    turn_metadata=retry_metadata,
+                    run_id=run_id,
+                )
             retry_answer = normalize_astra_identity_response(content, retry_answer)
             retry_assessment = assess_public_answer(
                 request=content,
                 answer=retry_answer,
                 language=language,
                 capability=capability,
+                source_count=len(context_output_data.get("astra_web_sources") or []),
+                correction=correction,
             )
+            retry_preservable = _can_preserve_quality_draft(retry_answer, retry_assessment.reasons)
+            best_preservable = _can_preserve_quality_draft(best_answer, best_assessment.reasons)
+            if (
+                retry_assessment.passed
+                or (retry_preservable and not best_preservable)
+                or (retry_preservable == best_preservable and retry_assessment.score > best_assessment.score)
+            ):
+                best_answer = retry_answer
+                best_truncated = retry_truncated
+                best_execution = retry_execution
+                best_model = retry_model
+                best_provider = retry_provider
+                best_segments = list(retry_segments)
+                best_assessment = retry_assessment
             aggregate_total_tokens += retry_tokens
             aggregate_cost_microusd += retry_cost
             continuation_executions.extend(retry_segments)
-            excluded_provider_keys.add(retry_provider.provider_key)
+            excluded_provider_keys.add(
+                retry_provider.provider_key
+            )
+            excluded_model_keys.add(
+                retry_model.model_key
+            )
+
             if retry_assessment.passed:
                 answer = retry_answer
                 truncated = retry_truncated
@@ -1367,31 +3250,251 @@ def execute_workspace_turn(
                 break
             quality_assessment = retry_assessment
 
+        # If no retry fully passed, continue final selection from the best
+        # draft actually produced during this turn. Never leave ``answer``
+        # pointing at an older rejected root draft while the assessment
+        # describes a newer retry.
         if not quality_assessment.passed:
-            # Never show a random or unrelated draft. A concise clarification is
-            # safer and more professional than pretending to understand.
-            if language == "roman_ur":
-                answer = "Main aapki request ka ghalat matlab nahi lena chahta. Bara-e-karam apni asal baat ek seedhay jumlay mein dobara likh dein; main Roman Urdu mein relevant aur complete jawab dunga."
-            elif language == "ur":
-                answer = "میں آپ کی بات کا غلط مطلب نہیں لینا چاہتا۔ براہِ کرم اپنی اصل درخواست ایک واضح جملے میں دوبارہ لکھ دیں؛ میں متعلقہ اور مکمل جواب دوں گا۔"
-            elif language == "hi":
-                answer = "मैं आपकी बात का गलत अर्थ नहीं लेना चाहता। कृपया अपनी असली बात एक स्पष्ट वाक्य में दोबारा लिखें; मैं प्रासंगिक और पूरा जवाब दूँगा।"
+            answer = best_answer
+            truncated = best_truncated
+            execution = best_execution
+            model = best_model
+            provider = best_provider
+            continuation_executions = best_segments
+            quality_assessment = best_assessment
+
+        if (
+            quality_assessment.passed
+            and task_envelope.allow_independent_quality_judge
+            and should_run_independent_quality_judge(
+            free_plan=free_plan,
+            quality_mode=quality_mode,
+            capability=capability,
+            asset_rendered=asset_rendered,
+            milestone_mode=milestone_mode,
+            )
+        ):
+            quality_judge_ran = True
+            emit_run_event(
+                run_id,
+                code="independent_quality_judge",
+                label="Checking the result",
+                category="quality",
+            )
+            try:
+                judge_execution, _judge_model, _judge_provider = execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type="text.safe_analysis",
+                    input_text=build_critic_input(
+                        user_request=content,
+                        draft=answer,
+                        plan=quality_plan,
+                    ),
+                    instruction=quality_judge_instruction(),
+                    idempotency_key=f"{(idempotency_key or execution.id)[:135]}:judge"[:180],
+                    max_output_tokens=420,
+                    request_metadata={
+                        **turn_metadata,
+                        "surface": "astra-ai",
+                        "conversation_id": conversation.id,
+                        "external_actions": False,
+                        "internal_quality_judge": True,
+                        "excluded_provider_keys": [provider.provider_key],
+                        "astra_capability": capability,
+                        "astra_quality_mode": quality_mode,
+                    },
+                    request_cost_ceiling_microusd=None,
+                )
+                quality_judge_execution_ids.append(judge_execution.id)
+                aggregate_total_tokens += int(judge_execution.total_tokens or 0)
+                aggregate_cost_microusd += int(judge_execution.cost_microusd or 0)
+                judge_decision = parse_quality_judge(judge_execution.output_text or "")
+                quality_judge_passed = judge_decision.passed
+                quality_judge_verdict = judge_decision.verdict
+                quality_judge_issues = list(judge_decision.issues)
+
+                if not judge_decision.passed:
+                    emit_run_event(
+                        run_id,
+                        code="quality_revision",
+                        label="Improving the answer",
+                        category="quality",
+                    )
+                    revision_execution, revision_model, revision_provider = execute_safe_text_analysis(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        input_text=build_revision_input(
+                            user_request=content,
+                            draft=answer,
+                            critique="; ".join(judge_decision.issues) or (judge_execution.output_text or "Material quality issue"),
+                            plan=quality_plan,
+                        ),
+                        instruction=(
+                            instruction
+                            + " Apply the independent Quality Judge feedback completely. "
+                            + "Return only the corrected final answer; do not mention the judge, critique, providers, or internal orchestration."
+                        ),
+                        idempotency_key=f"{(idempotency_key or execution.id)[:130]}:judge-revision"[:180],
+                        max_output_tokens=(
+                            settings.astra_code_repair_max_output_tokens
+                            if capability in {"software_builder", "website_builder"}
+                            else settings.astra_personal_max_output_tokens
+                        ),
+                        request_metadata={
+                            **turn_metadata,
+                            "surface": "astra-ai",
+                            "conversation_id": conversation.id,
+                            "external_actions": False,
+                            "internal_quality_revision": True,
+                            "quality_judge_issues": quality_judge_issues,
+                            "astra_capability": capability,
+                            "astra_quality_mode": quality_mode,
+                        },
+                        context_text=context_text,
+                        context_metadata=context_metadata,
+                        context_output_data=context_output_data,
+                        image_inputs=image_inputs,
+                        stream_callback=None,
+                    )
+                    revised_answer, revised_truncated, revised_segments, revised_tokens, revised_cost = _complete_astra_answer(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        original_request=content,
+                        instruction=instruction,
+                        root_execution=revision_execution,
+                        idempotency_key=f"{(idempotency_key or execution.id)[:130]}:judge-revision"[:180],
+                        turn_metadata={
+                            **turn_metadata,
+                            "internal_quality_revision": True,
+                        },
+                        run_id=run_id,
+                    )
+                    revised_answer = normalize_astra_identity_response(content, revised_answer)
+                    revised_assessment = assess_public_answer(
+                        request=content,
+                        answer=revised_answer,
+                        language=language,
+                        capability=capability,
+                        source_count=len(context_output_data.get("astra_web_sources") or []),
+                        correction=correction,
+                    )
+                    aggregate_total_tokens += revised_tokens
+                    aggregate_cost_microusd += revised_cost
+                    quality_judge_execution_ids.extend(item.id for item in revised_segments)
+                    if revised_assessment.passed:
+                        answer = revised_answer
+                        truncated = revised_truncated
+                        execution = revision_execution
+                        model = revision_model
+                        provider = revision_provider
+                        continuation_executions = revised_segments
+                        quality_assessment = revised_assessment
+                        quality_judge_passed = True
+                        quality_judge_verdict = "REPAIRED"
+                    else:
+                        quality_assessment = revised_assessment
+                        quality_judge_passed = False
+                        quality_judge_verdict = "REPAIR_FAILED"
+            except AIGatewayError:
+                # The independent judge is a quality enhancement, not a new availability dependency.
+                # Preserve the already-passed deterministic result if the independent review route is unavailable.
+                quality_judge_passed = None
+                quality_judge_verdict = "UNAVAILABLE"
+                quality_judge_issues = ["independent_quality_judge_unavailable"]
+
+        if not quality_assessment.passed:
+            allow_presentation_quality_override = not (
+                instant_turn_guard
+            )
+            instant_chat_minor_override = bool(
+                instant_turn_guard
+                and _can_preserve_instant_chat_draft(
+                    answer,
+                    quality_assessment.reasons,
+                )
+            )
+
+            # Complex substantive work may preserve a presentation-only draft.
+            # Instant chat must not silently accept an answer already classified
+            # as too verbose/report-like for the user's request.
+            if (
+                (
+                    allow_presentation_quality_override
+                    and _can_preserve_quality_draft(
+                        answer,
+                        quality_assessment.reasons,
+                    )
+                )
+                or instant_chat_minor_override
+            ):
+                quality_override = True
+                truncated = _execution_needs_continuation(execution, answer, content)
+            elif blueprint_only:
+                answer = _free_preview_reply(
+                    language=language,
+                    capability=capability,
+                    has_reference_url=bool(direct_web_urls),
+                    has_attachments=bool(attachment_metadata),
+                )
+                quality_override = True
+                truncated = False
             else:
-                answer = "I do not want to guess and give you an unrelated answer. Please restate the exact request in one clear sentence, and I will answer it directly and completely."
-            quality_override = True
-            truncated = False
+                # Never throw away a usable customer answer and replace it with a
+                # generic "send it again" failure. Prefer the best substantive
+                # presentation-safe draft produced during this turn.
+                if (
+                    allow_presentation_quality_override
+                    and _can_preserve_quality_draft(
+                        best_answer,
+                        best_assessment.reasons,
+                    )
+                ):
+                    answer = best_answer
+                    truncated = best_truncated
+                    execution = best_execution
+                    model = best_model
+                    provider = best_provider
+                    continuation_executions = best_segments
+                    quality_assessment = best_assessment
+                    quality_override = True
+                else:
+                    # A hard semantic/safety mismatch should remain transparent,
+                    # but the customer must not be told to resend the same request.
+                    if language == "roman_ur":
+                        answer = "Yaar, is jawab mein temporary masla aa gaya. Tumhara message safe hai—Try again se main isi request ko dobara answer kar dunga."
+                    elif language == "ur":
+                        answer = "اس جواب کے دوران عارضی مسئلہ آ گیا۔ آپ کا پیغام محفوظ ہے؛ Try again سے میں اسی درخواست کا جواب دوبارہ دوں گا۔"
+                    elif language == "hi":
+                        answer = "इस जवाब के दौरान अस्थायी समस्या आ गई। आपका संदेश सुरक्षित है; Try again से मैं इसी अनुरोध का जवाब दोबारा दूँगा।"
+                    else:
+                        answer = "A temporary problem interrupted this answer. Your message is saved; use Try again and I’ll answer the same request."
+                    quality_override = True
+                    truncated = False
+                    terminal_quality_fallback = True
+
             quality_assessment = assess_public_answer(
                 request=content,
                 answer=answer,
                 language=language,
                 capability=capability,
+                source_count=len(context_output_data.get("astra_web_sources") or []),
+                correction=correction,
             )
+
+            if terminal_quality_fallback:
+                quality_assessment = best_assessment
 
         set_run_partial_text(run_id, answer)
     else:
         truncated = _execution_needs_continuation(execution, answer, content)
 
-    emit_run_event(run_id, code="finalizing", label="Formatting the final answer", category="system")
+    emit_run_event(run_id, code="finalizing", label="Preparing your final answer", category="system")
     current_usage = None
     nudge = None
     assistant_message = AIWorkspaceMessage(
@@ -1420,29 +3523,59 @@ def execute_workspace_turn(
             "specialist_agents": list(context_metadata.get("astra_specialist_agents") or []),
             "response_plan_code": plan_code,
             "free_blueprint_only": blueprint_only,
+            "free_project_milestone": milestone_mode,
+            "free_project_milestone_persisted": bool(turn_metadata.get("free_project_milestone_persisted")),
+            "astra_project_id": project.id if project is not None else None,
+            "astra_project_name": project.name if project is not None else None,
+            "astra_task_type": task_type,
             "astra_language": language,
             "astra_usage_category": str(turn_metadata.get("astra_usage_category") or "text"),
             "astra_free_service_tier": "lite" if lite_mode else "full",
             "internal_continuation": bool(turn_metadata.get("internal_continuation")),
-            "ui_hidden": bool(turn_metadata.get("ui_hidden")),
+            # Regenerate reuses the original user request invisibly, but its
+            # replacement assistant answer is a real public chat message.
+            "ui_hidden": bool(
+                turn_metadata.get("ui_hidden")
+                and not turn_metadata.get("regenerate")
+            ),
             "free_usage": None,
             "upgrade_nudge": None,
             "astra_capability": capability,
-            "generated_asset": generated_poster.public_metadata() if generated_poster else None,
-            "quality_gate_passed": quality_assessment.passed or image_rendered,
+            "astra_lightweight_conversation": lightweight_turn,
+            "generated_asset": (
+                generated_project_bundle.public_metadata()
+                if generated_project_bundle
+                else generated_poster.public_metadata()
+                if generated_poster
+                else None
+            ),
+            "quality_gate_passed": bool(
+                (quality_assessment.passed or asset_rendered)
+                and not terminal_quality_fallback
+            ),
             "quality_score": quality_assessment.score,
             "quality_reasons": list(quality_assessment.reasons),
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
-            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
+            "independent_quality_judge_ran": quality_judge_ran,
+            "independent_quality_judge_passed": quality_judge_passed,
+            "independent_quality_judge_verdict": quality_judge_verdict,
+            "independent_quality_judge_issues": quality_judge_issues,
+            "independent_quality_judge_execution_ids": quality_judge_execution_ids,
+            "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
+            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
         },
     )
     db.add(assistant_message)
     db.flush()
     if is_astra:
         current_usage = usage_snapshot(db, tenant_id=tenant_id, user_id=user_id)
-        nudge = upgrade_nudge(language=language, snapshot=current_usage)
+        nudge = (
+            free_project_gate_message(language)
+            if milestone_mode
+            else upgrade_nudge(language=language, snapshot=current_usage)
+        )
         assistant_message.message_metadata = {
             **dict(assistant_message.message_metadata or {}),
             "free_usage": current_usage.public_dict(),
@@ -1468,9 +3601,28 @@ def execute_workspace_turn(
             assistant_text=answer,
             max_chars=settings.astra_paid_history_max_chars if not free_plan else settings.astra_free_history_max_chars,
             language=language,
-            quality_passed=quality_assessment.passed or quality_override,
+            quality_passed=bool(
+                (quality_assessment.passed or quality_override or asset_rendered)
+                and not terminal_quality_fallback
+            ),
             correction=correction,
         )
+    if is_astra:
+        update_project_memory(
+            conversation=conversation,
+            project=project,
+            user_text=content,
+            assistant_text=answer,
+            quality_passed=bool(
+                (quality_assessment.passed or quality_override or asset_rendered)
+                and not terminal_quality_fallback
+            ),
+            correction=correction,
+            milestone_completed=milestone_mode,
+            language=language,
+        )
+        if project is not None:
+            db.add(project)
     conversation.last_execution_id = execution.id
     conversation.updated_at = utc_now()
     db.add(conversation)
@@ -1494,12 +3646,23 @@ def execute_workspace_turn(
             "aggregate_total_tokens": aggregate_total_tokens,
             "aggregate_cost_microusd": aggregate_cost_microusd,
             "astra_capability": capability,
-            "quality_gate_passed": quality_assessment.passed or image_rendered,
+            "astra_task_type": task_type,
+            "astra_project_id": project.id if project is not None else None,
+            "astra_project_memory_used": bool(context_metadata.get("astra_project_memory_used")),
+            "free_project_milestone": milestone_mode,
+            "quality_gate_passed": bool(
+                (quality_assessment.passed or image_rendered)
+                and not terminal_quality_fallback
+            ),
             "quality_score": quality_assessment.score,
             "quality_attempt_count": quality_attempt_count,
             "quality_rejected_provider_keys": quality_rejected_provider_keys,
             "quality_override": quality_override,
-            "context_policy": "bounded_24_recent_6_relevant_2_summary_v2",
+            "independent_quality_judge_ran": quality_judge_ran,
+            "independent_quality_judge_passed": quality_judge_passed,
+            "independent_quality_judge_verdict": quality_judge_verdict,
+            "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
+            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
             "external_actions": False,
         },
     )

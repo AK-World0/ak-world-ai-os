@@ -170,7 +170,7 @@ def _astra_plans(db: DbSession) -> list[AstraPlanRead]:
                 description=plan.description,
                 display_price=_display_monthly_price(plan),
                 credits_label=(
-                    "Free daily allowance"
+                    "Free chat · project-based limits"
                     if code == "astra_free"
                     else f"{plan.ai_credits_monthly or 0:,} Astra Credits / month"
                 ),
@@ -193,8 +193,8 @@ def public_config(db: DbSession) -> AstraPublicConfigRead:
         guest_free_responses=config.astra_guest_free_responses,
         registered_free_credits=0,
         credits_per_standard_response=0,
-        free_daily_requests=config.astra_free_daily_text_requests,
-        free_full_quality_requests=config.astra_free_full_quality_requests,
+        free_daily_requests=0,
+        free_full_quality_requests=0,
         free_soft_upgrade_after=config.astra_free_soft_upgrade_after,
         free_strong_upgrade_after=config.astra_free_strong_upgrade_after,
         free_daily_website_analyses=config.astra_free_daily_website_analyses,
@@ -658,11 +658,11 @@ def read_generated_asset(
         )
     )
     if item is None or item.expires_at <= datetime.now(UTC):
-        raise HTTPException(status_code=404, detail="Generated poster not found or expired")
+        raise HTTPException(status_code=404, detail="Generated asset not found or expired")
     try:
         payload = get_brain_storage().get_bytes(item.object_key)
     except BrainStorageError as exc:
-        raise HTTPException(status_code=404, detail="Generated poster is no longer available") from exc
+        raise HTTPException(status_code=404, detail="Generated asset is no longer available") from exc
 
     disposition = "attachment" if download else "inline"
     safe_name = item.original_filename.replace('"', "")

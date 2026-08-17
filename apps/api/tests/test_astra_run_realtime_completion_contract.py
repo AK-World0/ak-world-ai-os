@@ -88,6 +88,7 @@ def test_frontend_has_stop_edit_real_activity_and_webrtc() -> None:
     assert "response.output_audio_transcript.delta" in chat
     assert "astra_run_id" in chat
     assert "runEvents.slice(-6)" in chat
+    assert "publicRunStatus(runEvents)" not in chat
     assert "Thinking…" in chat
     assert "elapsed · no fixed response timer" not in chat
     assert "speechSynthesis" not in chat

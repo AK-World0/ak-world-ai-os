@@ -111,6 +111,53 @@ def remember_user_message(
     return item
 
 
+
+_MEMORY_RELEVANCE_STOPWORDS = {
+    "aap", "ap", "aik", "ek", "ik",
+    "hai", "hain", "hy", "hay",
+    "main", "mein", "me", "mera", "meri", "mere",
+    "mujhe", "muje", "meje", "mje",
+    "ham", "hum", "hamara", "hamari",
+    "kar", "karo", "karna", "kr", "kro",
+    "banao", "banana", "banvani", "banwani",
+    "chahiye", "chahta", "chahti",
+    "please", "plz",
+    "the", "a", "an", "i", "me", "my",
+    "want", "need", "would", "like",
+    "make", "create", "build", "do",
+    "this", "that", "it", "is", "are",
+    "to", "for", "of", "and", "or",
+    "ka", "ki", "ke", "ko", "se", "pe", "par",
+    "ye", "yeh", "wo", "woh",
+    "yar", "yaar",
+}
+
+# Broad domain words alone are not sufficient evidence for importing
+# unrelated cross-chat details. Same-chat history and project memory
+# remain available through their dedicated context channels.
+_MEMORY_BROAD_TOPIC_TOKENS = {
+    "website",
+    "business",
+    "company",
+    "project",
+    "service",
+    "services",
+    "sales",
+    "software",
+    "application",
+    "app",
+}
+
+
+def _memory_relevance_tokens(value: str) -> set[str]:
+    return {
+        token
+        for token in _tokens(value)
+        if len(token) >= 3
+        and token not in _MEMORY_RELEVANCE_STOPWORDS
+    }
+
+
 def relevant_memory_text(
     db: Session,
     *,
@@ -132,15 +179,74 @@ def relevant_memory_text(
             .limit(120)
         ).all()
     )
-    query_tokens = _tokens(query)
+    query_tokens = _memory_relevance_tokens(query)
+    if not query_tokens:
+        return ""
+
     ranked: list[tuple[float, AstraUserMemory]] = []
     now = utc_now()
     for item in items:
-        overlap = len(query_tokens & _tokens(item.memory_text))
-        age_days = max(0.0, (now - item.updated_at).total_seconds() / 86400)
-        recency = max(0.0, 1.0 - min(age_days, 30.0) / 30.0)
-        hint_bonus = 1.25 if item.category in {"project", "preference", "decision"} else 0.0
-        score = overlap * 3.0 + recency + hint_bonus
+        memory_tokens = _memory_relevance_tokens(
+            item.memory_text
+        )
+        overlap_tokens = query_tokens & memory_tokens
+        overlap = len(overlap_tokens)
+
+        # Recency/category importance may rank genuinely relevant memories,
+        # but can never create relevance. Common filler words and one broad
+        # topic label alone are insufficient to import cross-chat context.
+        if overlap <= 0:
+            continue
+
+        if (
+            overlap == 1
+            and overlap_tokens.issubset(
+                _MEMORY_BROAD_TOPIC_TOKENS
+            )
+        ):
+            continue
+
+        coverage = (
+            overlap
+            / max(1, len(query_tokens))
+        )
+
+        if (
+            len(query_tokens) >= 3
+            and coverage < 0.30
+        ):
+            continue
+
+        age_days = max(
+            0.0,
+            (
+                now - item.updated_at
+            ).total_seconds() / 86400,
+        )
+
+        recency = max(
+            0.0,
+            1.0
+            - min(age_days, 30.0) / 30.0,
+        )
+
+        hint_bonus = (
+            1.25
+            if item.category
+            in {
+                "project",
+                "preference",
+                "decision",
+            }
+            else 0.0
+        )
+
+        score = (
+            overlap * 3.0
+            + coverage * 2.0
+            + recency
+            + hint_bonus
+        )
         if score > 0.4:
             ranked.append((score, item))
     ranked.sort(key=lambda pair: pair[0], reverse=True)

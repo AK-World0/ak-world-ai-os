@@ -15,8 +15,8 @@ def _snapshot(used: int) -> AstraUsageSnapshot:
         window_started_at=now - timedelta(hours=24),
         reset_at=now + timedelta(hours=4),
         text_used=used,
-        text_limit=20,
-        text_full_quality_limit=15,
+        text_limit=None,
+        text_full_quality_limit=None,
         website_used=0,
         website_limit=1,
         file_used=0,
@@ -26,27 +26,23 @@ def _snapshot(used: int) -> AstraUsageSnapshot:
     )
 
 
-def test_free_plan_defaults_are_full_quality_then_lite() -> None:
+def test_free_plan_keeps_tool_limits_but_text_count_is_not_an_enforcement_boundary() -> None:
     settings = Settings(_env_file=None)
-    assert settings.astra_free_daily_text_requests == 20
-    assert settings.astra_free_full_quality_requests == 15
-    assert settings.astra_free_soft_upgrade_after == 12
-    assert settings.astra_free_strong_upgrade_after == 14
-    assert settings.astra_free_lite_max_output_tokens == 600
     assert settings.astra_free_daily_image_generations == 2
+    assert settings.astra_free_daily_website_analyses == 1
+    assert settings.astra_free_daily_file_analyses == 1
 
 
-def test_lite_state_starts_after_full_quality_allowance() -> None:
-    assert _snapshot(14).lite_active is False
-    assert _snapshot(15).lite_active is True
-    assert _snapshot(19).lite_active is True
-    assert _snapshot(20).lite_active is False
+def test_free_text_snapshot_has_no_fixed_count_or_lite_downgrade() -> None:
+    assert _snapshot(1).text_limit is None
+    assert _snapshot(500).text_limit is None
+    assert _snapshot(500).text_full_quality_limit is None
+    assert _snapshot(500).lite_active is False
 
 
-def test_upgrade_notice_is_not_shown_on_first_success() -> None:
+def test_count_based_backend_upgrade_notice_is_retired() -> None:
     assert upgrade_nudge(language="en", snapshot=_snapshot(1)) is None
-    assert upgrade_nudge(language="en", snapshot=_snapshot(12))
-    assert "Astra Lite" in (upgrade_nudge(language="en", snapshot=_snapshot(15)) or "")
+    assert upgrade_nudge(language="en", snapshot=_snapshot(500)) is None
 
 
 def test_quota_copy_never_exposes_utc_or_approximate_time() -> None:

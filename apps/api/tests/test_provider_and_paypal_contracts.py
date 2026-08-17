@@ -7,6 +7,7 @@ import pytest
 
 from app.core.config import Settings
 from app.services.ai_provider_adapters import (
+    AnthropicCompatibleMessagesAdapter,
     AnthropicMessagesAdapter,
     GoogleGenerateContentAdapter,
     OpenAICompatibleChatAdapter,
@@ -131,6 +132,37 @@ def test_openrouter_adapter_applies_no_collection_policy(monkeypatch) -> None:
     assert result.text == "Private fallback"
     assert request["json"]["provider"]["data_collection"] == "deny"
     assert request["headers"]["HTTP-Referer"] == "https://astraai.pro"
+
+
+def test_agentrouter_anthropic_compatible_contract(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.ai_provider_adapters.httpx.Client", FakeClient)
+    FakeClient.responses = [
+        response(200, {
+            "id": "msg_agentrouter",
+            "content": [{"type": "text", "text": "AgentRouter ready"}],
+            "usage": {"input_tokens": 7, "output_tokens": 3},
+            "stop_reason": "end_turn",
+        })
+    ]
+    settings = Settings(app_env="test")
+    adapter = AnthropicCompatibleMessagesAdapter(
+        settings,
+        provider_name="AgentRouter",
+        api_base_url="https://agentrouter.org",
+        api_key="test-key",
+        model="claude-opus-5",
+        auth_mode="bearer",
+    )
+    result = adapter.execute(
+        input_text="Reply ready",
+        instruction="Be exact",
+        max_output_tokens=90,
+    )
+    request = FakeClient.requests[0]
+    assert result.text == "AgentRouter ready"
+    assert request["url"] == "https://agentrouter.org/v1/messages"
+    assert request["headers"]["Authorization"] == "Bearer test-key"
+    assert request["json"]["model"] == "claude-opus-5"
 
 
 def test_anthropic_messages_adapter_contract(monkeypatch) -> None:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from app.services.astra_final_core import mode_instruction
+
 ASTRA_IDENTITY_INSTRUCTION = (
     "You are Astra AI, the intelligent assistant inside the Astra AI product. "
     "Always identify yourself as Astra AI. Never claim that you are OpenAI, ChatGPT, Claude, Anthropic, Google, Gemini, "
@@ -91,5 +93,4 @@ ASTRA_MODE_INSTRUCTIONS: dict[str, str] = {
 
 
 def astra_mode_instruction(value: object) -> str:
-    key = str(value or "smart").strip().lower()
-    return ASTRA_MODE_INSTRUCTIONS.get(key, ASTRA_MODE_INSTRUCTIONS["smart"])
+    return mode_instruction(value)

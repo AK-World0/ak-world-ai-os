@@ -115,25 +115,10 @@ def test_first_free_response_has_no_upgrade_interruption() -> None:
     assert upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=1)) is None
 
 
-def test_launch_free_limit_and_reminder_thresholds_are_cost_safe() -> None:
-    settings = Settings(app_env="test")
-    assert settings.astra_free_daily_text_requests == 20
-    assert settings.astra_free_full_quality_requests == 15
-    assert settings.astra_free_soft_upgrade_after == 12
-    assert settings.astra_free_strong_upgrade_after == 14
-    assert settings.astra_free_lite_max_output_tokens == 600
-
-    soft = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=12))
-    assert soft is not None
-    assert "Astra Lite" in soft
-
-    strong = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=14))
-    assert strong is not None
-    assert "Astra Lite" in strong
-
-    lite = upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=15))
-    assert lite is not None
-    assert "active" in lite
+def test_free_text_count_thresholds_are_retired_in_favor_of_contextual_gating() -> None:
+    assert upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=12)) is None
+    assert upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=14)) is None
+    assert upgrade_nudge(language="roman_ur", snapshot=_snapshot(used=50)) is None
 
 
 def test_free_allowances_preserve_one_image_and_one_small_pdf() -> None:
