@@ -207,11 +207,24 @@ def build_task_envelope(
         token_cap: int | None = 192
 
     elif tier == "standard":
+        fast_research_preview = bool(
+            normalized_capability == "research"
+            and normalized_mode
+            in {
+                "smart",
+                "smart_fast",
+            }
+            and tool_context
+        )
+
         route = (
             "fast"
             if (
-                normalized_mode == "smart_fast"
-                and not tool_context
+                fast_research_preview
+                or (
+                    normalized_mode == "smart_fast"
+                    and not tool_context
+                )
             )
             else "smart"
         )
@@ -219,7 +232,11 @@ def build_task_envelope(
         stream = True
         attempts = 2
         independent_judge = False
-        token_cap = 900
+        token_cap = (
+            700
+            if fast_research_preview
+            else 900
+        )
 
     else:
         route = _profile_for_deep(
