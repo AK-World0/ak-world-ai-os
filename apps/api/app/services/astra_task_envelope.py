@@ -110,36 +110,58 @@ def build_task_envelope(
     correction: bool,
     has_project_context: bool,
     quality_complexity: str,
+    semantic_depth_hint: str | None = None,
 ) -> AstraTaskEnvelope:
     """
-    Decide execution depth independently from task domain.
+    Decide execution depth independently from customer wording.
 
-    No customer phrase dictionary belongs here. A business, coding,
-    research or website domain does not automatically make a short
-    conversational request a heavy execution.
+    Explicit artifacts, tool/context dependencies and specialist modes retain
+    structural authority. Semantic response depth is primary over text-shape
+    heuristics when the semantic resolver produced a usable decision.
     """
 
     value = " ".join(
-        (text or "").split()
+        (
+            text
+            or ""
+        ).split()
     )
 
     normalized_mode = (
-        mode or "smart"
+        mode
+        or "smart"
     ).strip().lower()
 
     normalized_capability = (
-        capability or "chat"
+        capability
+        or "chat"
     ).strip().lower() or "chat"
 
     complexity = (
-        quality_complexity or "low"
+        quality_complexity
+        or "low"
     ).strip().lower() or "low"
+
+    semantic_depth = str(
+        semantic_depth_hint
+        or "auto"
+    ).strip().lower()
+
+    if semantic_depth not in {
+        "auto",
+        "concise",
+        "standard",
+        "detailed",
+    }:
+        semantic_depth = "auto"
 
     words = len(
         value.split()
     )
 
-    short_shape = bool(value) and (
+    short_shape = bool(
+        value
+    ) and (
         len(value) <= 220
         and words <= 36
     )
@@ -150,16 +172,25 @@ def build_task_envelope(
         or uses_web_context
     )
 
-    if explicit_long_task or artifact_requested:
+    if (
+        explicit_long_task
+        or artifact_requested
+    ):
         tier: ExecutionTier = "long_task"
         reason = "explicit_artifact_or_long_task"
 
-    # Think mode is adaptive. A tiny low-complexity conversational
-    # message does not need a full deep-reasoning execution.
+    # Preserve existing adaptive Think behavior whenever semantic depth
+    # itself did not resolve the requested answer depth.
     elif (
-        normalized_mode == "smart_think"
+        normalized_mode
+        == "smart_think"
+        and semantic_depth == "auto"
         and short_shape
-        and complexity in {"low", "medium"}
+        and complexity
+        in {
+            "low",
+            "medium",
+        }
         and not tool_context
         and not correction
         and not has_project_context
@@ -167,7 +198,21 @@ def build_task_envelope(
         tier = "instant"
         reason = "adaptive_think_short_turn"
 
-    elif normalized_mode in _DEEP_MODES:
+    # Smart Think may use semantic concise/standard depth; other explicit deep
+    # modes remain structurally deep.
+    elif (
+        normalized_mode
+        in _DEEP_MODES
+        and not (
+            normalized_mode
+            == "smart_think"
+            and semantic_depth
+            in {
+                "concise",
+                "standard",
+            }
+        )
+    ):
         tier = "deep"
         reason = "explicit_deep_mode"
 
@@ -177,11 +222,40 @@ def build_task_envelope(
         or has_project_context
     ):
         tier = "standard"
-        reason = "tool_context_or_conversation_dependency"
 
-    # Domain is deliberately NOT treated as complexity.
+        reason = (
+            "semantic_requested_depth_with_context_"
+            + semantic_depth
+            if semantic_depth != "auto"
+            else "tool_context_or_conversation_dependency"
+        )
+
+    elif semantic_depth == "detailed":
+        tier = "deep"
+        reason = "semantic_requested_depth_detailed"
+
+    elif semantic_depth == "standard":
+        tier = "standard"
+        reason = "semantic_requested_depth_standard"
+
     elif (
-        normalized_mode in {"smart", "smart_fast"}
+        semantic_depth == "concise"
+        and normalized_mode
+        in {
+            "smart",
+            "smart_fast",
+            "smart_think",
+        }
+    ):
+        tier = "instant"
+        reason = "semantic_requested_depth_concise"
+
+    elif (
+        normalized_mode
+        in {
+            "smart",
+            "smart_fast",
+        }
         and short_shape
     ):
         tier = "instant"
@@ -208,7 +282,8 @@ def build_task_envelope(
 
     elif tier == "standard":
         fast_research_preview = bool(
-            normalized_capability == "research"
+            normalized_capability
+            == "research"
             and normalized_mode
             in {
                 "smart",
@@ -222,7 +297,8 @@ def build_task_envelope(
             if (
                 fast_research_preview
                 or (
-                    normalized_mode == "smart_fast"
+                    normalized_mode
+                    == "smart_fast"
                     and not tool_context
                 )
             )
@@ -232,6 +308,7 @@ def build_task_envelope(
         stream = True
         attempts = 2
         independent_judge = False
+
         token_cap = (
             700
             if fast_research_preview
@@ -257,7 +334,9 @@ def build_task_envelope(
         stream_root_answer=stream,
         max_quality_attempts=attempts,
         allow_independent_quality_judge=independent_judge,
-        long_running=(tier == "long_task"),
+        long_running=(
+            tier == "long_task"
+        ),
         output_token_cap=token_cap,
         reason=reason,
         preserve_media_routing=has_attachments,
@@ -272,14 +351,39 @@ def bounded_token_budget(
 ) -> int:
     configured = max(
         1,
-        int(configured_max),
+        int(
+            configured_max
+        ),
     )
+
+    # Explicit semantic response-depth decisions must not be silently reduced
+    # again by legacy word-count/output-shape fallback heuristics.
+    if str(
+        envelope.reason
+        or ""
+    ).startswith(
+        "semantic_requested_depth"
+    ):
+        if envelope.output_token_cap is None:
+            return configured
+
+        return max(
+            1,
+            min(
+                configured,
+                int(
+                    envelope.output_token_cap
+                ),
+            ),
+        )
 
     budget = min(
         configured,
         max(
             1,
-            int(fallback),
+            int(
+                fallback
+            ),
         ),
     )
 

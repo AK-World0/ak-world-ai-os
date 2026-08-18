@@ -560,16 +560,61 @@ def test_open_world_semantic_response_profile() -> None:
 
 
 def test_open_world_response_fields_are_not_enum_whitelists() -> None:
+    import json
+
+    from app.services.research_intelligence import (
+        _parse_semantic_turn_resolution,
+    )
+
+    # Arbitrary opaque descriptors verify behavior rather than requiring
+    # one exact English sentence inside the internal resolver prompt.
+    payload = {
+        "relation": "new_request",
+        "correction": False,
+        "language": "auto",
+        "use_previous_assistant": False,
+        "intent_summary": "opaque semantic outcome",
+        "confidence": 0.93,
+        "response_language": "opaque-language-descriptor",
+        "response_script": "opaque-script-descriptor",
+        "response_style": "opaque-style-descriptor",
+        "preserve_code_switching": True,
+        "capability": "chat",
+        "response_depth": "standard",
+        "needs_external_evidence": False,
+        "builder_intake": False,
+    }
+
+    resolved = _parse_semantic_turn_resolution(
+        json.dumps(
+            payload
+        )
+    )
+
+    assert resolved is not None
+
     assert (
-        "response_language: an open-world short description"
-        in RESEARCH
+        resolved.response_language
+        == "opaque-language-descriptor"
     )
 
     assert (
-        "response_script: an open-world short description"
-        in RESEARCH
+        resolved.response_script
+        == "opaque-script-descriptor"
     )
 
+    assert (
+        resolved.response_style
+        == "opaque-style-descriptor"
+    )
+
+    assert (
+        resolved.preserve_code_switching
+        is True
+    )
+
+    # Negative structural invariants: customer-facing response language
+    # and script are open-world descriptors, not finite enum prompts.
     assert (
         "response_language: one of"
         not in RESEARCH
@@ -787,3 +832,459 @@ def test_astra_call_sites_use_generalized_semantic_authority() -> None:
         }.issubset(
             keyword_names
         )
+
+
+
+# GCI5 FINAL semantic-routing invariants
+
+def test_gci5_semantic_task_profile_parser() -> None:
+    import json
+
+    from app.services.research_intelligence import (
+        _parse_semantic_turn_resolution,
+    )
+
+    payload = {
+        "relation": "new_request",
+        "correction": False,
+        "language": "auto",
+        "use_previous_assistant": False,
+        "intent_summary": "opaque semantic outcome",
+        "confidence": 0.94,
+        "response_language": "same_as_user",
+        "response_script": "same_as_user",
+        "response_style": "",
+        "preserve_code_switching": False,
+        "capability": "research",
+        "response_depth": "detailed",
+        "needs_external_evidence": False,
+        "builder_intake": False,
+    }
+
+    result = _parse_semantic_turn_resolution(
+        json.dumps(
+            payload
+        )
+    )
+
+    assert result is not None
+    assert result.capability == "research"
+    assert result.response_depth == "detailed"
+    assert result.needs_external_evidence is True
+
+    payload[
+        "capability"
+    ] = "opaque-runtime-domain"
+
+    fallback = _parse_semantic_turn_resolution(
+        json.dumps(
+            payload
+        )
+    )
+
+    assert fallback is not None
+    assert fallback.capability == "auto"
+
+
+def test_gci5_first_turn_has_semantic_routing() -> None:
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence._resolve_semantic_turn
+    )
+
+    assert (
+        "(no prior conversational context)"
+        in source
+    )
+
+    assert (
+        "not history or not has_assistant"
+        not in source
+    )
+
+
+def test_gci5_smart_preflight_is_not_keyword_capability_gated() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    assignments = [
+        node
+        for node in ast.walk(
+            tree
+        )
+        if (
+            isinstance(
+                node,
+                ast.Assign,
+            )
+            and any(
+                isinstance(
+                    target,
+                    ast.Name,
+                )
+                and target.id
+                == "semantic_resolution"
+                for target in node.targets
+            )
+        )
+    ]
+
+    assert len(assignments) == 1
+
+    value = assignments[
+        0
+    ].value
+
+    assert isinstance(
+        value,
+        ast.IfExp,
+    )
+
+    names = {
+        item.id
+        for item in ast.walk(
+            value.test
+        )
+        if isinstance(
+            item,
+            ast.Name,
+        )
+    }
+
+    values = {
+        item.value
+        for item in ast.walk(
+            value.test
+        )
+        if (
+            isinstance(
+                item,
+                ast.Constant,
+            )
+            and isinstance(
+                item.value,
+                str,
+            )
+        )
+    }
+
+    assert (
+        "preliminary_capability"
+        not in names
+    )
+
+    assert {
+        "smart",
+        "smart_fast",
+        "smart_think",
+        "smart_pro",
+    }.issubset(
+        values
+    )
+
+
+def test_gci5_semantic_depth_is_surface_shape_invariant() -> None:
+    from app.services.astra_task_envelope import (
+        build_task_envelope,
+    )
+
+    common = {
+        "capability": "chat",
+        "mode": "smart",
+        "has_attachments": False,
+        "uses_company_brain": False,
+        "uses_web_context": False,
+        "artifact_requested": False,
+        "explicit_long_task": False,
+        "correction": False,
+        "has_project_context": False,
+        "quality_complexity": "low",
+    }
+
+    for value in (
+        "x",
+        "λ" * 90,
+        "字" * 500,
+    ):
+        assert build_task_envelope(
+            text=value,
+            semantic_depth_hint="concise",
+            **common,
+        ).tier == "instant"
+
+        assert build_task_envelope(
+            text=value,
+            semantic_depth_hint="standard",
+            **common,
+        ).tier == "standard"
+
+        assert build_task_envelope(
+            text=value,
+            semantic_depth_hint="detailed",
+            **common,
+        ).tier == "deep"
+
+
+def test_gci5_semantic_token_budget_is_authoritative() -> None:
+    from app.services.astra_task_envelope import (
+        bounded_token_budget,
+        build_task_envelope,
+    )
+
+    common = {
+        "text": "opaque",
+        "capability": "chat",
+        "mode": "smart",
+        "has_attachments": False,
+        "uses_company_brain": False,
+        "uses_web_context": False,
+        "artifact_requested": False,
+        "explicit_long_task": False,
+        "correction": False,
+        "has_project_context": False,
+        "quality_complexity": "low",
+    }
+
+    detailed = build_task_envelope(
+        semantic_depth_hint="detailed",
+        **common,
+    )
+
+    standard = build_task_envelope(
+        semantic_depth_hint="standard",
+        **common,
+    )
+
+    concise = build_task_envelope(
+        semantic_depth_hint="concise",
+        **common,
+    )
+
+    assert bounded_token_budget(
+        configured_max=4000,
+        envelope=detailed,
+        fallback=64,
+    ) == 4000
+
+    assert bounded_token_budget(
+        configured_max=4000,
+        envelope=standard,
+        fallback=64,
+    ) == 900
+
+    assert bounded_token_budget(
+        configured_max=4000,
+        envelope=concise,
+        fallback=4000,
+    ) == 192
+
+
+def test_gci5_adaptive_smart_think_is_preserved() -> None:
+    from app.services.astra_task_envelope import (
+        build_task_envelope,
+    )
+
+    decision = build_task_envelope(
+        text="opaque",
+        capability="chat",
+        mode="smart_think",
+        has_attachments=False,
+        uses_company_brain=False,
+        uses_web_context=False,
+        artifact_requested=False,
+        explicit_long_task=False,
+        correction=False,
+        has_project_context=False,
+        quality_complexity="low",
+        semantic_depth_hint="auto",
+    )
+
+    assert decision.tier == "instant"
+
+
+def test_gci5_explicit_artifact_beats_semantic_concise() -> None:
+    from app.services.astra_task_envelope import (
+        build_task_envelope,
+    )
+
+    result = build_task_envelope(
+        text="opaque",
+        capability="website_builder",
+        mode="smart",
+        has_attachments=False,
+        uses_company_brain=False,
+        uses_web_context=False,
+        artifact_requested=True,
+        explicit_long_task=True,
+        correction=False,
+        has_project_context=False,
+        quality_complexity="low",
+        semantic_depth_hint="concise",
+    )
+
+    assert result.tier == "long_task"
+
+
+def test_gci5_context_dependency_is_not_downgraded() -> None:
+    from app.services.astra_task_envelope import (
+        build_task_envelope,
+    )
+
+    result = build_task_envelope(
+        text="opaque",
+        capability="research",
+        mode="smart",
+        has_attachments=False,
+        uses_company_brain=False,
+        uses_web_context=True,
+        artifact_requested=False,
+        explicit_long_task=False,
+        correction=False,
+        has_project_context=False,
+        quality_complexity="low",
+        semantic_depth_hint="concise",
+    )
+
+    assert result.tier == "standard"
+
+
+def test_gci5_web_phrase_detector_is_fallback_only() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    calls = [
+        node
+        for node in ast.walk(
+            tree
+        )
+        if (
+            isinstance(
+                node,
+                ast.Call,
+            )
+            and isinstance(
+                node.func,
+                ast.Name,
+            )
+            and node.func.id
+            == "web_research_requested"
+        )
+    ]
+
+    assert len(calls) == 1
+
+    assert (
+        "web_context_requested"
+        in source
+    )
+
+    assert (
+        "needs_external_evidence"
+        in source
+    )
+
+    assert (
+        "extract_urls"
+        in source
+    )
+
+
+def test_gci5_builder_lexical_intake_is_fallback_only() -> None:
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    assert (
+        "semantic_resolution.builder_intake"
+        in source
+    )
+
+    assert (
+        "semantic_resolution is None"
+        in source
+    )
+
+
+def test_gci5_multimodal_source_project_write_is_preserved() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    writes = [
+        node
+        for node in ast.walk(
+            tree
+        )
+        if (
+            isinstance(
+                node,
+                ast.Assign,
+            )
+            and any(
+                isinstance(
+                    target,
+                    ast.Name,
+                )
+                and target.id
+                == "source_project_bundle_requested"
+                for target in node.targets
+            )
+        )
+    ]
+
+    assert len(writes) == 2
+
+    assert any(
+        isinstance(
+            node.value,
+            ast.Constant,
+        )
+        and node.value.value is True
+        for node in writes
+    )
