@@ -142,3 +142,248 @@ def test_semantic_response_style_bypasses_phrase_classifier() -> None:
         assert "Continue the relevant conversation naturally" in instruction
     finally:
         astra_quality.is_lightweight_conversation_turn = original
+
+
+
+def _named_assignment(
+    function: ast.FunctionDef | ast.AsyncFunctionDef,
+    name: str,
+) -> ast.Assign | ast.AnnAssign:
+    for node in function.body:
+        if isinstance(node, ast.Assign):
+            if (
+                len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == name
+            ):
+                return node
+
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.target.id == name
+        ):
+            return node
+
+    raise AssertionError(
+        f"assignment not found: {name}"
+    )
+
+
+def _astra_workspace_turn_function(
+    tree: ast.Module,
+) -> ast.FunctionDef | ast.AsyncFunctionDef:
+    for node in tree.body:
+        if not isinstance(
+            node,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+            ),
+        ):
+            continue
+
+        names = {
+            item.id
+            for item in ast.walk(node)
+            if isinstance(item, ast.Name)
+        }
+
+        if {
+            "semantic_resolution",
+            "heuristic_correction",
+            "contextual_restatement",
+            "correction",
+        }.issubset(names):
+            return node
+
+    raise AssertionError(
+        "Astra workspace turn function not found"
+    )
+
+
+def _is_semantic_resolution_none(
+    node: ast.AST,
+) -> bool:
+    return (
+        isinstance(node, ast.Compare)
+        and isinstance(node.left, ast.Name)
+        and node.left.id == "semantic_resolution"
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], ast.Is)
+        and len(node.comparators) == 1
+        and isinstance(
+            node.comparators[0],
+            ast.Constant,
+        )
+        and node.comparators[0].value is None
+    )
+
+
+def _is_semantic_resolution_not_none(
+    node: ast.AST,
+) -> bool:
+    return (
+        isinstance(node, ast.Compare)
+        and isinstance(node.left, ast.Name)
+        and node.left.id == "semantic_resolution"
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], ast.IsNot)
+        and len(node.comparators) == 1
+        and isinstance(
+            node.comparators[0],
+            ast.Constant,
+        )
+        and node.comparators[0].value is None
+    )
+
+
+def test_semantic_resolution_has_exclusive_correction_authority() -> None:
+    tree = ast.parse(RESEARCH)
+
+    function = _astra_workspace_turn_function(
+        tree
+    )
+
+    heuristic = _named_assignment(
+        function,
+        "heuristic_correction",
+    )
+
+    contextual = _named_assignment(
+        function,
+        "contextual_restatement",
+    )
+
+    correction = _named_assignment(
+        function,
+        "correction",
+    )
+
+    assert isinstance(
+        heuristic.value,
+        ast.IfExp,
+    )
+
+    assert _is_semantic_resolution_none(
+        heuristic.value.test
+    )
+
+    assert isinstance(
+        contextual.value,
+        ast.IfExp,
+    )
+
+    assert _is_semantic_resolution_none(
+        contextual.value.test
+    )
+
+    assert isinstance(
+        correction.value,
+        ast.IfExp,
+    )
+
+    assert _is_semantic_resolution_not_none(
+        correction.value.test
+    )
+
+
+def test_semantic_history_selection_does_not_use_keyword_overlap() -> None:
+    tree = ast.parse(RESEARCH)
+
+    history = next(
+        node
+        for node in tree.body
+        if isinstance(
+            node,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+            ),
+        )
+        and node.name == "_conversation_history"
+    )
+
+    argument_names = {
+        item.arg
+        for item in [
+            *history.args.args,
+            *history.args.kwonlyargs,
+        ]
+    }
+
+    assert "semantic_relation" in argument_names
+
+    semantic_branch = next(
+        (
+            node
+            for node in history.body
+            if (
+                isinstance(node, ast.If)
+                and isinstance(node.test, ast.Name)
+                and node.test.id == "semantic_authoritative"
+            )
+        ),
+        None,
+    )
+
+    assert semantic_branch is not None
+
+    def context_keyword_calls(nodes: list[ast.AST]) -> list[ast.Call]:
+        calls: list[ast.Call] = []
+
+        for root in nodes:
+            for node in ast.walk(root):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "_context_keywords"
+                ):
+                    calls.append(node)
+
+        return calls
+
+    all_lexical_calls = context_keyword_calls(
+        [history]
+    )
+
+    semantic_path_calls = context_keyword_calls(
+        semantic_branch.body
+    )
+
+    fallback_path_calls = context_keyword_calls(
+        semantic_branch.orelse
+    )
+
+    assert all_lexical_calls
+    assert not semantic_path_calls
+    assert len(fallback_path_calls) == len(all_lexical_calls)
+
+
+
+
+def test_workspace_history_receives_semantic_relation() -> None:
+    tree = ast.parse(RESEARCH)
+
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(
+                node.func,
+                ast.Name,
+            )
+            and node.func.id
+            == "_conversation_history"
+        )
+    ]
+
+    assert len(calls) == 1
+
+    keyword_names = {
+        keyword.arg
+        for keyword in calls[0].keywords
+    }
+
+    assert "semantic_relation" in keyword_names

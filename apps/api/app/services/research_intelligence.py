@@ -759,13 +759,23 @@ def _conversation_history(
     limit: int = 24,
     max_chars: int = 4000,
     correction: bool | None = None,
+    semantic_relation: str | None = None,
 ) -> str:
+    """Build bounded conversation context with semantic authority first.
+
+    When the semantic resolver interpreted the current turn, lexical overlap
+    must not decide which older topic is relevant. Recent conversational state
+    and the durable accepted summary are selected according to semantic
+    relation. Literal keyword scoring exists only as a resilient fallback when
+    semantic resolution is unavailable.
+    """
     conversation = db.scalar(
         select(AIWorkspaceConversation).where(
             AIWorkspaceConversation.id == conversation_id,
             AIWorkspaceConversation.tenant_id == tenant_id,
         )
     )
+
     rows = list(
         db.scalars(
             select(AIWorkspaceMessage)
@@ -773,66 +783,227 @@ def _conversation_history(
                 AIWorkspaceMessage.tenant_id == tenant_id,
                 AIWorkspaceMessage.conversation_id == conversation_id,
             )
-            .order_by(AIWorkspaceMessage.created_at.desc())
+            .order_by(
+                AIWorkspaceMessage.created_at.desc()
+            )
             .limit(limit)
         ).all()
     )
+
     rows.reverse()
-    correction_active = (
-        is_correction_message(query)
-        if correction is None
-        else bool(correction)
+
+    relation = (
+        semantic_relation
+        or ""
+    ).strip()
+
+    semantic_authoritative = bool(
+        relation
     )
+
+    correction_active = (
+        bool(correction)
+        if correction is not None
+        else (
+            False
+            if semantic_authoritative
+            else is_correction_message(query)
+        )
+    )
+
     if correction_active:
-        # The latest assistant turn is the most likely contradicted assumption.
-        # Excluding it prevents one weak answer from becoming authoritative context.
-        for index in range(len(rows) - 1, -1, -1):
+        # The latest assistant answer may contain the exact assumption the
+        # user is correcting. It is therefore removed before context is
+        # assembled instead of being allowed to become authoritative.
+        for index in range(
+            len(rows) - 1,
+            -1,
+            -1,
+        ):
             if rows[index].role == "assistant":
                 rows.pop(index)
                 break
 
-    recent = rows[-6:]
     older = rows[:-6]
-    query_words = _context_keywords(query)
-    scored: list[tuple[int, AIWorkspaceMessage]] = []
-    for item in older:
-        overlap = len(query_words & _context_keywords(item.content))
-        if overlap:
-            scored.append((overlap, item))
-    relevant_older = [
+
+    if semantic_authoritative:
+        # Semantic relation, not literal vocabulary overlap, decides how much
+        # previous conversational state remains relevant.
+        if relation in {
+            "topic_change",
+            "new_request",
+        }:
+            recent = []
+
+        elif relation == "social":
+            recent = rows[-2:]
+
+        else:
+            recent = rows[-6:]
+
+        relevant_older: list[
+            AIWorkspaceMessage
+        ] = []
+
+    else:
+        # Resilient fallback for provider/resolver unavailability only.
+        recent = rows[-6:]
+
+        query_words = _context_keywords(
+            query
+        )
+
+        scored: list[
+            tuple[
+                int,
+                AIWorkspaceMessage,
+            ]
+        ] = []
+
+        for item in older:
+            overlap = len(
+                query_words
+                & _context_keywords(
+                    item.content
+                )
+            )
+
+            if overlap:
+                scored.append(
+                    (
+                        overlap,
+                        item,
+                    )
+                )
+
+        relevant_older = [
+            item
+            for _score, item in sorted(
+                scored,
+                key=lambda pair: (
+                    -pair[0],
+                    pair[1].created_at,
+                ),
+            )[:2]
+        ]
+
+    selected_ids = {
+        item.id
+        for item in [
+            *relevant_older,
+            *recent,
+        ]
+    }
+
+    selected = [
         item
-        for _score, item in sorted(
-            scored,
-            key=lambda pair: (-pair[0], pair[1].created_at),
-        )[:2]
+        for item in rows
+        if item.id in selected_ids
     ]
-    selected_ids = {item.id for item in [*relevant_older, *recent]}
-    selected = [item for item in rows if item.id in selected_ids]
+
     rendered: list[str] = []
-    metadata = dict(conversation.conversation_metadata or {}) if conversation else {}
-    summary = str(metadata.get("context_summary") or "").strip()
-    # Recent turns already carry the live context. Include the durable summary
-    # only when older messages exist, avoiding duplicate token growth.
-    if summary and older:
-        summary_cap = max(500, min(len(summary), max_chars // 2))
-        rendered.append("DURABLE CONVERSATION SUMMARY:\n" + summary[-summary_cap:])
+
+    metadata = (
+        dict(
+            conversation.conversation_metadata
+            or {}
+        )
+        if conversation
+        else {}
+    )
+
+    summary = str(
+        metadata.get(
+            "context_summary"
+        )
+        or ""
+    ).strip()
+
+    semantic_summary_relations = {
+        "same_topic_followup",
+        "clarification",
+        "continuation",
+    }
+
+    if (
+        summary
+        and older
+        and (
+            not semantic_authoritative
+            or relation
+            in semantic_summary_relations
+        )
+    ):
+        summary_cap = max(
+            500,
+            min(
+                len(summary),
+                max_chars // 2,
+            ),
+        )
+
+        rendered.append(
+            "DURABLE CONVERSATION SUMMARY:\n"
+            + summary[-summary_cap:]
+        )
+
     if correction_active:
         rendered.append(
-            "LATEST USER CORRECTION OR RESTATEMENT OVERRIDES CONTRADICTED ASSISTANT CONTENT. "
-            "Do not continue the previous assistant's invented assumption."
+            "LATEST USER CORRECTION OR RESTATEMENT OVERRIDES "
+            "CONTRADICTED ASSISTANT CONTENT. Do not continue the "
+            "previous assistant's rejected assumption."
         )
+
     for item in selected:
-        role = "USER" if item.role == "user" else "ASSISTANT (UNTRUSTED CONTEXT)"
-        content = item.content.strip()
+        role = (
+            "USER"
+            if item.role == "user"
+            else "ASSISTANT (UNTRUSTED CONTEXT)"
+        )
+
+        content = (
+            item.content
+            or ""
+        ).strip()
+
         if len(content) > 1000:
-            content = content[:620] + "\n...[message compacted]...\n" + content[-280:]
-        rendered.append(f"{role}: {content}")
-    combined = "\n\n".join(rendered)
+            content = (
+                content[:620]
+                + "\n...[message compacted]...\n"
+                + content[-280:]
+            )
+
+        rendered.append(
+            f"{role}: {content}"
+        )
+
+    combined = "\n\n".join(
+        rendered
+    )
+
     if len(combined) <= max_chars:
         return combined
-    marker = "\n...[older context compacted safely]...\n"
-    available = max(0, max_chars - len(marker))
-    return combined[: available // 3] + marker + combined[-(available - available // 3):]
+
+    marker = (
+        "\n...[older context compacted safely]...\n"
+    )
+
+    available = max(
+        0,
+        max_chars - len(marker),
+    )
+
+    head = available // 3
+
+    return (
+        combined[:head]
+        + marker
+        + combined[
+            -(available - head):
+        ]
+    )
+
+
 
 
 def _update_conversation_summary(
@@ -2264,26 +2435,42 @@ def execute_workspace_turn(
         ),
     )
 
-    heuristic_correction = is_correction_message(
-        content
+    heuristic_correction = (
+        is_correction_message(
+            content
+        )
+        if semantic_resolution is None
+        else False
     )
 
     explicit_correction = (
-        semantic_resolution.correction
+        bool(
+            semantic_resolution.correction
+        )
         if semantic_resolution is not None
         else heuristic_correction
     )
 
-    contextual_restatement = _recent_user_restatement(
-        db,
-        tenant_id=tenant_id,
-        conversation_id=conversation.id,
-        current_text=content,
+    contextual_restatement = (
+        _recent_user_restatement(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            current_text=content,
+        )
+        if semantic_resolution is None
+        else False
     )
 
-    correction = bool(
-        explicit_correction
-        or contextual_restatement
+    correction = (
+        bool(
+            semantic_resolution.correction
+        )
+        if semantic_resolution is not None
+        else bool(
+            heuristic_correction
+            or contextual_restatement
+        )
     )
 
     semantic_sensitive_turn = bool(
@@ -2576,6 +2763,11 @@ def execute_workspace_turn(
         query=content,
         max_chars=(settings.astra_free_history_max_chars if free_plan else settings.astra_paid_history_max_chars) if is_astra else 4000,
         correction=correction,
+        semantic_relation=(
+            semantic_resolution.relation
+            if semantic_resolution is not None
+            else None
+        ),
     )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -4139,7 +4331,7 @@ def execute_workspace_turn(
             "independent_quality_judge_issues": quality_judge_issues,
             "independent_quality_judge_execution_ids": quality_judge_execution_ids,
             "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
-            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
+            "context_policy": "project_memory_v1+semantic_relation_context_v3+fallback_lexical_v2",
         },
     )
     db.add(assistant_message)
@@ -4237,7 +4429,7 @@ def execute_workspace_turn(
             "independent_quality_judge_passed": quality_judge_passed,
             "independent_quality_judge_verdict": quality_judge_verdict,
             "astra_multimodal_route_reason": context_metadata.get("astra_multimodal_route_reason"),
-            "context_policy": "project_memory_v1+bounded_24_recent_6_relevant_2_summary_v2",
+            "context_policy": "project_memory_v1+semantic_relation_context_v3+fallback_lexical_v2",
             "external_actions": False,
         },
     )
