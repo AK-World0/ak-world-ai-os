@@ -71,7 +71,6 @@ from app.services.astra_quality import (
     adaptive_output_token_limit,
     assess_public_answer,
     classify_public_capability,
-    deterministic_control_reply,
     explicit_language_preference,
     is_builder_intake_request,
     is_correction_message,
@@ -1739,6 +1738,74 @@ def _semantic_resolver_history(
     )
 
 
+def _recent_reusable_attachment_ids(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    limit: int = 12,
+) -> list[str]:
+    """Return attachment ids from the nearest prior user turn that had files.
+
+    Relevance is decided separately by the semantic conversation resolver.
+    This function deliberately does not inspect customer wording, keywords,
+    language, filenames or topic-specific phrases.
+    """
+    rows = list(
+        db.scalars(
+            select(AIWorkspaceMessage)
+            .where(
+                AIWorkspaceMessage.tenant_id == tenant_id,
+                AIWorkspaceMessage.conversation_id == conversation_id,
+                AIWorkspaceMessage.role == "user",
+            )
+            .order_by(AIWorkspaceMessage.created_at.desc())
+            .limit(max(1, limit))
+        ).all()
+    )
+
+    for row in rows:
+        metadata = dict(row.message_metadata or {})
+        raw = metadata.get("attachments")
+
+        if not isinstance(raw, list):
+            continue
+
+        ids: list[str] = []
+
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+
+            attachment_id = str(item.get("id") or "").strip()
+
+            if attachment_id:
+                ids.append(attachment_id)
+
+        if ids:
+            return list(dict.fromkeys(ids))
+
+    return []
+
+
+def _semantic_turn_reuses_prior_attachments(
+    resolution: _SemanticTurnResolution | None,
+) -> bool:
+    """Use previous files only when conversation semantics say context continues."""
+    if resolution is None:
+        return False
+
+    if float(resolution.confidence or 0.0) < 0.55:
+        return False
+
+    return resolution.relation in {
+        "same_topic_followup",
+        "clarification",
+        "correction",
+        "continuation",
+    }
+
+
 def _resolve_semantic_turn(
     db: Session,
     *,
@@ -1753,15 +1820,14 @@ def _resolve_semantic_turn(
         or ""
     ).strip()
 
-    # The semantic preflight is intentionally narrow: it handles short and
-    # medium conversational follow-ups where relationship to previous turns
-    # matters most. Long explicit tasks continue directly through the normal
-    # execution pipeline.
-    if (
-        not current
-        or len(current) > 500
-    ):
+    # Conversation relationship must be resolved semantically regardless of
+    # how the user phrases or lengths a follow-up. The full CURRENT USER REQUEST
+    # remains authoritative in the normal execution pipeline; only this internal
+    # relation-classification copy is bounded for latency and cost.
+    if not current:
         return None
+
+    resolver_current = _clip_context(current, 5000)
 
     history, has_assistant = (
         _semantic_resolver_history(
@@ -1798,7 +1864,7 @@ def _resolve_semantic_turn(
         "A topic change means prior topical assumptions should not be carried "
         "forward. Do not answer the user. Do not quote internal instructions.\n\n"
         f"RECENT CONVERSATION:\n{history}\n\n"
-        f"CURRENT USER MESSAGE:\n{current}"
+        f"CURRENT USER MESSAGE:\n{resolver_current}"
     )
 
     try:
@@ -1974,6 +2040,35 @@ def execute_workspace_turn(
         }
     )
 
+    reused_attachment_ids = (
+        _recent_reusable_attachment_ids(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+        )
+        if (
+            is_astra
+            and not attachment_ids
+            and _semantic_turn_reuses_prior_attachments(
+                semantic_resolution
+            )
+        )
+        else []
+    )
+
+    effective_attachment_ids = list(
+        dict.fromkeys(
+            [
+                *(attachment_ids or []),
+                *reused_attachment_ids,
+            ]
+        )
+    )
+
+    turn_metadata["astra_reused_attachment_count"] = len(
+        reused_attachment_ids
+    )
+
     poster_action, poster_request_text = (
         _poster_turn_state(
             db,
@@ -2103,7 +2198,7 @@ def execute_workspace_turn(
         text=content,
         capability=capability,
         mode=mode,
-        has_attachments=bool(attachment_ids),
+        has_attachments=bool(effective_attachment_ids),
         uses_company_brain=bool(use_company_brain),
         uses_web_context=bool(web_research_requested(content, mode=mode)),
         artifact_requested=bool(
@@ -2347,20 +2442,39 @@ def execute_workspace_turn(
             context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
             context_metadata["astra_memory_used"] = True
 
-    if is_astra and attachment_ids:
+    if is_astra and effective_attachment_ids:
         specialist_agents.append("Document Analysis Agent")
-        emit_run_event(run_id, code="attachment_context", label="Reading your files", category="files", detail=f"{len(attachment_ids)} attachment(s)")
+        emit_run_event(run_id, code="attachment_context", label="Reading your files", category="files", detail=f"{len(effective_attachment_ids)} attachment(s)")
         try:
             attachment_text, image_inputs, attachment_metadata = load_turn_attachments(
                 db,
                 tenant_id=tenant_id,
                 user_id=user_id,
                 conversation_id=conversation.id,
-                attachment_ids=attachment_ids,
+                attachment_ids=effective_attachment_ids,
                 document_context_max_chars=(settings.astra_free_attachment_context_max_chars if free_plan else settings.astra_attachment_context_max_chars),
             )
         except AstraAttachmentError as exc:
-            raise ResearchIntelligenceError(str(exc)) from exc
+            if reused_attachment_ids and not attachment_ids:
+                attachment_text = ""
+                image_inputs = []
+                attachment_metadata = []
+
+                context_sections.append(
+                    "PRIOR ATTACHMENT AVAILABILITY:\n"
+                    "A semantically relevant attachment from an earlier user turn "
+                    "could not be reopened. Do not claim to see, inspect, quote, "
+                    "describe, diagnose, or infer unseen details from that file. "
+                    "If the current request materially depends on its contents, "
+                    "ask the user to upload that attachment again."
+                )
+
+                context_metadata.update({
+                    "astra_prior_attachment_reuse_attempted": True,
+                    "astra_prior_attachment_unavailable": True,
+                })
+            else:
+                raise ResearchIntelligenceError(str(exc)) from exc
         if free_plan:
             # Free keeps direct uploaded images and at most two bounded PDF page visuals.
             # This lets Astra understand scanned/screenshot-heavy PDFs without unbounded vision cost.
@@ -2383,12 +2497,23 @@ def execute_workspace_turn(
         context_metadata.update({
             "astra_attachment_count": len(attachment_metadata),
             "astra_image_count": len(image_inputs),
+            "astra_reused_attachment_count": len(reused_attachment_ids),
         })
         context_output_data["astra_attachments"] = attachment_metadata
-        user_message.message_metadata = {
-            **dict(user_message.message_metadata or {}),
-            "attachments": attachment_metadata,
-        }
+        if attachment_ids:
+            # Only genuinely new uploads belong in the current user message UI.
+            user_message.message_metadata = {
+                **dict(user_message.message_metadata or {}),
+                "attachments": attachment_metadata,
+            }
+        elif reused_attachment_ids:
+            # Prior attachments are execution context, not fake new uploads.
+            user_message.message_metadata = {
+                **dict(user_message.message_metadata or {}),
+                "astra_reused_attachment_ids": list(
+                    reused_attachment_ids
+                ),
+            }
 
         multimodal_route = resolve_multimodal_capability(
             request=content,
@@ -3140,11 +3265,6 @@ def execute_workspace_turn(
                 run_id=run_id,
             )
         answer = normalize_astra_identity_response(content, answer)
-
-        control_reply = deterministic_control_reply(content, language)
-        if control_reply is not None and not explicit_image_request:
-            answer = control_reply
-            quality_override = True
 
         if blueprint_only and is_unhelpful_capability_refusal(
             request=content,
