@@ -23,7 +23,12 @@ from app.models import (
     ResearchSession,
     ResearchSource,
 )
-from app.services.astra_attachments import AstraAttachmentError, current_plan_code, load_turn_attachments
+from app.services.astra_attachments import (
+    AstraAttachmentError,
+    current_plan_code,
+    load_turn_attachments,
+    peek_turn_attachment_facts,
+)
 from app.services.astra_identity import ASTRA_IDENTITY_INSTRUCTION, astra_mode_instruction, normalize_astra_identity_response
 from app.services.astra_image_generation import (
     AstraImageGenerationError,
@@ -334,6 +339,173 @@ def _poster_turn_state(
         content,
         [item.content for item in rows],
         metadata_requested=metadata_requested,
+    )
+
+def _semantic_image_turn_state(
+    db: Session,
+    *,
+    tenant_id: str,
+    conversation_id: str,
+    current_text: str,
+    resolution: _SemanticTurnResolution | None,
+    has_current_attachments: bool,
+) -> tuple[str, str] | None:
+    """
+    Translate semantic visual intent onto the existing safe image workflow.
+
+    Lexical poster/image parsing remains available only when semantic resolution
+    is unavailable or non-decisive.
+    """
+
+    if (
+        resolution is None
+        or float(
+            resolution.confidence
+            or 0.0
+        )
+        < 0.60
+    ):
+        return None
+
+    if resolution.artifact_kind not in {
+        "image",
+        "mixed",
+    }:
+        return None
+
+    action = (
+        resolution.media_action
+        or "none"
+    )
+
+    if action == "none":
+        return None
+
+    if action in {
+        "analyze",
+        "compare",
+        "extract",
+        "summarize",
+    }:
+        return (
+            "none",
+            "",
+        )
+
+    if action == "wait":
+        return (
+            "wait",
+            "",
+        )
+
+    current = " ".join(
+        (
+            current_text
+            or ""
+        ).split()
+    ).strip()
+
+    if action == "generate":
+        if not resolution.media_details_sufficient:
+            return (
+                "collect_details",
+                "",
+            )
+
+        return (
+            "generate",
+            current,
+        )
+
+    if action != "revise":
+        return None
+
+    if has_current_attachments:
+        if not resolution.media_details_sufficient:
+            return (
+                "collect_revision",
+                "",
+            )
+
+        return (
+            "generate",
+            current,
+        )
+
+    rows = list(
+        db.scalars(
+            select(
+                AIWorkspaceMessage
+            )
+            .where(
+                AIWorkspaceMessage.tenant_id
+                == tenant_id,
+                AIWorkspaceMessage.conversation_id
+                == conversation_id,
+                AIWorkspaceMessage.role
+                == "user",
+            )
+            .order_by(
+                AIWorkspaceMessage.created_at.desc()
+            )
+            .limit(
+                24
+            )
+        ).all()
+    )
+
+    prior_brief = ""
+
+    for row in rows:
+        metadata = dict(
+            row.message_metadata
+            or {}
+        )
+
+        if (
+            metadata.get(
+                "image_generation_requested"
+            )
+            or metadata.get(
+                "poster_action"
+            )
+            in {
+                "generate",
+                "collect_details",
+                "collect_revision",
+            }
+        ):
+            prior_brief = " ".join(
+                str(
+                    row.content
+                    or ""
+                ).split()
+            ).strip()
+
+            if prior_brief:
+                break
+
+    if not prior_brief:
+        return (
+            "collect_details",
+            "",
+        )
+
+    if not resolution.media_details_sufficient:
+        return (
+            "collect_revision",
+            prior_brief,
+        )
+
+    return (
+        "generate",
+        (
+            f"{prior_brief}\n\n"
+            f"LATEST REVISION INSTRUCTION: {current}. "
+            "Apply the current revision while preserving relevant prior "
+            "creative requirements. Never turn complaint/meta-conversation "
+            "text into visible asset copy."
+        ),
     )
 
 
@@ -1712,11 +1884,19 @@ class _SemanticTurnResolution:
     response_style: str = ""
     preserve_code_switching: bool = False
 
-    # Finite INTERNAL runtime domains, not customer phrase classes.
+    # Finite INTERNAL execution domains, never finite customer wording.
     capability: str = "auto"
     response_depth: str = "auto"
     needs_external_evidence: bool = False
     builder_intake: bool = False
+
+    # Open-world media/grounding semantics mapped onto finite runtime actions.
+    media_action: str = "none"
+    artifact_kind: str = "auto"
+    grounding_required: bool = False
+    visual_grounding_required: bool = False
+    reuse_previous_artifact: bool = False
+    media_details_sufficient: bool = False
 
 
 
@@ -1885,20 +2065,44 @@ def _parse_semantic_turn_resolution(
     }:
         response_depth = "auto"
 
-    needs_external_evidence = boolean(
+    media_action = descriptor(
         payload.get(
-            "needs_external_evidence"
-        )
-    )
+            "media_action"
+        ),
+        maximum=32,
+        default="none",
+    ).casefold()
 
-    if capability == "research":
-        needs_external_evidence = True
+    if media_action not in {
+        "none",
+        "analyze",
+        "generate",
+        "revise",
+        "compare",
+        "extract",
+        "summarize",
+        "wait",
+    }:
+        media_action = "none"
 
-    builder_intake = boolean(
+    artifact_kind = descriptor(
         payload.get(
-            "builder_intake"
-        )
-    )
+            "artifact_kind"
+        ),
+        maximum=32,
+        default="auto",
+    ).casefold()
+
+    if artifact_kind not in {
+        "auto",
+        "none",
+        "image",
+        "document",
+        "code",
+        "website",
+        "mixed",
+    }:
+        artifact_kind = "auto"
 
     correction = boolean(
         payload.get(
@@ -1909,6 +2113,42 @@ def _parse_semantic_turn_resolution(
     use_previous_assistant = boolean(
         payload.get(
             "use_previous_assistant"
+        )
+    )
+
+    needs_external_evidence = boolean(
+        payload.get(
+            "needs_external_evidence"
+        )
+    )
+
+    builder_intake = boolean(
+        payload.get(
+            "builder_intake"
+        )
+    )
+
+    grounding_required = boolean(
+        payload.get(
+            "grounding_required"
+        )
+    )
+
+    visual_grounding_required = boolean(
+        payload.get(
+            "visual_grounding_required"
+        )
+    )
+
+    reuse_previous_artifact = boolean(
+        payload.get(
+            "reuse_previous_artifact"
+        )
+    )
+
+    media_details_sufficient = boolean(
+        payload.get(
+            "media_details_sufficient"
         )
     )
 
@@ -1956,6 +2196,12 @@ def _parse_semantic_turn_resolution(
         response_depth=response_depth,
         needs_external_evidence=needs_external_evidence,
         builder_intake=builder_intake,
+        media_action=media_action,
+        artifact_kind=artifact_kind,
+        grounding_required=grounding_required,
+        visual_grounding_required=visual_grounding_required,
+        reuse_previous_artifact=reuse_previous_artifact,
+        media_details_sufficient=media_details_sufficient,
     )
 
 
@@ -2359,12 +2605,19 @@ def _select_relevant_prior_attachment_ids(
 def _semantic_turn_reuses_prior_attachments(
     resolution: _SemanticTurnResolution | None,
 ) -> bool:
-    """Use previous files only when conversation semantics say context continues."""
+    """Reuse prior files only when conversation semantics require them."""
+
     if resolution is None:
         return False
 
-    if float(resolution.confidence or 0.0) < 0.55:
+    if float(
+        resolution.confidence
+        or 0.0
+    ) < 0.55:
         return False
+
+    if resolution.reuse_previous_artifact:
+        return True
 
     return resolution.relation in {
         "same_topic_followup",
@@ -2382,6 +2635,7 @@ def _resolve_semantic_turn(
     conversation: AIWorkspaceConversation,
     content: str,
     idempotency_key: str | None,
+    attachment_facts: list[dict[str, Any]] | None = None,
 ) -> _SemanticTurnResolution | None:
     current = (
         content
@@ -2409,12 +2663,70 @@ def _resolve_semantic_turn(
             "(no prior conversational context)"
         )
 
+    safe_attachment_facts = []
+
+    for item in (
+        attachment_facts
+        or []
+    )[:10]:
+        if not isinstance(
+            item,
+            dict,
+        ):
+            continue
+
+        safe_attachment_facts.append({
+            "kind": str(
+                item.get(
+                    "kind"
+                )
+                or "unknown"
+            )[:32],
+            "content_type": str(
+                item.get(
+                    "content_type"
+                )
+                or ""
+            )[:120],
+            "byte_size": max(
+                0,
+                int(
+                    item.get(
+                        "byte_size"
+                    )
+                    or 0
+                ),
+            ),
+            "current_upload": bool(
+                item.get(
+                    "current_upload"
+                )
+            ),
+        })
+
+    attachment_fact_text = (
+        json.dumps(
+            safe_attachment_facts,
+            ensure_ascii=False,
+            separators=(
+                ",",
+                ":",
+            ),
+        )
+        if safe_attachment_facts
+        else "[]"
+    )
+
     resolver_input = (
         "Interpret the CURRENT USER MESSAGE semantically. The user may use "
         "any human language or script, mixed languages, transliteration, "
         "code-switching, slang, shorthand, dialect, phonetic spelling, "
         "informal grammar or typing mistakes. Infer meaning rather than "
         "matching trigger words or memorized customer phrases.\n\n"
+
+        "CURRENT ATTACHMENT FACTS contain structural metadata only. They tell "
+        "you what kind of current file exists, never what the file contains. "
+        "Never infer visual, textual or code contents from these facts.\n\n"
 
         "Return exactly one compact JSON object with these fields:\n"
 
@@ -2426,36 +2738,55 @@ def _resolve_semantic_turn(
         'language: legacy hint only; one of "roman_ur", "ur", "hi", "en", '
         '"auto". Use auto when the legacy hint cannot represent the language.\n'
 
-        "response_language: open-world description of the reply language; "
-        "same_as_user unless another language was requested.\n"
+        "response_language: open-world description of reply language; "
+        "same_as_user unless another language was semantically requested.\n"
 
         "response_script: open-world description of reply script or "
         "transliteration; same_as_user unless another was requested.\n"
 
         "response_style: short semantic description of requested tone, "
-        "formality, brevity, depth or formatting; empty when absent.\n"
+        "formality, depth and presentation style; empty when absent.\n"
 
         "preserve_code_switching: boolean\n"
 
-        "capability: internal TEXT task domain only; one of auto, chat, "
-        "research, software_builder, website_builder, company_ops. Infer the "
-        "actual requested outcome rather than spotting domain words. Use "
-        "research when current/source-backed external evidence is genuinely "
-        "required; software_builder for coding/software implementation; "
-        "website_builder for website implementation/design work; company_ops "
-        "for substantive company/business operational work; chat for ordinary "
-        "conversation, explanation or advice; auto when genuinely uncertain.\n"
+        "capability: internal text-task domain only; one of auto, chat, "
+        "research, software_builder, website_builder, company_ops. Determine "
+        "this from the requested outcome, not keyword presence. Research may "
+        "use supplied attachment evidence without automatically requiring web "
+        "access.\n"
 
         "response_depth: one of auto, concise, standard, detailed. Infer the "
-        "depth actually required by the requested outcome; message length "
-        "alone is not authority.\n"
+        "depth needed to satisfy the outcome; message length is not authority.\n"
 
-        "needs_external_evidence: boolean; true when correctness materially "
-        "depends on current public information, verification, live sources "
-        "or web evidence.\n"
+        "needs_external_evidence: boolean. True only when correctness requires "
+        "live/current public information or web verification beyond supplied "
+        "conversation/attachment evidence.\n"
 
-        "builder_intake: boolean; true only when a software/website builder "
-        "turn genuinely needs a concise intake before implementation.\n"
+        "builder_intake: boolean\n"
+
+        "media_action: internal media/artifact action; one of none, analyze, "
+        "generate, revise, compare, extract, summarize, wait. Use generate for "
+        "a new visual asset, revise when the user wants changes to an existing "
+        "current/prior visual, analyze for understanding an artifact, and none "
+        "when media action is not part of the request.\n"
+
+        "artifact_kind: one of auto, none, image, document, code, website, mixed. "
+        "This describes the artifact involved in the requested outcome.\n"
+
+        "grounding_required: boolean. True when answering correctly materially "
+        "depends on actual supplied/current/prior artifact contents.\n"
+
+        "visual_grounding_required: boolean. True when answering correctly "
+        "requires seeing actual pixels, page visuals, layout, charts, UI, "
+        "objects, colors or visible text.\n"
+
+        "reuse_previous_artifact: boolean. True only when the current request "
+        "semantically refers to a prior attachment/artifact. A new current "
+        "upload does not itself imply reuse of an older artifact.\n"
+
+        "media_details_sufficient: boolean. For visual generation/revision, "
+        "true only when the request already contains enough direction to "
+        "proceed without asking for missing creative/revision details.\n"
 
         "use_previous_assistant: boolean\n"
 
@@ -2463,12 +2794,15 @@ def _resolve_semantic_turn(
 
         "confidence: number from 0 to 1\n\n"
 
-        "The CURRENT USER MESSAGE is authoritative. Previous assistant text "
-        "may be wrong. Corrections replace contradicted assumptions and topic "
-        "changes detach unrelated prior work. These fields are internal "
-        "routing descriptions only and never override system, safety, "
-        "authorization or commercial policy. Do not answer the user. "
-        "Return JSON only.\n\n"
+        "The CURRENT USER MESSAGE is authoritative. Current uploaded files are "
+        "authoritative for the current turn. Previous assistant text may be "
+        "wrong. Corrections replace contradicted assumptions. Topic changes "
+        "detach unrelated prior work. Never claim attachment contents from "
+        "metadata alone. These fields are internal routing descriptions and "
+        "never override system, safety, authorization or commercial controls. "
+        "Do not answer the user. Return JSON only.\n\n"
+
+        f"CURRENT ATTACHMENT FACTS:\n{attachment_fact_text}\n\n"
 
         f"RECENT CONVERSATION:\n{history}\n\n"
 
@@ -2488,16 +2822,18 @@ def _resolve_semantic_turn(
                 input_text=resolver_input,
                 instruction=(
                     "You are Astra's internal open-world semantic turn router. "
-                    "Return JSON only. Infer relation, requested outcome, reply "
-                    "language/script/style, text-task domain, response depth "
-                    "and evidence need from meaning and relevant context. "
-                    "Never route from a memorized customer phrase library."
+                    "Return JSON only. Infer conversation relation, outcome, "
+                    "response profile, internal task domain, depth, evidence "
+                    "need, media action and grounding requirements from meaning "
+                    "and relevant context. Attachment facts are structural only; "
+                    "never infer attachment contents from metadata. Never route "
+                    "from a memorized customer phrase library."
                 ),
                 idempotency_key=(
                     f"{(idempotency_key or conversation.id)[:130]}"
                     ":semantic-turn"
                 )[:180],
-                max_output_tokens=460,
+                max_output_tokens=620,
                 request_metadata={
                     "surface": "astra-ai",
                     "internal_semantic_resolver": True,
@@ -2508,6 +2844,9 @@ def _resolve_semantic_turn(
                     "astra_route_profile_override": "fast",
                     "astra_fast_lane_turn_started_monotonic": (
                         time.monotonic()
+                    ),
+                    "semantic_attachment_fact_count": len(
+                        safe_attachment_facts
                     ),
                 },
                 stream_callback=None,
@@ -2589,6 +2928,32 @@ def execute_workspace_turn(
     # context-dependent general conversation. A clearly standalone research,
     # business, coding, image, voice, website or attachment request goes
     # directly to its normal answer path instead of paying an extra inference.
+    current_attachment_facts: list[dict[str, Any]] = []
+
+    if (
+        is_astra
+        and attachment_ids
+    ):
+        try:
+            current_attachment_facts = (
+                peek_turn_attachment_facts(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    conversation_id=conversation.id,
+                    attachment_ids=list(
+                        attachment_ids
+                    ),
+                )
+            )
+
+        except AstraAttachmentError as exc:
+            raise ResearchIntelligenceError(
+                str(
+                    exc
+                )
+            ) from exc
+
     semantic_resolution = (
         _resolve_semantic_turn(
             db,
@@ -2597,6 +2962,7 @@ def execute_workspace_turn(
             conversation=conversation,
             content=content,
             idempotency_key=idempotency_key,
+            attachment_facts=current_attachment_facts,
         )
         if (
             is_astra
@@ -2607,9 +2973,18 @@ def execute_workspace_turn(
                 "smart_think",
                 "smart_pro",
             }
-            and not attachment_ids
         )
         else None
+    )
+
+    semantic_grounding_required = bool(
+        semantic_resolution is not None
+        and semantic_resolution.grounding_required
+    )
+
+    semantic_visual_grounding_required = bool(
+        semantic_resolution is not None
+        and semantic_resolution.visual_grounding_required
     )
 
     semantic_capability = (
@@ -2698,8 +3073,11 @@ def execute_workspace_turn(
             idempotency_key=idempotency_key,
         )
         if (
-            is_astra
-            and not attachment_ids
+            not attachment_ids
+            or (
+                semantic_resolution is not None
+                and semantic_resolution.reuse_previous_artifact
+            )
         )
         else []
     )
@@ -2717,16 +3095,39 @@ def execute_workspace_turn(
         reused_attachment_ids
     )
 
+    semantic_image_state = (
+        None
+        if bool(
+            turn_metadata.get(
+                "image_generation_requested"
+            )
+        )
+        else _semantic_image_turn_state(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            current_text=content,
+            resolution=semantic_resolution,
+            has_current_attachments=bool(
+                attachment_ids
+            ),
+        )
+    )
+
     poster_action, poster_request_text = (
-        _poster_turn_state(
+        semantic_image_state
+        if semantic_image_state is not None
+        else _poster_turn_state(
             db,
             tenant_id=tenant_id,
             conversation_id=conversation.id,
             content=content,
-            metadata_requested=bool(turn_metadata.get("image_generation_requested")),
+            metadata_requested=bool(
+                turn_metadata.get(
+                    "image_generation_requested"
+                )
+            ),
         )
-        if is_astra
-        else ("none", "")
     )
     explicit_image_request = bool(is_astra and poster_action != "none")
     poster_details_needed = poster_action in {"wait", "collect_details", "collect_revision"}
@@ -2835,7 +3236,6 @@ def execute_workspace_turn(
         or mode_family(
             mode
         ) == "research"
-        or capability == "research"
         or (
             semantic_resolution is not None
             and semantic_resolution.needs_external_evidence
@@ -3019,6 +3419,31 @@ def execute_workspace_turn(
             if semantic_resolution is not None
             else None
         ),
+        "astra_semantic_media_action": (
+            semantic_resolution.media_action
+            if semantic_resolution is not None
+            else None
+        ),
+        "astra_semantic_artifact_kind": (
+            semantic_resolution.artifact_kind
+            if semantic_resolution is not None
+            else None
+        ),
+        "astra_semantic_grounding_required": semantic_grounding_required,
+        "astra_semantic_visual_grounding_required": semantic_visual_grounding_required,
+        "astra_semantic_reuse_previous_artifact": (
+            semantic_resolution.reuse_previous_artifact
+            if semantic_resolution is not None
+            else False
+        ),
+        "astra_semantic_media_details_sufficient": (
+            semantic_resolution.media_details_sufficient
+            if semantic_resolution is not None
+            else False
+        ),
+        "astra_semantic_current_attachment_fact_count": len(
+            current_attachment_facts
+        ),
         "astra_quality_mode": quality_mode,
         "astra_lightweight_conversation": lightweight_turn,
         "astra_builder_intake": builder_intake_turn,
@@ -3094,8 +3519,18 @@ def execute_workspace_turn(
             f"relation={semantic_resolution.relation}; "
             f"correction={semantic_resolution.correction}; "
             f"use_previous_assistant={semantic_resolution.use_previous_assistant}; "
+            f"capability={semantic_resolution.capability}; "
+            f"response_depth={semantic_resolution.response_depth}; "
+            f"needs_external_evidence={semantic_resolution.needs_external_evidence}; "
+            f"builder_intake={semantic_resolution.builder_intake}; "
+            f"media_action={semantic_resolution.media_action}; "
+            f"artifact_kind={semantic_resolution.artifact_kind}; "
+            f"grounding_required={semantic_resolution.grounding_required}; "
+            f"visual_grounding_required={semantic_resolution.visual_grounding_required}; "
+            f"reuse_previous_artifact={semantic_resolution.reuse_previous_artifact}; "
             f"intent={semantic_resolution.intent_summary or 'infer directly from the current message'}. "
-            "Use this only as a semantic aid; the CURRENT USER REQUEST remains authoritative.\n\n"
+            "Use this only as a semantic aid; the CURRENT USER REQUEST and actual "
+            "loaded evidence remain authoritative.\n\n"
         )
 
     input_text = (
@@ -3244,11 +3679,57 @@ def execute_workspace_turn(
                 ),
             }
 
+        context_metadata.update({
+            "astra_semantic_grounding_required": semantic_grounding_required,
+            "astra_semantic_visual_grounding_required": semantic_visual_grounding_required,
+            "astra_visual_grounding_available": bool(
+                image_inputs
+            ),
+        })
+
+        if (
+            semantic_grounding_required
+            and not attachment_text
+            and not image_inputs
+        ):
+            context_sections.append(
+                "ATTACHMENT GROUNDING STATUS:\n"
+                "The current request depends on attachment contents, but no extracted "
+                "text or visual evidence is available. Do not infer or fabricate file "
+                "contents. State the limitation and request a usable re-upload if the "
+                "missing evidence is necessary."
+            )
+
+        if (
+            semantic_visual_grounding_required
+            and not image_inputs
+        ):
+            context_sections.append(
+                "VISUAL GROUNDING STATUS:\n"
+                "The current request requires actual visual evidence, but no image/page "
+                "visual bytes are available to the model. Do not claim to see colors, "
+                "layout, objects, charts, UI, screenshots or visible text. Ask for the "
+                "relevant visual/file to be uploaded again when necessary."
+            )
+
         multimodal_route = resolve_multimodal_capability(
             request=content,
             initial_capability=capability,
             attachment_metadata=attachment_metadata,
             image_generation_requested=image_generation_requested,
+            semantic_capability=(
+                semantic_resolution.capability
+                if semantic_resolution is not None
+                else None
+            ),
+            semantic_media_action=(
+                semantic_resolution.media_action
+                if semantic_resolution is not None
+                else None
+            ),
+            semantic_authoritative=(
+                semantic_resolution is not None
+            ),
         )
         if multimodal_route.capability != capability:
             capability = multimodal_route.capability
@@ -3612,7 +4093,7 @@ def execute_workspace_turn(
             + builder_intake_instruction
                     + conversation_repair_instruction
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
-            + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs)) if is_astra else "")
+            + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs), grounding_required=semantic_grounding_required, visual_grounding_required=semantic_visual_grounding_required) if is_astra else "")
             + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
             + (render_plan_instruction(quality_plan) + " " if include_specialist_plan else "")
             + "Answer the current request directly and preserve continuity only where it remains consistent with the latest user message. "

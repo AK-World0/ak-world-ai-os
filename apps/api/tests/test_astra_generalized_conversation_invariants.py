@@ -861,29 +861,50 @@ def test_gci5_semantic_task_profile_parser() -> None:
         "builder_intake": False,
     }
 
-    result = _parse_semantic_turn_resolution(
+    resolved = _parse_semantic_turn_resolution(
         json.dumps(
             payload
         )
     )
 
-    assert result is not None
-    assert result.capability == "research"
-    assert result.response_depth == "detailed"
-    assert result.needs_external_evidence is True
+    assert resolved is not None
+    assert resolved.capability == "research"
+    assert resolved.response_depth == "detailed"
+
+    # Research over supplied/private evidence does not imply a web request.
+    assert (
+        resolved.needs_external_evidence
+        is False
+    )
+
+    payload[
+        "needs_external_evidence"
+    ] = True
+
+    external = _parse_semantic_turn_resolution(
+        json.dumps(
+            payload
+        )
+    )
+
+    assert external is not None
+    assert (
+        external.needs_external_evidence
+        is True
+    )
 
     payload[
         "capability"
     ] = "opaque-runtime-domain"
 
-    fallback = _parse_semantic_turn_resolution(
+    unknown = _parse_semantic_turn_resolution(
         json.dumps(
             payload
         )
     )
 
-    assert fallback is not None
-    assert fallback.capability == "auto"
+    assert unknown is not None
+    assert unknown.capability == "auto"
 
 
 def test_gci5_first_turn_has_semantic_routing() -> None:
@@ -1288,3 +1309,581 @@ def test_gci5_multimodal_source_project_write_is_preserved() -> None:
         and node.value.value is True
         for node in writes
     )
+
+
+
+# GCI6 unified semantic media and grounding invariants
+
+def test_gci6_semantic_profile_carries_media_and_grounding_state() -> None:
+    import json
+
+    from app.services.research_intelligence import (
+        _parse_semantic_turn_resolution,
+    )
+
+    payload = {
+        "relation": "continuation",
+        "correction": False,
+        "language": "auto",
+        "use_previous_assistant": False,
+        "intent_summary": "opaque visual outcome",
+        "confidence": 0.95,
+        "response_language": "same_as_user",
+        "response_script": "same_as_user",
+        "response_style": "opaque-style",
+        "preserve_code_switching": True,
+        "capability": "chat",
+        "response_depth": "standard",
+        "needs_external_evidence": False,
+        "builder_intake": False,
+        "media_action": "analyze",
+        "artifact_kind": "image",
+        "grounding_required": True,
+        "visual_grounding_required": True,
+        "reuse_previous_artifact": True,
+        "media_details_sufficient": False,
+    }
+
+    result = _parse_semantic_turn_resolution(
+        json.dumps(
+            payload
+        )
+    )
+
+    assert result is not None
+    assert result.media_action == "analyze"
+    assert result.artifact_kind == "image"
+    assert result.grounding_required is True
+    assert result.visual_grounding_required is True
+    assert result.reuse_previous_artifact is True
+
+
+def test_gci6_current_attachment_preflight_reads_no_binary_or_contents() -> None:
+    import ast
+    import inspect
+
+    from app.services.astra_attachments import (
+        peek_turn_attachment_facts,
+    )
+
+    source = inspect.getsource(
+        peek_turn_attachment_facts
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(
+            node,
+            ast.FunctionDef,
+        )
+    )
+
+    # Structural preflight may inspect metadata but must never read binary
+    # object storage or extracted attachment contents.
+    forbidden_reads = {
+        "get_bytes",
+        "extracted_text",
+    }
+
+    observed_attributes = {
+        node.attr
+        for node in ast.walk(
+            fn
+        )
+        if isinstance(
+            node,
+            ast.Attribute,
+        )
+    }
+
+    assert forbidden_reads.isdisjoint(
+        observed_attributes
+    )
+
+    # Prove mutation semantically from AST targets instead of brittle source
+    # substrings such as ".status =" which also match ".status ==".
+    attribute_mutations = []
+
+    for statement in ast.walk(
+        fn
+    ):
+        targets = []
+
+        if isinstance(
+            statement,
+            ast.Assign,
+        ):
+            targets.extend(
+                statement.targets
+            )
+
+        elif isinstance(
+            statement,
+            ast.AnnAssign,
+        ):
+            targets.append(
+                statement.target
+            )
+
+        elif isinstance(
+            statement,
+            ast.AugAssign,
+        ):
+            targets.append(
+                statement.target
+            )
+
+        elif isinstance(
+            statement,
+            ast.NamedExpr,
+        ):
+            targets.append(
+                statement.target
+            )
+
+        for target in targets:
+            attribute_mutations.extend(
+                item
+                for item in ast.walk(
+                    target
+                )
+                if isinstance(
+                    item,
+                    ast.Attribute,
+                )
+            )
+
+    assert not attribute_mutations
+
+    # Also forbid explicit ORM mutation/commit operations in this preflight.
+    mutation_calls = {
+        node.func.attr
+        for node in ast.walk(
+            fn
+        )
+        if (
+            isinstance(
+                node,
+                ast.Call,
+            )
+            and isinstance(
+                node.func,
+                ast.Attribute,
+            )
+            and node.func.attr
+            in {
+                "add",
+                "add_all",
+                "delete",
+                "flush",
+                "commit",
+                "merge",
+            }
+        )
+    }
+
+    assert not mutation_calls
+
+    assert '"kind"' in source
+    assert '"content_type"' in source
+    assert '"byte_size"' in source
+    assert '"current_upload"' in source
+
+
+def test_gci6_attachment_turns_use_semantic_preflight() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    semantic = next(
+        node
+        for node in ast.walk(
+            tree
+        )
+        if (
+            isinstance(
+                node,
+                ast.Assign,
+            )
+            and any(
+                isinstance(
+                    target,
+                    ast.Name,
+                )
+                and target.id
+                == "semantic_resolution"
+                for target in node.targets
+            )
+        )
+    )
+
+    statement = ast.get_source_segment(
+        source,
+        semantic,
+    )
+
+    assert statement is not None
+    assert "and not attachment_ids" not in statement
+    assert "attachment_facts=current_attachment_facts" in statement
+
+    assert (
+        "peek_turn_attachment_facts"
+        in source
+    )
+
+
+def test_gci6_current_upload_blocks_stale_prior_reuse_by_default() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    assignment = next(
+        node
+        for node in ast.walk(
+            tree
+        )
+        if (
+            isinstance(
+                node,
+                ast.Assign,
+            )
+            and any(
+                isinstance(
+                    target,
+                    ast.Name,
+                )
+                and target.id
+                == "reused_attachment_ids"
+                for target in node.targets
+            )
+        )
+    )
+
+    statement = ast.get_source_segment(
+        source,
+        assignment,
+    )
+
+    assert statement is not None
+    assert "not attachment_ids" in statement
+    assert (
+        "semantic_resolution.reuse_previous_artifact"
+        in statement
+    )
+
+
+def test_gci6_multimodal_router_accepts_semantic_authority() -> None:
+    from app.services.astra_experience_intelligence import (
+        resolve_multimodal_capability,
+    )
+
+    metadata = [{
+        "filename": "opaque.bin",
+        "content_type": "application/octet-stream",
+        "kind": "document",
+    }]
+
+    decision = resolve_multimodal_capability(
+        request="opaque-surface",
+        initial_capability="chat",
+        attachment_metadata=metadata,
+        image_generation_requested=False,
+        semantic_capability="research",
+        semantic_media_action="analyze",
+        semantic_authoritative=True,
+    )
+
+    assert decision.capability == "research"
+    assert decision.reason == "semantic_attachment_intent"
+
+
+def test_gci6_legacy_multimodal_regex_is_fallback_only() -> None:
+    import inspect
+
+    from app.services.astra_experience_intelligence import (
+        resolve_multimodal_capability,
+    )
+
+    source = inspect.getsource(
+        resolve_multimodal_capability
+    )
+
+    semantic_position = source.index(
+        "if semantic_authoritative:"
+    )
+
+    lexical_position = source.index(
+        "_RESEARCH_RE.search"
+    )
+
+    assert semantic_position < lexical_position
+
+    assert (
+        "Legacy fallback only"
+        in source
+    )
+
+
+def test_gci6_visual_grounding_fails_closed_without_visual_bytes() -> None:
+    from app.services.astra_experience_intelligence import (
+        multimodal_analysis_instruction,
+    )
+
+    instruction = multimodal_analysis_instruction(
+        attachment_metadata=[{
+            "filename": "opaque.pdf",
+            "content_type": "application/pdf",
+            "kind": "document",
+        }],
+        image_input_count=0,
+        grounding_required=True,
+        visual_grounding_required=True,
+    )
+
+    assert (
+        "Visual grounding was required"
+        in instruction
+    )
+
+    assert (
+        "Do not describe visual details"
+        in instruction
+    )
+
+
+def test_gci6_semantic_image_action_precedes_legacy_poster_fallback() -> None:
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    semantic_index = source.index(
+        "_semantic_image_turn_state("
+    )
+
+    fallback_index = source.index(
+        "_poster_turn_state("
+    )
+
+    assert semantic_index < fallback_index
+
+
+def test_gci6_semantic_image_analysis_does_not_generate() -> None:
+    from app.services.research_intelligence import (
+        _SemanticTurnResolution,
+        _semantic_image_turn_state,
+    )
+
+    resolution = _SemanticTurnResolution(
+        relation="new_request",
+        correction=False,
+        language="auto",
+        use_previous_assistant=False,
+        intent_summary="opaque",
+        confidence=0.95,
+        media_action="analyze",
+        artifact_kind="image",
+        grounding_required=True,
+        visual_grounding_required=True,
+    )
+
+    result = _semantic_image_turn_state(
+        None,
+        tenant_id="opaque",
+        conversation_id="opaque",
+        current_text="opaque",
+        resolution=resolution,
+        has_current_attachments=True,
+    )
+
+    assert result == (
+        "none",
+        "",
+    )
+
+
+def test_gci6_semantic_image_generation_uses_current_request_not_phrase_library() -> None:
+    from app.services.research_intelligence import (
+        _SemanticTurnResolution,
+        _semantic_image_turn_state,
+    )
+
+    resolution = _SemanticTurnResolution(
+        relation="new_request",
+        correction=False,
+        language="auto",
+        use_previous_assistant=False,
+        intent_summary="opaque",
+        confidence=0.95,
+        media_action="generate",
+        artifact_kind="image",
+        media_details_sufficient=True,
+    )
+
+    result = _semantic_image_turn_state(
+        None,
+        tenant_id="opaque",
+        conversation_id="opaque",
+        current_text="Ωpaque surface wording",
+        resolution=resolution,
+        has_current_attachments=False,
+    )
+
+    assert result == (
+        "generate",
+        "Ωpaque surface wording",
+    )
+
+
+def test_gci6_attachment_research_does_not_force_web_access() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    candidates = []
+
+    for node in ast.walk(
+        tree
+    ):
+        if not isinstance(
+            node,
+            ast.Assign,
+        ):
+            continue
+
+        if not any(
+            isinstance(
+                target,
+                ast.Name,
+            )
+            and target.id
+            == "web_context_requested"
+            for target in node.targets
+        ):
+            continue
+
+        statement = ast.get_source_segment(
+            source,
+            node,
+        )
+
+        if (
+            statement
+            and "web_research_requested"
+            in statement
+            and "extract_urls"
+            in statement
+        ):
+            candidates.append(
+                statement
+            )
+
+    assert len(candidates) == 1
+
+    assert (
+        'capability == "research"'
+        not in candidates[
+            0
+        ]
+    )
+
+    assert (
+        "semantic_resolution.needs_external_evidence"
+        in candidates[
+            0
+        ]
+    )
+
+
+def test_gci6_provider_generation_keeps_actual_image_inputs() -> None:
+    import ast
+    import inspect
+
+    from app.services import (
+        research_intelligence,
+    )
+
+    source = inspect.getsource(
+        research_intelligence.execute_workspace_turn
+    )
+
+    tree = ast.parse(
+        source
+    )
+
+    provider_calls = []
+
+    for node in ast.walk(
+        tree
+    ):
+        if not isinstance(
+            node,
+            ast.Call,
+        ):
+            continue
+
+        if not (
+            isinstance(
+                node.func,
+                ast.Name,
+            )
+            and node.func.id
+            == "execute_safe_text_analysis"
+        ):
+            continue
+
+        if any(
+            keyword.arg
+            == "image_inputs"
+            for keyword in node.keywords
+        ):
+            provider_calls.append(
+                node
+            )
+
+    assert len(
+        provider_calls
+    ) >= 3
