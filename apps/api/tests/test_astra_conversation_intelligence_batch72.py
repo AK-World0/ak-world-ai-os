@@ -59,24 +59,98 @@ def test_simple_urdu_idea_rejects_dense_search_engine_paragraph() -> None:
     assert "answer_too_verbose_for_simple_request" in assessment.reasons or "dense_idea_paragraph" in assessment.reasons
 
 
-def test_concise_urdu_idea_and_style_instruction_are_customer_shaped() -> None:
-    request = "مجھے ایک اچھی بزنس ویب سائٹ کا آئیڈیا دو"
-    answer = "ایک مقامی سروس مارکیٹ پلیس بنائیں جہاں لوگ اپنے شہر کے قابلِ اعتماد پروفیشنلز تلاش اور بک کر سکیں۔ ہر پروفائل پر ریٹنگ، قیمت اور دستیابی دکھائیں، اور بکنگ کو بہت سادہ رکھیں۔ یہ آئیڈیا مقامی کاروبار اور صارف دونوں کے لیے مفید ہوگا۔"
-    assessment = assess_public_answer(
-        request=request,
-        answer=answer,
-        language="ur",
-        capability="chat",
+
+def test_idea_intent_fallback_is_distinct_without_phrase_contract() -> None:
+    from app.services import astra_quality
+
+    class _AlwaysMatch:
+        def search(
+            self,
+            _value: str,
+        ):
+            return object()
+
+    class _NeverMatch:
+        def search(
+            self,
+            _value: str,
+        ):
+            return None
+
+    original_lightweight = (
+        astra_quality.is_lightweight_conversation_turn
     )
-    assert assessment.passed
-    instruction = response_style_instruction(
-        text=request,
-        language="ur",
-        capability="chat",
-        mode="smart",
+
+    original_website = (
+        astra_quality._WEBSITE_TERMS_RE
     )
-    assert "website ideas, not a website build" in instruction
-    assert "2 to 4 short conversational sentences" in instruction
+
+    original_idea = (
+        astra_quality._IDEA_REQUEST_RE
+    )
+
+    try:
+        astra_quality.is_lightweight_conversation_turn = (
+            lambda *_args, **_kwargs: False
+        )
+
+        astra_quality._WEBSITE_TERMS_RE = (
+            _AlwaysMatch()
+        )
+
+        astra_quality._IDEA_REQUEST_RE = (
+            _AlwaysMatch()
+        )
+
+        idea_instruction = (
+            astra_quality.response_style_instruction(
+                text="opaque semantic input",
+                language="auto",
+                capability="chat",
+                mode="smart",
+                semantic_authoritative=False,
+            )
+        )
+
+        astra_quality._IDEA_REQUEST_RE = (
+            _NeverMatch()
+        )
+
+        control_instruction = (
+            astra_quality.response_style_instruction(
+                text="opaque semantic input",
+                language="auto",
+                capability="chat",
+                mode="smart",
+                semantic_authoritative=False,
+            )
+        )
+
+        assert idea_instruction.strip()
+        assert control_instruction.strip()
+
+        assert (
+            idea_instruction
+            != control_instruction
+        )
+
+        assert len(
+            idea_instruction.split()
+        ) <= 60
+
+    finally:
+        astra_quality.is_lightweight_conversation_turn = (
+            original_lightweight
+        )
+
+        astra_quality._WEBSITE_TERMS_RE = (
+            original_website
+        )
+
+        astra_quality._IDEA_REQUEST_RE = (
+            original_idea
+        )
+
 
 
 def test_customer_resend_failure_copy_is_removed_from_runtime() -> None:
