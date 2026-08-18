@@ -288,20 +288,63 @@ def is_correction_message(text: str) -> bool:
     return any(pattern.search(value) for pattern in _CORRECTION_PATTERNS)
 
 
-def preferred_language_for_turn(*, text: str, detected: str, conversation_metadata: dict[str, Any] | None) -> str:
+def preferred_language_for_turn(
+    *,
+    text: str,
+    detected: str,
+    conversation_metadata: dict[str, Any] | None,
+    semantic_authoritative: bool = False,
+) -> str:
+    """Resolve reply language without letting lexical hints override semantics.
+
+    Explicit user language preferences remain sticky. When a semantic resolver
+    has already interpreted the current turn, dictionaries and token heuristics
+    are not allowed to reinterpret that turn. They remain only as a resilient
+    fallback when semantic resolution is unavailable.
+    """
     explicit = explicit_language_preference(text)
+
     if explicit:
         return explicit
+
+    saved = str(
+        (conversation_metadata or {}).get(
+            "preferred_language"
+        )
+        or ""
+    ).strip()
+
+    if saved in {
+        "roman_ur",
+        "ur",
+        "hi",
+        "en",
+    }:
+        return saved
+
+    if semantic_authoritative:
+        if detected in {
+            "roman_ur",
+            "ur",
+            "hi",
+            "en",
+            "auto",
+        }:
+            return detected
+
+        return "auto"
+
     if looks_like_roman_urdu(text):
         return "roman_ur"
-    if detected not in {"en", "auto"}:
+
+    if detected not in {
+        "en",
+        "auto",
+    }:
         return detected
-    saved = str((conversation_metadata or {}).get("preferred_language") or "").strip()
-    # Explicit saved preferences remain sticky. ``auto`` is deliberately not
-    # persisted as a language identity; it mirrors each new user message.
-    if saved in {"roman_ur", "ur", "hi", "en"}:
-        return saved
+
     return detected
+
 
 
 def deterministic_control_reply(text: str, language: str) -> str | None:
@@ -369,9 +412,103 @@ def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart")
     return _word_count(value) <= 36 and len(value) <= 220
 
 
-def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
+def response_style_instruction(
+    *,
+    text: str,
+    language: str,
+    capability: str,
+    mode: str,
+    semantic_relation: str | None = None,
+    semantic_intent_summary: str | None = None,
+    semantic_authoritative: bool = False,
+    task_tier: str | None = None,
+) -> str:
     value = " ".join((text or "").split())
     normalized_mode = normalize_agent_mode(mode)
+
+    if semantic_authoritative:
+        relation = str(
+            semantic_relation
+            or "unknown"
+        ).strip()
+
+        intent = " ".join(
+            (
+                semantic_intent_summary
+                or ""
+            ).split()
+        )
+
+        if relation == "social":
+            base = (
+                "Treat this as natural human conversation. Reply warmly and "
+                "directly in the user's language and style. Keep it compact "
+                "unless the user is clearly asking for substantive information. "
+            )
+
+        elif relation in {
+            "correction",
+            "clarification",
+        }:
+            base = (
+                "The latest user message updates or corrects the conversation. "
+                "Immediately follow the corrected intent, discard contradicted "
+                "assistant assumptions, and answer the user's actual outcome "
+                "without defending the previous response. "
+            )
+
+        elif relation in {
+            "same_topic_followup",
+            "continuation",
+        }:
+            base = (
+                "Continue the relevant conversation naturally without restarting "
+                "the topic or repeating already-settled material. Resolve pronouns, "
+                "references and omitted context from the semantically relevant "
+                "conversation only. "
+            )
+
+        elif relation in {
+            "topic_change",
+            "new_request",
+        }:
+            base = (
+                "Treat the latest message as the active request. Do not carry "
+                "unrelated assumptions, style, subject matter, or unfinished "
+                "assistant direction from the previous topic. "
+            )
+
+        else:
+            base = (
+                "Understand the requested outcome semantically and answer it "
+                "directly. Match depth, structure and tone to the actual request "
+                "rather than to trigger words or a memorized response template. "
+            )
+
+        if task_tier == "instant":
+            base += (
+                "Prefer a concise conversational answer, but do not omit content "
+                "that is necessary to satisfy the requested outcome. "
+            )
+
+        elif task_tier in {
+            "deep",
+            "long_task",
+        }:
+            base += (
+                "Use the additional depth needed for the task, while keeping the "
+                "customer-facing answer focused on the requested result. "
+            )
+
+        if intent:
+            base += (
+                "Internal semantic intent summary: "
+                + intent
+                + ". Use it as a reasoning aid only; never quote or expose it. "
+            )
+
+        return base
+
     if is_lightweight_conversation_turn(value, capability=capability):
         return (
             "This is lightweight conversation, not a task. Reply immediately in one short, warm, natural sentence. "
@@ -633,7 +770,9 @@ def assess_public_answer(
     language: str,
     capability: str,
     source_count: int = 0,
-    correction: bool = False,
+    correction: bool | None = None,
+    lightweight: bool | None = None,
+    semantic_authoritative: bool = False,
 ) -> AstraQualityAssessment:
     request_value = (request or "").strip()
     answer_value = (answer or "").strip()
@@ -642,8 +781,21 @@ def assess_public_answer(
     answer_keys = request_keywords(answer_value)
     lowered_request = request_value.casefold()
     lowered_answer = answer_value.casefold()
-    correction_active = bool(correction) or is_correction_message(
-        request_value
+    correction_active = (
+        bool(correction)
+        if correction is not None
+        else is_correction_message(
+            request_value
+        )
+    )
+
+    lightweight_active = (
+        bool(lightweight)
+        if lightweight is not None
+        else is_lightweight_conversation_turn(
+            request_value,
+            capability=capability,
+        )
     )
 
     if not answer_value:
@@ -663,31 +815,75 @@ def assess_public_answer(
             "internal_instruction_exposed"
         )
 
-    if is_lightweight_conversation_turn(request_value, capability=capability):
+    if lightweight_active:
         if _word_count(answer_value) > 45:
             reasons.append("lightweight_chat_too_verbose")
         if re.search(r"(?m)^#{1,4}\s+|^[-*]\s+|^\d+[.)]\s+", answer_value):
             reasons.append("lightweight_chat_report_format")
-        if _CANNED_LIGHTWEIGHT_RE.search(answer_value) or re.fullmatch(
-            r"(?:hi|hello|hey)(?:\s+there)?[!. 🙂👋]*",
-            answer_value,
-            re.IGNORECASE,
+        if not semantic_authoritative:
+            if _CANNED_LIGHTWEIGHT_RE.search(
+                answer_value
+            ) or re.fullmatch(
+                r"(?:hi|hello|hey)(?:\s+there)?[!. 🙂👋]*",
+                answer_value,
+                re.IGNORECASE,
+            ):
+                reasons.append(
+                    "canned_lightweight_reply"
+                )
+
+            if language == "roman_ur":
+                roman_answer_tokens = set(
+                    latin_tokens(
+                        answer_value
+                    )
+                )
+
+                if not roman_answer_tokens.intersection(
+                    _ROMAN_URDU_WORDS
+                ):
+                    reasons.append(
+                        "roman_urdu_naturalness_mismatch"
+                    )
+
+    if not semantic_authoritative:
+        asked_for_fact = bool(
+            re.search(
+                r"\b(fact|haqeeqat|maloomat|interesting|dilchasp)\b",
+                lowered_request,
+            )
+        )
+
+        if (
+            not asked_for_fact
+            and any(
+                marker in lowered_answer
+                for marker in _RANDOM_FACT_MARKERS
+            )
         ):
-            reasons.append("canned_lightweight_reply")
-        if language == "roman_ur":
-            roman_answer_tokens = set(latin_tokens(answer_value))
-            if not roman_answer_tokens.intersection(_ROMAN_URDU_WORDS):
-                reasons.append("roman_urdu_naturalness_mismatch")
+            reasons.append(
+                "unsolicited_random_fact"
+            )
 
-    asked_for_fact = bool(re.search(r"\b(fact|haqeeqat|maloomat|interesting|dilchasp)\b", lowered_request))
-    if not asked_for_fact and any(marker in lowered_answer for marker in _RANDOM_FACT_MARKERS):
-        reasons.append("unsolicited_random_fact")
+        if is_style_only_request(
+            request_value
+        ):
+            if (
+                "roman urdu"
+                not in lowered_answer
+                and language
+                == "roman_ur"
+            ):
+                reasons.append(
+                    "language_preference_not_acknowledged"
+                )
 
-    if is_style_only_request(request_value):
-        if "roman urdu" not in lowered_answer and language == "roman_ur":
-            reasons.append("language_preference_not_acknowledged")
-        if _word_count(answer_value) > 35:
-            reasons.append("style_request_invented_content")
+            if _word_count(
+                answer_value
+            ) > 35:
+                reasons.append(
+                    "style_request_invented_content"
+                )
 
     if correction_active:
         # Correction state is resolved from the conversation semantics upstream.

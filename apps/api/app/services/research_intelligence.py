@@ -1738,52 +1738,303 @@ def _semantic_resolver_history(
     )
 
 
-def _recent_reusable_attachment_ids(
+def _recent_attachment_candidates(
     db: Session,
     *,
     tenant_id: str,
     conversation_id: str,
-    limit: int = 12,
-) -> list[str]:
-    """Return attachment ids from the nearest prior user turn that had files.
-
-    Relevance is decided separately by the semantic conversation resolver.
-    This function deliberately does not inspect customer wording, keywords,
-    language, filenames or topic-specific phrases.
-    """
+    scan_limit: int = 20,
+    candidate_limit: int = 6,
+) -> list[
+    tuple[
+        str,
+        list[str],
+        str,
+    ]
+]:
+    """Return structured prior attachment turns without guessing relevance."""
     rows = list(
         db.scalars(
-            select(AIWorkspaceMessage)
-            .where(
-                AIWorkspaceMessage.tenant_id == tenant_id,
-                AIWorkspaceMessage.conversation_id == conversation_id,
-                AIWorkspaceMessage.role == "user",
+            select(
+                AIWorkspaceMessage
             )
-            .order_by(AIWorkspaceMessage.created_at.desc())
-            .limit(max(1, limit))
+            .where(
+                AIWorkspaceMessage.tenant_id
+                == tenant_id,
+                AIWorkspaceMessage.conversation_id
+                == conversation_id,
+                AIWorkspaceMessage.role
+                == "user",
+            )
+            .order_by(
+                AIWorkspaceMessage.created_at.desc()
+            )
+            .limit(
+                max(
+                    1,
+                    scan_limit,
+                )
+            )
         ).all()
     )
 
-    for row in rows:
-        metadata = dict(row.message_metadata or {})
-        raw = metadata.get("attachments")
+    candidates: list[
+        tuple[
+            str,
+            list[str],
+            str,
+        ]
+    ] = []
 
-        if not isinstance(raw, list):
+    for row in rows:
+        metadata = dict(
+            row.message_metadata
+            or {}
+        )
+
+        raw = metadata.get(
+            "attachments"
+        )
+
+        if not isinstance(
+            raw,
+            list,
+        ):
             continue
 
-        ids: list[str] = []
+        attachment_ids: list[str] = []
 
         for item in raw:
-            if not isinstance(item, dict):
+            if not isinstance(
+                item,
+                dict,
+            ):
                 continue
 
-            attachment_id = str(item.get("id") or "").strip()
+            attachment_id = str(
+                item.get("id")
+                or ""
+            ).strip()
 
             if attachment_id:
-                ids.append(attachment_id)
+                attachment_ids.append(
+                    attachment_id
+                )
 
-        if ids:
-            return list(dict.fromkeys(ids))
+        attachment_ids = list(
+            dict.fromkeys(
+                attachment_ids
+            )
+        )
+
+        if not attachment_ids:
+            continue
+
+        key = (
+            f"attachment_turn_"
+            f"{len(candidates) + 1}"
+        )
+
+        candidates.append(
+            (
+                key,
+                attachment_ids,
+                _clip_context(
+                    str(
+                        row.content
+                        or ""
+                    ),
+                    900,
+                ),
+            )
+        )
+
+        if len(
+            candidates
+        ) >= max(
+            1,
+            candidate_limit,
+        ):
+            break
+
+    return candidates
+
+
+def _select_relevant_prior_attachment_ids(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    conversation_id: str,
+    current: str,
+    resolution: _SemanticTurnResolution | None,
+    idempotency_key: str | None,
+) -> list[str]:
+    """Select a prior attachment turn semantically, or safely select none.
+
+    Attachment relevance is decided from conversation meaning, not filenames,
+    keywords, language dictionaries, recency alone, or phrase triggers.
+    """
+    if not _semantic_turn_reuses_prior_attachments(
+        resolution
+    ):
+        return []
+
+    candidates = (
+        _recent_attachment_candidates(
+            db,
+            tenant_id=tenant_id,
+            conversation_id=conversation_id,
+        )
+    )
+
+    if not candidates:
+        return []
+
+    rendered: list[str] = []
+
+    for (
+        key,
+        attachment_ids,
+        user_context,
+    ) in candidates:
+        rendered.append(
+            (
+                f"CANDIDATE={key}\n"
+                f"ATTACHMENT_COUNT="
+                f"{len(attachment_ids)}\n"
+                f"USER_TURN_CONTEXT:\n"
+                f"{user_context}"
+            )
+        )
+
+    selector_input = (
+        "Select whether the CURRENT USER REQUEST semantically refers to one "
+        "of the prior user turns that contained attachments. Do not infer or "
+        "describe attachment contents. Use conversation meaning only. A new "
+        "topic or unrelated continuation must select none.\n\n"
+        "Return one compact JSON object only:\n"
+        '{"candidate":"attachment_turn_N or none","confidence":0.0}\n\n'
+        "SEMANTIC RELATION:\n"
+        f"{resolution.relation if resolution else 'unknown'}\n\n"
+        "SEMANTIC INTENT:\n"
+        f"{resolution.intent_summary if resolution else ''}\n\n"
+        "PRIOR ATTACHMENT TURNS:\n"
+        + "\n\n".join(
+            rendered
+        )
+        + "\n\nCURRENT USER REQUEST:\n"
+        + _clip_context(
+            current,
+            2400,
+        )
+    )
+
+    try:
+        execution, _model, _provider = (
+            execute_safe_text_analysis(
+                db,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                task_type=semantic_task_type(
+                    capability="chat",
+                    use_company_brain=False,
+                ),
+                input_text=selector_input,
+                instruction=(
+                    "You are an internal attachment-reference resolver. "
+                    "Choose only an explicitly supplied candidate token or "
+                    "none. Resolve references semantically. Never infer file "
+                    "contents and never answer the customer."
+                ),
+                idempotency_key=(
+                    f"{(idempotency_key or conversation_id)[:125]}"
+                    ":attachment-reference"
+                )[:180],
+                max_output_tokens=100,
+                request_metadata={
+                    "surface": "astra-ai",
+                    "internal_attachment_reference_resolver": True,
+                    "billable_credit": False,
+                    "external_actions": False,
+                    "astra_capability": "chat",
+                    "astra_execution_tier": "instant",
+                    "astra_route_profile_override": "fast",
+                },
+                stream_callback=None,
+            )
+        )
+    except Exception:
+        return []
+
+    raw = str(
+        execution.output_text
+        or ""
+    ).strip()
+
+    start = raw.find("{")
+    end = raw.rfind("}")
+
+    if (
+        start < 0
+        or end < start
+    ):
+        return []
+
+    try:
+        payload = json.loads(
+            raw[
+                start:
+                end + 1
+            ]
+        )
+    except (
+        json.JSONDecodeError,
+        TypeError,
+    ):
+        return []
+
+    if not isinstance(
+        payload,
+        dict,
+    ):
+        return []
+
+    selected = str(
+        payload.get(
+            "candidate"
+        )
+        or "none"
+    ).strip()
+
+    try:
+        confidence = float(
+            payload.get(
+                "confidence"
+            )
+            or 0.0
+        )
+    except (
+        TypeError,
+        ValueError,
+    ):
+        confidence = 0.0
+
+    if (
+        selected == "none"
+        or confidence < 0.55
+    ):
+        return []
+
+    for (
+        key,
+        attachment_ids,
+        _user_context,
+    ) in candidates:
+        if selected == key:
+            return list(
+                attachment_ids
+            )
 
     return []
 
@@ -2007,6 +2258,10 @@ def execute_workspace_turn(
             conversation.conversation_metadata
             or {}
         ),
+        semantic_authoritative=(
+            semantic_resolution
+            is not None
+        ),
     )
 
     heuristic_correction = is_correction_message(
@@ -2041,17 +2296,18 @@ def execute_workspace_turn(
     )
 
     reused_attachment_ids = (
-        _recent_reusable_attachment_ids(
+        _select_relevant_prior_attachment_ids(
             db,
             tenant_id=tenant_id,
+            user_id=user_id,
             conversation_id=conversation.id,
+            current=content,
+            resolution=semantic_resolution,
+            idempotency_key=idempotency_key,
         )
         if (
             is_astra
             and not attachment_ids
-            and _semantic_turn_reuses_prior_attachments(
-                semantic_resolution
-            )
         )
         else []
     )
@@ -2859,7 +3115,26 @@ def execute_workspace_turn(
             ((ASTRA_IDENTITY_INSTRUCTION + " " + astra_mode_instruction(turn_metadata.get("agent_mode")) + " ") if is_astra else "")
             + blueprint_instruction
             + (quality_instruction(language=language, capability=capability, correction=correction) + " " if is_astra else "")
-            + (response_style_instruction(text=content, language=language, capability=capability, mode=mode) if is_astra else "")
+            + (response_style_instruction(
+                        text=content,
+                        language=language,
+                        capability=capability,
+                        mode=mode,
+                        semantic_relation=(
+                            semantic_resolution.relation
+                            if semantic_resolution is not None
+                            else None
+                        ),
+                        semantic_intent_summary=(
+                            semantic_resolution.intent_summary
+                            if semantic_resolution is not None
+                            else None
+                        ),
+                        semantic_authoritative=(
+                            semantic_resolution is not None
+                        ),
+                        task_tier=task_envelope.tier,
+                    ) if is_astra else "")
             + instant_chat_instruction
             + builder_intake_instruction
                     + conversation_repair_instruction
@@ -3051,6 +3326,8 @@ def execute_workspace_turn(
         capability=capability,
         source_count=len(context_output_data.get("astra_web_sources") or []),
         correction=correction,
+        lightweight=lightweight_turn,
+        semantic_authoritative=(semantic_resolution is not None),
     )
     generated_poster = None
     generated_project_bundle = None
@@ -3158,6 +3435,8 @@ def execute_workspace_turn(
             language=language,
             capability="chat",
             correction=correction,
+            lightweight=lightweight_turn,
+            semantic_authoritative=(semantic_resolution is not None),
         )
         set_run_partial_text(run_id, answer)
 
@@ -3224,6 +3503,8 @@ def execute_workspace_turn(
             language=language,
             capability="chat",
             correction=correction,
+            lightweight=lightweight_turn,
+            semantic_authoritative=(semantic_resolution is not None),
         )
         set_run_partial_text(run_id, answer)
     if is_astra and not asset_rendered:
@@ -3286,6 +3567,8 @@ def execute_workspace_turn(
             capability=capability,
             source_count=len(context_output_data.get("astra_web_sources") or []),
             correction=correction,
+            lightweight=lightweight_turn,
+            semantic_authoritative=(semantic_resolution is not None),
         )
         excluded_provider_keys = {
             provider.provider_key
@@ -3402,7 +3685,26 @@ def execute_workspace_turn(
                             reasons=quality_assessment.reasons,
                         )
                         + " "
-                        + response_style_instruction(text=content, language=language, capability=capability, mode=mode)
+                        + response_style_instruction(
+                        text=content,
+                        language=language,
+                        capability=capability,
+                        mode=mode,
+                        semantic_relation=(
+                            semantic_resolution.relation
+                            if semantic_resolution is not None
+                            else None
+                        ),
+                        semantic_intent_summary=(
+                            semantic_resolution.intent_summary
+                            if semantic_resolution is not None
+                            else None
+                        ),
+                        semantic_authoritative=(
+                            semantic_resolution is not None
+                        ),
+                        task_tier=task_envelope.tier,
+                    )
                         + builder_intake_instruction
                     + conversation_repair_instruction
                         + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
@@ -3482,6 +3784,8 @@ def execute_workspace_turn(
                 capability=capability,
                 source_count=len(context_output_data.get("astra_web_sources") or []),
                 correction=correction,
+                lightweight=lightweight_turn,
+                semantic_authoritative=(semantic_resolution is not None),
             )
             retry_preservable = _can_preserve_quality_draft(retry_answer, retry_assessment.reasons)
             best_preservable = _can_preserve_quality_draft(best_answer, best_assessment.reasons)
@@ -3650,6 +3954,8 @@ def execute_workspace_turn(
                         capability=capability,
                         source_count=len(context_output_data.get("astra_web_sources") or []),
                         correction=correction,
+                        lightweight=lightweight_turn,
+                        semantic_authoritative=(semantic_resolution is not None),
                     )
                     aggregate_total_tokens += revised_tokens
                     aggregate_cost_microusd += revised_cost
@@ -3752,6 +4058,8 @@ def execute_workspace_turn(
                 capability=capability,
                 source_count=len(context_output_data.get("astra_web_sources") or []),
                 correction=correction,
+                lightweight=lightweight_turn,
+                semantic_authoritative=(semantic_resolution is not None),
             )
 
             if terminal_quality_fallback:
