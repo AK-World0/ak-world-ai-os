@@ -150,7 +150,129 @@ def test_batch6_contract_is_wired_into_reference_build_and_frontend() -> None:
     assert "--disable-crashpad-for-testing" in project
     assert "--user-data-dir=" in project
     assert "javascript_executed_during_validation" in project
-    assert "capture_visuals=bool(website_bundle_requested and not free_plan)" in research
+    import ast as _ast
+
+    research_tree = _ast.parse(
+        research
+    )
+
+    execute_node = next(
+        node
+        for node in research_tree.body
+        if (
+            isinstance(
+                node,
+                _ast.FunctionDef,
+            )
+            and node.name
+            == "execute_workspace_turn"
+        )
+    )
+
+    web_context_calls = [
+        node
+        for node in _ast.walk(
+            execute_node
+        )
+        if (
+            isinstance(
+                node,
+                _ast.Call,
+            )
+            and isinstance(
+                node.func,
+                _ast.Name,
+            )
+            and node.func.id
+            == "build_astra_web_context"
+        )
+    ]
+
+    assert len(
+        web_context_calls
+    ) == 1
+
+    capture_keywords = [
+        keyword
+        for keyword in web_context_calls[
+            0
+        ].keywords
+        if keyword.arg
+        == "capture_visuals"
+    ]
+
+    assert len(
+        capture_keywords
+    ) == 1
+
+    capture_expression = capture_keywords[
+        0
+    ].value
+
+    assert isinstance(
+        capture_expression,
+        _ast.Call,
+    )
+
+    assert isinstance(
+        capture_expression.func,
+        _ast.Name,
+    )
+
+    assert (
+        capture_expression.func.id
+        == "bool"
+    )
+
+    assert len(
+        capture_expression.args
+    ) == 1
+
+    visual_gate = capture_expression.args[
+        0
+    ]
+
+    assert isinstance(
+        visual_gate,
+        _ast.BoolOp,
+    )
+
+    assert isinstance(
+        visual_gate.op,
+        _ast.And,
+    )
+
+    assert any(
+        isinstance(
+            node,
+            _ast.Name,
+        )
+        and node.id
+        == "website_bundle_requested"
+        for node in _ast.walk(
+            visual_gate
+        )
+    )
+
+    assert any(
+        isinstance(
+            node,
+            _ast.UnaryOp,
+        )
+        and isinstance(
+            node.op,
+            _ast.Not,
+        )
+        and isinstance(
+            node.operand,
+            _ast.Name,
+        )
+        and node.operand.id
+        == "free_plan"
+        for node in _ast.walk(
+            visual_gate
+        )
+    )
     assert "Visual Reference Analyst" in research
     assert 'key: "research", label: "Research Agent"' in chat
     assert 'key: "coding", label: "Coding Agent"' in chat
