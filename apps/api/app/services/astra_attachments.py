@@ -480,6 +480,117 @@ def load_turn_attachments(
         })
     return "\n\n".join(text_parts), images, metadata
 
+def peek_turn_attachment_facts(
+    db: Session,
+    *,
+    tenant_id: str,
+    user_id: str,
+    conversation_id: str,
+    attachment_ids: list[str],
+) -> list[dict[str, Any]]:
+    """
+    Return structural facts about current attachments without reading binaries,
+    extracted contents, filenames into the semantic router, or mutating records.
+
+    These facts describe what kind of evidence is present. They are not
+    authority for user intent and never reveal attachment contents.
+    """
+
+    unique_ids = list(
+        dict.fromkeys(
+            attachment_ids
+        )
+    )
+
+    if not unique_ids:
+        return []
+
+    policy = attachment_policy(
+        db,
+        tenant_id,
+    )
+
+    if (
+        len(unique_ids)
+        > policy.max_files_per_message
+    ):
+        raise AstraAttachmentError(
+            f"Your {policy.plan_code.replace('astra_', '').title()} "
+            f"plan allows {policy.max_files_per_message} attachment(s) per message"
+        )
+
+    items = list(
+        db.scalars(
+            select(
+                AstraAttachment
+            ).where(
+                AstraAttachment.id.in_(
+                    unique_ids
+                ),
+                AstraAttachment.tenant_id
+                == tenant_id,
+                AstraAttachment.user_id
+                == user_id,
+                AstraAttachment.deleted_at.is_(
+                    None
+                ),
+            )
+        ).all()
+    )
+
+    by_id = {
+        item.id: item
+        for item in items
+    }
+
+    if len(by_id) != len(
+        unique_ids
+    ):
+        raise AstraAttachmentError(
+            "One or more attachments are unavailable"
+        )
+
+    now = utc_now()
+
+    facts: list[
+        dict[str, Any]
+    ] = []
+
+    for attachment_id in unique_ids:
+        item = by_id[
+            attachment_id
+        ]
+
+        if (
+            item.expires_at <= now
+            or item.status == "deleted"
+        ):
+            raise AstraAttachmentError(
+                "One or more attachments have expired; upload them again"
+            )
+
+        if (
+            item.conversation_id
+            and item.conversation_id
+            != conversation_id
+        ):
+            raise AstraAttachmentError(
+                "Attachment already belongs to another conversation"
+            )
+
+        facts.append({
+            "id": item.id,
+            "kind": item.attachment_kind,
+            "content_type": item.content_type,
+            "byte_size": int(
+                item.byte_size
+                or 0
+            ),
+            "current_upload": True,
+        })
+
+    return facts
+
 
 def delete_attachment(db: Session, item: AstraAttachment) -> None:
     if item.deleted_at is None:

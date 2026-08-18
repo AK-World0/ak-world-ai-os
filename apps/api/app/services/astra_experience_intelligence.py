@@ -59,13 +59,18 @@ def resolve_multimodal_capability(
     initial_capability: str,
     attachment_metadata: list[dict[str, Any]],
     image_generation_requested: bool,
+    semantic_capability: str | None = None,
+    semantic_media_action: str | None = None,
+    semantic_authoritative: bool = False,
 ) -> MultimodalRoutingDecision:
-    """Resolve the task from the user's words plus attached evidence.
-
-    Uploading an image must not accidentally become an image-generation request.
-    Code archives/files can automatically enter coding review, while evidence-heavy
-    documents can enter research when the user actually asks for research/verification.
     """
+    Resolve attachment-backed runtime capability.
+
+    File kind, MIME and extension remain structural evidence facts. Customer
+    task intent is semantic-authoritative when a semantic resolution exists.
+    Legacy lexical routing remains only as a failure fallback.
+    """
+
     if not attachment_metadata:
         return MultimodalRoutingDecision(
             capability=initial_capability,
@@ -75,17 +80,45 @@ def resolve_multimodal_capability(
             code_file_count=0,
         )
 
-    image_count = sum(1 for item in attachment_metadata if str(item.get("kind") or "") == "image")
-    document_count = len(attachment_metadata) - image_count
-    code_file_count = sum(
-        1 for item in attachment_metadata
-        if _filename_suffix(item) in _CODE_SUFFIXES
-        or str(item.get("content_type") or "") in {
-            "application/zip",
-            "application/x-zip-compressed",
-        }
+    image_count = sum(
+        1
+        for item in attachment_metadata
+        if str(
+            item.get(
+                "kind"
+            )
+            or ""
+        )
+        == "image"
     )
-    value = (request or "").strip()
+
+    document_count = (
+        len(
+            attachment_metadata
+        )
+        - image_count
+    )
+
+    code_file_count = sum(
+        1
+        for item in attachment_metadata
+        if (
+            _filename_suffix(
+                item
+            )
+            in _CODE_SUFFIXES
+            or str(
+                item.get(
+                    "content_type"
+                )
+                or ""
+            )
+            in {
+                "application/zip",
+                "application/x-zip-compressed",
+            }
+        )
+    )
 
     if image_generation_requested:
         return MultimodalRoutingDecision(
@@ -96,19 +129,124 @@ def resolve_multimodal_capability(
             code_file_count=code_file_count,
         )
 
-    if code_file_count and (initial_capability == "software_builder" or _CODE_RE.search(value)):
-        capability = "software_builder"
-        reason = "attached_code_or_archive"
-    elif _RESEARCH_RE.search(value) and (document_count or image_count):
+    if semantic_authoritative:
+        candidate = str(
+            semantic_capability
+            or ""
+        ).strip().casefold()
+
+        if candidate not in {
+            "chat",
+            "research",
+            "software_builder",
+            "website_builder",
+            "company_ops",
+        }:
+            candidate = (
+                initial_capability
+            )
+
+        action = str(
+            semantic_media_action
+            or "none"
+        ).strip().casefold()
+
+        # An explicit visual creation/revision workflow keeps the already
+        # established image capability even though semantic capability itself
+        # intentionally describes text-task domains only.
+        if (
+            initial_capability
+            == "image"
+            and action
+            in {
+                "generate",
+                "revise",
+                "wait",
+            }
+        ):
+            candidate = "image"
+
+        # Understanding an uploaded image is vision-grounded analysis, not
+        # image generation.
+        elif (
+            candidate == "image"
+            and action
+            in {
+                "analyze",
+                "compare",
+                "extract",
+                "summarize",
+            }
+        ):
+            candidate = "chat"
+
+        return MultimodalRoutingDecision(
+            capability=candidate,
+            reason="semantic_attachment_intent",
+            image_count=image_count,
+            document_count=document_count,
+            code_file_count=code_file_count,
+        )
+
+    # Legacy fallback only when semantic resolution is unavailable.
+    value = (
+        request
+        or ""
+    ).strip()
+
+    if (
+        code_file_count
+        and (
+            initial_capability
+            == "software_builder"
+            or _CODE_RE.search(
+                value
+            )
+        )
+    ):
+        capability = (
+            "software_builder"
+        )
+
+        reason = (
+            "attached_code_or_archive"
+        )
+
+    elif (
+        _RESEARCH_RE.search(
+            value
+        )
+        and (
+            document_count
+            or image_count
+        )
+    ):
         capability = "research"
         reason = "attachment_backed_research"
-    elif initial_capability == "image" and image_count:
-        # "Analyze this image/screenshot" is understanding, not generation.
+
+    elif (
+        initial_capability
+        == "image"
+        and image_count
+    ):
         capability = "chat"
         reason = "uploaded_visual_analysis"
-    elif attachment_metadata and (_ANALYSE_RE.search(value) or len(value.split()) <= 8):
+
+    elif (
+        attachment_metadata
+        and (
+            _ANALYSE_RE.search(
+                value
+            )
+            or len(
+                value.split()
+            )
+            <= 8
+        )
+    ):
         capability = "chat"
         reason = "automatic_file_analysis"
+
     else:
         capability = initial_capability
         reason = "preserve_text_intent"
@@ -126,39 +264,117 @@ def multimodal_analysis_instruction(
     *,
     attachment_metadata: list[dict[str, Any]],
     image_input_count: int,
+    grounding_required: bool = False,
+    visual_grounding_required: bool = False,
 ) -> str:
     if not attachment_metadata:
         return ""
 
-    filenames = [str(item.get("filename") or "attachment") for item in attachment_metadata][:10]
+    filenames = [
+        str(
+            item.get(
+                "filename"
+            )
+            or "attachment"
+        )
+        for item in attachment_metadata
+    ][:10]
+
     code_count = sum(
-        1 for item in attachment_metadata
-        if _filename_suffix(item) in _CODE_SUFFIXES
-        or str(item.get("content_type") or "") in {"application/zip", "application/x-zip-compressed"}
+        1
+        for item in attachment_metadata
+        if (
+            _filename_suffix(
+                item
+            )
+            in _CODE_SUFFIXES
+            or str(
+                item.get(
+                    "content_type"
+                )
+                or ""
+            )
+            in {
+                "application/zip",
+                "application/x-zip-compressed",
+            }
+        )
     )
+
     pdf_count = sum(
-        1 for item in attachment_metadata
-        if str(item.get("content_type") or "") == "application/pdf"
+        1
+        for item in attachment_metadata
+        if str(
+            item.get(
+                "content_type"
+            )
+            or ""
+        )
+        == "application/pdf"
     )
 
     rules = [
-        f"ATTACHMENT-AWARE ANALYSIS: Files available={', '.join(filenames)}.",
-        "Treat supplied files as primary evidence and answer the user's request without asking them to switch modes.",
-        "Never claim to have inspected a page, cell, image, file, or code path that is absent from the supplied extracted/visual context.",
+        (
+            "ATTACHMENT-AWARE ANALYSIS: Files available="
+            + ", ".join(
+                filenames
+            )
+            + "."
+        ),
+        (
+            "Treat supplied files as primary evidence and answer the user's "
+            "request without asking them to switch modes."
+        ),
+        (
+            "Never claim to have inspected a page, cell, image, file, or code "
+            "path that is absent from the supplied extracted/visual context."
+        ),
     ]
+
+    if grounding_required:
+        rules.append(
+            "The current request semantically depends on attachment evidence. "
+            "Ground material claims only in supplied extracted or visual context; "
+            "if required evidence is unavailable, state that limitation rather "
+            "than guessing."
+        )
+
     if image_input_count:
         rules.append(
-            f"Visual inputs available={image_input_count}. Read visible text, layout, UI state, charts, screenshots and other observable details directly; distinguish observation from inference."
+            f"Visual inputs available={image_input_count}. Read visible text, "
+            "layout, UI state, charts, screenshots and other observable details "
+            "directly; distinguish observation from inference."
         )
+
+    elif visual_grounding_required:
+        rules.append(
+            "Visual grounding was required, but no visual image/page bytes are "
+            "available to the model. Do not describe visual details, layout, "
+            "colors, objects, screenshots, charts or visible text as observed. "
+            "Ask for the relevant image/file to be uploaded again when needed."
+        )
+
     if pdf_count:
         rules.append(
-            f"PDF files available={pdf_count}. Combine extracted text with supplied PDF visuals; if a scanned/unreadable region lacks evidence, state that limitation instead of guessing."
+            f"PDF files available={pdf_count}. Combine extracted text with "
+            "supplied PDF visuals; if a scanned or unreadable region lacks "
+            "evidence, state that limitation instead of guessing."
         )
+
     if code_count:
         rules.append(
-            f"Code/archive inputs available={code_count}. Preserve filenames and repository relationships, identify the concrete defect or requested change, and do not output intentionally incomplete replacement files."
+            f"Code/archive inputs available={code_count}. Preserve filenames "
+            "and repository relationships, identify the concrete defect or "
+            "requested change, and do not output intentionally incomplete "
+            "replacement files."
         )
-    return " ".join(rules) + " "
+
+    return (
+        " ".join(
+            rules
+        )
+        + " "
+    )
 
 
 def serious_work_instruction(*, capability: str, request: str) -> str:

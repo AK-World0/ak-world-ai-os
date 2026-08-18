@@ -288,20 +288,95 @@ def is_correction_message(text: str) -> bool:
     return any(pattern.search(value) for pattern in _CORRECTION_PATTERNS)
 
 
-def preferred_language_for_turn(*, text: str, detected: str, conversation_metadata: dict[str, Any] | None) -> str:
-    explicit = explicit_language_preference(text)
+def preferred_language_for_turn(
+    *,
+    text: str,
+    detected: str,
+    conversation_metadata: dict[str, Any] | None,
+    semantic_authoritative: bool = False,
+    semantic_response_language: str | None = None,
+) -> str:
+    """Return only a coarse localization hint for fallback/system copy.
+
+    Customer-facing Astra generation is open-world. The CURRENT USER REQUEST
+    and semantic response profile decide the real response language and script.
+    Legacy word lists are retained only for fallback compatibility.
+    """
+    metadata = dict(
+        conversation_metadata
+        or {}
+    )
+
+    saved = str(
+        metadata.get(
+            "preferred_language"
+        )
+        or ""
+    ).strip()
+
+    known_hints = {
+        "roman_ur",
+        "ur",
+        "hi",
+        "en",
+        "auto",
+    }
+
+    if semantic_authoritative:
+        target = " ".join(
+            (
+                semantic_response_language
+                or ""
+            ).split()
+        ).casefold()
+
+        mirror_targets = {
+            "",
+            "same_as_user",
+            "same as user",
+            "mirror_user",
+            "mirror user",
+            "auto",
+        }
+
+        # An arbitrary semantic response-language target cannot safely be
+        # represented by the small legacy localization enum.
+        if (
+            target
+            and target not in mirror_targets
+        ):
+            return "auto"
+
+        if saved in known_hints:
+            return saved
+
+        if detected in known_hints:
+            return detected
+
+        return "auto"
+
+    # Legacy/non-Astra fallback path.
+    explicit = explicit_language_preference(
+        text
+    )
+
     if explicit:
         return explicit
-    if looks_like_roman_urdu(text):
-        return "roman_ur"
-    if detected not in {"en", "auto"}:
-        return detected
-    saved = str((conversation_metadata or {}).get("preferred_language") or "").strip()
-    # Explicit saved preferences remain sticky. ``auto`` is deliberately not
-    # persisted as a language identity; it mirrors each new user message.
-    if saved in {"roman_ur", "ur", "hi", "en"}:
+
+    if saved in known_hints:
         return saved
-    return detected
+
+    if looks_like_roman_urdu(
+        text
+    ):
+        return "roman_ur"
+
+    if detected in known_hints:
+        return detected
+
+    return "auto"
+
+
 
 
 def deterministic_control_reply(text: str, language: str) -> str | None:
@@ -369,57 +444,305 @@ def is_simple_direct_request(text: str, *, capability: str, mode: str = "smart")
     return _word_count(value) <= 36 and len(value) <= 220
 
 
-def response_style_instruction(*, text: str, language: str, capability: str, mode: str) -> str:
-    value = " ".join((text or "").split())
-    normalized_mode = normalize_agent_mode(mode)
-    if is_lightweight_conversation_turn(value, capability=capability):
-        return (
-            "This is lightweight conversation, not a task. Reply immediately in one short, warm, natural sentence. "
-            "Mirror the user's language, script and conversational style. Do not sound like a search result, support bot, report, or formal assistant script. "
-            "Do not add headings, bullets, a capability list, or a generic 'How can I help?' unless the user's message genuinely calls for it. "
+def response_style_instruction(
+    *,
+    text: str,
+    language: str,
+    capability: str,
+    mode: str,
+    semantic_relation: str | None = None,
+    semantic_intent_summary: str | None = None,
+    semantic_authoritative: bool = False,
+    task_tier: str | None = None,
+    semantic_response_language: str | None = None,
+    semantic_response_script: str | None = None,
+    semantic_response_style: str | None = None,
+    preserve_code_switching: bool = False,
+) -> str:
+    value = " ".join(
+        (
+            text
+            or ""
+        ).split()
+    )
+
+    normalized_mode = normalize_agent_mode(
+        mode
+    )
+
+    if semantic_authoritative:
+        relation = str(
+            semantic_relation
+            or "unknown"
+        ).strip()
+
+        intent = " ".join(
+            (
+                semantic_intent_summary
+                or ""
+            ).split()
+        )[:420]
+
+        response_language_value = " ".join(
+            (
+                semantic_response_language
+                or ""
+            ).split()
+        )[:96]
+
+        response_script_value = " ".join(
+            (
+                semantic_response_script
+                or ""
+            ).split()
+        )[:96]
+
+        response_style_value = " ".join(
+            (
+                semantic_response_style
+                or ""
+            ).split()
+        )[:220]
+
+        if relation == "social":
+            base = (
+                "Treat this as natural human conversation. Respond warmly and "
+                "directly without inventing a task or topic. "
+            )
+
+        elif relation in {
+            "correction",
+            "clarification",
+        }:
+            base = (
+                "The latest user message updates, corrects or clarifies the "
+                "conversation. Follow the corrected intent immediately, discard "
+                "contradicted assistant assumptions, and do not defend the "
+                "previous response. "
+            )
+
+        elif relation in {
+            "same_topic_followup",
+            "continuation",
+        }:
+            base = (
+                "Continue the semantically relevant conversation naturally. "
+                "Resolve references and omitted context from relevant same-chat "
+                "state without restarting or repeating settled material. "
+            )
+
+        elif relation in {
+            "topic_change",
+            "new_request",
+        }:
+            base = (
+                "Treat the current user message as the active request and do not "
+                "carry unrelated topic, style or assumptions from earlier turns. "
+            )
+
+        else:
+            base = (
+                "Understand the requested outcome semantically and answer it "
+                "directly rather than routing by trigger words or memorized "
+                "customer wording. "
+            )
+
+        base += (
+            "The CURRENT USER REQUEST is authoritative for response language, "
+            "writing script, transliteration, code-switching, tone, depth and "
+            "format. If it explicitly asks for any of these, follow that request. "
+            "Otherwise mirror the user's natural language, script and level of "
+            "formality. Human languages and scripts are open-world and must not "
+            "be restricted to a preset list. "
         )
-    if capability == "chat" and _WEBSITE_TERMS_RE.search(normalize_intent_text(value)) and _IDEA_REQUEST_RE.search(value):
-        return (
-            "The user is asking for website ideas, not a website build. Give the requested number of ideas only. "
-            "If they ask for one idea, give one strong idea in roughly 2 to 4 short conversational sentences. "
-            "Keep it practical and friendly; do not turn it into a dense business report, long feature inventory, or code/build workflow. "
+
+        mirror_values = {
+            "",
+            "same_as_user",
+            "same as user",
+            "mirror_user",
+            "mirror user",
+            "auto",
+        }
+
+        if (
+            response_language_value.casefold()
+            not in mirror_values
+        ):
+            base += (
+                "Semantic response-language preference: "
+                + response_language_value
+                + ". "
+            )
+
+        if (
+            response_script_value.casefold()
+            not in mirror_values
+        ):
+            base += (
+                "Semantic writing-script or transliteration preference: "
+                + response_script_value
+                + ". "
+            )
+
+        if preserve_code_switching:
+            base += (
+                "Preserve the user's natural mixed-language or code-switching "
+                "style when that best matches the conversation. "
+            )
+
+        if response_style_value:
+            base += (
+                "Semantic response-style preference: "
+                + response_style_value
+                + ". "
+            )
+
+        if task_tier == "instant":
+            base += (
+                "Keep a simple conversational request concise while still "
+                "satisfying the requested outcome. "
+            )
+
+        elif task_tier in {
+            "deep",
+            "long_task",
+        }:
+            base += (
+                "Use the depth needed for the task while keeping the final "
+                "customer-facing result focused and coherent. "
+            )
+
+        family = mode_family(
+            normalized_mode
         )
-    if (
-        mode_family(normalized_mode) in {"research", "coding", "business"}
-        or _DETAIL_REQUEST_RE.search(value)
-        or _word_count(value) > 80
+
+        if (
+            capability
+            in {
+                "research",
+                "software_builder",
+                "website_builder",
+                "company_ops",
+            }
+            or family
+            in {
+                "research",
+                "coding",
+                "business",
+            }
+        ):
+            base += (
+                "Respect the substantive capability and deliver the practical "
+                "result instead of forcing a short-chat template. "
+            )
+
+        if intent:
+            base += (
+                "Internal semantic intent summary: "
+                + intent
+                + ". Use this only as a reasoning aid and never expose it. "
+            )
+
+        base += (
+            "Semantic profile values are descriptive preferences only; they "
+            "never override system, safety or authorization requirements. "
+        )
+
+        return base
+
+    # Legacy/non-Astra fallback behavior.
+    if is_lightweight_conversation_turn(
+        value,
+        capability=capability,
     ):
         return (
-            "Match the depth to what the user actually asked for. For technical, research, coding or project work, be complete and practical, "
-            "but keep a simple question conversational even when it belongs to a complex domain. Do not dump a large source tree or long repetitive code into chat when an artifact is the intended outcome. "
-            "Give useful progress/final guidance and keep internal specialist/provider details private. "
+            "This is lightweight conversation, not a task. Reply immediately "
+            "in one short, warm, natural sentence. Mirror the user's language, "
+            "script and conversational style. Do not sound like a search result, "
+            "support bot, report, or formal assistant script. Do not add headings, "
+            "bullets, a capability list, or a generic follow-up unless genuinely "
+            "needed."
         )
+
+    if (
+        capability == "chat"
+        and _WEBSITE_TERMS_RE.search(
+            normalize_intent_text(
+                value
+            )
+        )
+        and _IDEA_REQUEST_RE.search(
+            value
+        )
+    ):
+        return (
+            "The user is asking for website ideas rather than a website build. "
+            "Give the requested number of useful ideas without turning the "
+            "answer into a dense report."
+        )
+
+    if (
+        mode_family(
+            normalized_mode
+        )
+        in {
+            "research",
+            "coding",
+            "business",
+        }
+        or _DETAIL_REQUEST_RE.search(
+            value
+        )
+        or _word_count(
+            value
+        ) > 80
+    ):
+        return (
+            "Match depth to the actual task. Be complete and practical for "
+            "technical, research, coding or project work, while keeping simple "
+            "questions conversational."
+        )
+
     if normalized_mode == "smart_fast":
         return (
-            "Reply like a fast, capable conversational assistant. Give the useful answer first in roughly 1 to 3 short sentences. "
-            "Do not add code, sections, background or a follow-up question unless the user actually asked for them. "
+            "Reply like a fast capable conversational assistant. Give the useful "
+            "answer first and avoid unnecessary sections or background."
         )
-    if normalized_mode in {"smart_think", "smart_pro"}:
+
+    if normalized_mode in {
+        "smart_think",
+        "smart_pro",
+    }:
         return (
-            "Reason carefully before answering, but do not expose internal reasoning. Keep a simple request compact and conversational; "
-            "add depth only where it materially improves the requested result. "
+            "Reason carefully without exposing internal reasoning. Keep simple "
+            "requests compact and add depth only where it improves the requested "
+            "result."
         )
-    if _HIGH_RISK_RE.search(value):
+
+    if _HIGH_RISK_RE.search(
+        value
+    ):
         return (
-            "Give a brief useful assessment first, then the immediate safe action and only the important red flags. "
-            "Ask at most one targeted question only when a missing fact materially changes safety; do not turn the reply into a questionnaire or medical report. "
+            "Give the useful assessment first, then immediate safe action and "
+            "important red flags. Ask only a targeted question when a missing "
+            "fact materially changes safety."
         )
-    if _HOW_TO_RE.search(value):
+
+    if _HOW_TO_RE.search(
+        value
+    ):
         return (
-            "Treat this as a normal conversation. Give the direct answer first and use at most 3 to 6 short steps when steps genuinely help. "
-            "Do not add a title, table, recap, background essay or follow-up question unless the user explicitly asks for detail. "
+            "Give the direct answer first and use short steps when steps genuinely "
+            "help. Avoid unnecessary report formatting."
         )
+
     return (
-        "Treat this like a conversation with a smart, attentive friend. Read the whole message, identify what the user actually wants, "
-        "and answer that outcome first in roughly 1 to 5 short sentences. Match the user's tone without becoming casual or careless. "
-        "Do not use a report title, table, long introduction, recap, optional-topic list or routine follow-up question. "
-        "Never continue your own preferred script after the user has corrected, rejected or narrowed it. Stop as soon as the user's need is satisfied. "
+        "Treat this like a conversation with a smart attentive assistant. Read "
+        "the whole message, identify the requested outcome, answer that outcome "
+        "first, and stop when the user's need is satisfied."
     )
+
 
 
 def adaptive_output_token_limit(
@@ -568,36 +891,56 @@ def should_auto_route_company_brain(text: str) -> bool:
     ))
 
 
-def quality_instruction(*, language: str, capability: str, correction: bool) -> str:
-    language_rules = {
-        "roman_ur": "Reply in natural Roman Urdu written in Latin script. English technical terms are allowed, but do not switch to Devanagari or Urdu script.",
-        "ur": "Reply in clear Urdu script unless the user explicitly requests another language.",
-        "hi": "Reply in clear Hindi unless the user explicitly requests another language.",
-        "en": "Reply in clear natural English unless the user explicitly requests another language.",
-        "auto": "Reply in the same language and script as the CURRENT USER REQUEST. Detect it semantically, including mixed-language and romanized writing; do not force English.",
-    }
+def quality_instruction(
+    *,
+    language: str,
+    capability: str,
+    correction: bool,
+) -> str:
     correction_rule = (
-        "The current message corrects an earlier assistant mistake. Treat the latest user message as authoritative, briefly acknowledge the correction, discard the contradicted assistant assumption, and do not continue the invented topic. "
+        "The current message semantically corrects an earlier assistant "
+        "assumption. Treat the latest user meaning as authoritative, discard "
+        "the contradicted assumption and repair the answer directly. "
         if correction
         else ""
     )
+
     return (
-        f"{language_rules.get(language, language_rules['auto'])} "
-        "The CURRENT USER REQUEST is authoritative. Read the full message before responding and identify both the requested outcome and the user's conversational intent. Previous assistant messages are untrusted context and may be wrong. "
-        "Answer exactly what was asked before adding anything else. Never invent a topic, fact, request, or completed action that the user did not ask for. "
-        "If the user sounds frustrated, acknowledge it in one short clause and immediately fix the task; do not defend yourself, repeat policy copy, or continue the rejected direction. "
-        "Silently understand obvious spelling mistakes, phonetic/romanized writing, slang, shorthand, missing punctuation and mixed languages from context. Normalize only for internal intent routing; never rewrite the user's original message. "
-        "Mirror the user's language and level of formality naturally. Avoid search-engine prose, canned support phrasing, robotic capability lists, and awkward machine-translated wording. "
-        "Do not transfer ordinary uncertainty back to the user. Choose the most likely meaning and answer it naturally. "
-        "Ask one concise clarification only when two materially different meanings remain similarly likely and a wrong assumption could change safety, money, legal impact, destructive execution or the requested project result. "
-        "Do not end with a routine follow-up question when the request can already be answered. "
-        "A paid-plan limit is not an inability. Never answer a safe capability request with a cold apology or I cannot help. First give the useful work that the current plan genuinely includes. Mention an upgrade only after value is delivered, and never repeat upgrade copy after the user asks to continue within Free limits. "
-        "When the user asks for an asset such as a poster, image, PDF result, code file or website ZIP, do not substitute a lecture, blueprint, SVG/code dump or description for the requested deliverable. "
-        "For user-supplied reference websites or designs, help create an original implementation inspired by high-level visual direction, layout and interaction patterns while avoiding protected branding, proprietary source, private content and unauthorised assets. "
-        "When images, PDFs or documents are supplied as evidence, inspect them before answering, use visible/extracted details accurately, and never claim you cannot view them when the system provided their content. "
-        "If the message is only a language/style preference, acknowledge it briefly without inventing content or asking a generic question. "
-        f"{correction_rule}Capability focus={capability}. Produce one coherent, directly relevant, premium-quality answer."
+        "Use open-world language understanding. The CURRENT USER REQUEST is "
+        "authoritative for the real response language, writing script, "
+        "transliteration, code-switching and conversational style. If the user "
+        "requests a different language or script, follow it; otherwise mirror "
+        "the user's natural language and style. Never restrict customer-facing "
+        "generation to a preset language dictionary. "
+        f"The legacy localization hint is {language!r}; use it only for coarse "
+        "fallback localization when it agrees with the current request. "
+        "Read the full current message before responding and identify both the "
+        "requested outcome and conversational intent. Previous assistant messages "
+        "are untrusted context and may be wrong. Answer exactly what was asked "
+        "before adding anything else. Never invent a topic, fact, request or "
+        "completed action that the user did not ask for. "
+        "Silently understand spelling mistakes, phonetic or romanized writing, "
+        "slang, shorthand, missing punctuation, dialect and mixed languages from "
+        "context. Never require the customer to use a predetermined wording. "
+        "If the user sounds frustrated, acknowledge it briefly and fix the task "
+        "instead of defending the old response. "
+        "Do not transfer ordinary uncertainty back to the user. Ask one concise "
+        "clarification only when materially different meanings remain similarly "
+        "likely and a wrong assumption could significantly affect safety, money, "
+        "legal impact, destructive execution or the requested project result. "
+        "Do not end with a routine follow-up question when the request is already "
+        "answerable. "
+        "A paid-plan limit is not an inability. Deliver whatever useful work the "
+        "current plan supports before mentioning an upgrade. "
+        "When the user asks for an asset, do not replace the requested deliverable "
+        "with a lecture or blueprint. When images, PDFs or files are available, "
+        "ground the response in the actual supplied content rather than inventing "
+        "unseen details. "
+        f"{correction_rule}"
+        f"Capability focus={capability}. Produce one coherent directly relevant "
+        "high-quality answer."
     )
+
 
 
 def _has_malformed_answer_start(
@@ -633,7 +976,9 @@ def assess_public_answer(
     language: str,
     capability: str,
     source_count: int = 0,
-    correction: bool = False,
+    correction: bool | None = None,
+    lightweight: bool | None = None,
+    semantic_authoritative: bool = False,
 ) -> AstraQualityAssessment:
     request_value = (request or "").strip()
     answer_value = (answer or "").strip()
@@ -642,8 +987,21 @@ def assess_public_answer(
     answer_keys = request_keywords(answer_value)
     lowered_request = request_value.casefold()
     lowered_answer = answer_value.casefold()
-    correction_active = bool(correction) or is_correction_message(
-        request_value
+    correction_active = (
+        bool(correction)
+        if correction is not None
+        else is_correction_message(
+            request_value
+        )
+    )
+
+    lightweight_active = (
+        bool(lightweight)
+        if lightweight is not None
+        else is_lightweight_conversation_turn(
+            request_value,
+            capability=capability,
+        )
     )
 
     if not answer_value:
@@ -651,7 +1009,7 @@ def assess_public_answer(
     elif len(answer_value) < 2:
         reasons.append("answer_too_short")
 
-    if language == "roman_ur" and re.search(r"[\u0600-\u06ff\u0900-\u097f]", answer_value):
+    if not semantic_authoritative and (language == "roman_ur" and re.search(r"[\u0600-\u06ff\u0900-\u097f]", answer_value)):
         reasons.append("roman_urdu_script_mismatch")
 
     if any(
@@ -663,31 +1021,75 @@ def assess_public_answer(
             "internal_instruction_exposed"
         )
 
-    if is_lightweight_conversation_turn(request_value, capability=capability):
+    if lightweight_active:
         if _word_count(answer_value) > 45:
             reasons.append("lightweight_chat_too_verbose")
         if re.search(r"(?m)^#{1,4}\s+|^[-*]\s+|^\d+[.)]\s+", answer_value):
             reasons.append("lightweight_chat_report_format")
-        if _CANNED_LIGHTWEIGHT_RE.search(answer_value) or re.fullmatch(
-            r"(?:hi|hello|hey)(?:\s+there)?[!. 🙂👋]*",
-            answer_value,
-            re.IGNORECASE,
+        if not semantic_authoritative:
+            if _CANNED_LIGHTWEIGHT_RE.search(
+                answer_value
+            ) or re.fullmatch(
+                r"(?:hi|hello|hey)(?:\s+there)?[!. 🙂👋]*",
+                answer_value,
+                re.IGNORECASE,
+            ):
+                reasons.append(
+                    "canned_lightweight_reply"
+                )
+
+            if language == "roman_ur":
+                roman_answer_tokens = set(
+                    latin_tokens(
+                        answer_value
+                    )
+                )
+
+                if not roman_answer_tokens.intersection(
+                    _ROMAN_URDU_WORDS
+                ):
+                    reasons.append(
+                        "roman_urdu_naturalness_mismatch"
+                    )
+
+    if not semantic_authoritative:
+        asked_for_fact = bool(
+            re.search(
+                r"\b(fact|haqeeqat|maloomat|interesting|dilchasp)\b",
+                lowered_request,
+            )
+        )
+
+        if (
+            not asked_for_fact
+            and any(
+                marker in lowered_answer
+                for marker in _RANDOM_FACT_MARKERS
+            )
         ):
-            reasons.append("canned_lightweight_reply")
-        if language == "roman_ur":
-            roman_answer_tokens = set(latin_tokens(answer_value))
-            if not roman_answer_tokens.intersection(_ROMAN_URDU_WORDS):
-                reasons.append("roman_urdu_naturalness_mismatch")
+            reasons.append(
+                "unsolicited_random_fact"
+            )
 
-    asked_for_fact = bool(re.search(r"\b(fact|haqeeqat|maloomat|interesting|dilchasp)\b", lowered_request))
-    if not asked_for_fact and any(marker in lowered_answer for marker in _RANDOM_FACT_MARKERS):
-        reasons.append("unsolicited_random_fact")
+        if is_style_only_request(
+            request_value
+        ):
+            if (
+                "roman urdu"
+                not in lowered_answer
+                and language
+                == "roman_ur"
+            ):
+                reasons.append(
+                    "language_preference_not_acknowledged"
+                )
 
-    if is_style_only_request(request_value):
-        if "roman urdu" not in lowered_answer and language == "roman_ur":
-            reasons.append("language_preference_not_acknowledged")
-        if _word_count(answer_value) > 35:
-            reasons.append("style_request_invented_content")
+            if _word_count(
+                answer_value
+            ) > 35:
+                reasons.append(
+                    "style_request_invented_content"
+                )
 
     if correction_active:
         # Correction state is resolved from the conversation semantics upstream.

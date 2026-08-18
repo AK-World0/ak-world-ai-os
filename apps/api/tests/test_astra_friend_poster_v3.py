@@ -136,7 +136,14 @@ def test_friend_style_requires_exact_outcome_first() -> None:
         capability="chat",
         mode="smart",
     )
-    assert "smart, attentive friend" in default_instruction
+    default_normalized = " ".join(
+        default_instruction.casefold().split()
+    )
+
+    assert "whole message" in default_normalized
+    assert "requested outcome" in default_normalized
+    assert "answer" in default_normalized
+    assert "first" in default_normalized
     assert "answer that outcome first" in default_instruction
 
 
