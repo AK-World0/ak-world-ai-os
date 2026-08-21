@@ -932,6 +932,7 @@ def _conversation_history(
     max_chars: int = 4000,
     correction: bool | None = None,
     semantic_relation: str | None = None,
+    semantic_confidence: float | None = None,
 ) -> str:
     """Build bounded conversation context with semantic authority first.
 
@@ -969,8 +970,24 @@ def _conversation_history(
         or ""
     ).strip()
 
+    # Low-confidence semantic output must never erase same-chat continuity.
+    # None preserves historical behavior for any older internal caller.
+    semantic_confidence_value = (
+        1.0
+        if semantic_confidence is None
+        else max(
+            0.0,
+            min(
+                float(semantic_confidence),
+                1.0,
+            ),
+        )
+    )
+
     semantic_authoritative = bool(
         relation
+        and relation != "unknown"
+        and semantic_confidence_value >= 0.55
     )
 
     correction_active = (
@@ -998,14 +1015,20 @@ def _conversation_history(
 
     older = rows[:-6]
 
+    reference_buffer = False
+
     if semantic_authoritative:
-        # Semantic relation, not literal vocabulary overlap, decides how much
-        # previous conversational state remains relevant.
+        # Semantic relation controls history scope, but it must not delete the
+        # immediately preceding exchange. A resolver can misclassify terse,
+        # elliptical, multilingual, typo-heavy, or pronoun-based follow-ups.
+        # Keeping one recent user/assistant pair lets the answer model resolve
+        # the referent without importing older unrelated work.
         if relation in {
             "topic_change",
             "new_request",
         }:
-            recent = []
+            recent = rows[-2:]
+            reference_buffer = bool(recent)
 
         elif relation == "social":
             recent = rows[-2:]
@@ -1117,6 +1140,16 @@ def _conversation_history(
         rendered.append(
             "DURABLE CONVERSATION SUMMARY:\n"
             + summary[-summary_cap:]
+        )
+
+    if reference_buffer:
+        rendered.append(
+            "RECENT SAME-CHAT REFERENCE BUFFER — the semantic resolver "
+            "classified the current turn as a topic change or new request. "
+            "Use this immediately preceding exchange only when the current "
+            "message actually depends on it for a referent, ellipsis, omitted "
+            "subject, clarification, or continuation. Otherwise ignore it. "
+            "The CURRENT USER REQUEST remains authoritative."
         )
 
     if correction_active:
@@ -3471,6 +3504,11 @@ def execute_workspace_turn(
         correction=correction,
         semantic_relation=(
             semantic_resolution.relation
+            if semantic_resolution is not None
+            else None
+        ),
+        semantic_confidence=(
+            semantic_resolution.confidence
             if semantic_resolution is not None
             else None
         ),
