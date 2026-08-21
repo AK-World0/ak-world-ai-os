@@ -1,8 +1,9 @@
 FROM node:22-slim AS agentrouter-claude-cli
-RUN npm install -g @anthropic-ai/claude-code@2.1.226 \
+RUN npm install -g --include=optional @anthropic-ai/claude-code@2.1.226 @openai/codex@0.148.0 \
     && echo "CLAUDE_LINK=$(command -v claude)" \
     && echo "CLAUDE_REAL=$(readlink -f "$(command -v claude)")" \
-    && claude --version
+    && claude --version \
+    && codex --version
 
 FROM python:3.12-slim AS runtime
 
@@ -10,10 +11,12 @@ FROM python:3.12-slim AS runtime
 COPY --from=agentrouter-claude-cli /usr/local/bin/node /usr/local/bin/node
 COPY --from=agentrouter-claude-cli /usr/local/bin/claude /usr/local/bin/claude
 COPY --from=agentrouter-claude-cli /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN echo "RUNTIME_CLAUDE_LINK=$(command -v claude)" \
+RUN ln -sf /usr/local/lib/node_modules/@openai/codex/bin/codex.js /usr/local/bin/codex \
+    && echo "RUNTIME_CLAUDE_LINK=$(command -v claude)" \
     && echo "RUNTIME_CLAUDE_REAL=$(readlink -f "$(command -v claude)")" \
     && node --version \
-    && claude --version
+    && claude --version \
+    && codex --version
 
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
