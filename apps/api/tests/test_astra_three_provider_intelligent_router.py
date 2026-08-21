@@ -21,10 +21,10 @@ def _read(path: str) -> str:
 
 def test_all_astra_customer_model_preferences_use_only_owner_approved_providers() -> None:
     assert ASTRA_APPROVED_PROVIDER_KEYS == {
-        "nara-adapter",
         "agentrouter-adapter",
         "bluesminds-adapter",
     }
+    assert "nara-adapter" in ASTRA_LEGACY_TEXT_PROVIDER_KEYS
     assert ASTRA_APPROVED_PROVIDER_KEYS.isdisjoint(ASTRA_LEGACY_TEXT_PROVIDER_KEYS)
     assert ASTRA_ROUTE_MODEL_PREFERENCES
     for preferences in ASTRA_ROUTE_MODEL_PREFERENCES.values():
@@ -33,7 +33,7 @@ def test_all_astra_customer_model_preferences_use_only_owner_approved_providers(
 
 
 def test_strong_models_are_mapped_to_the_work_they_fit() -> None:
-    assert ASTRA_ROUTE_MODEL_PREFERENCES["pro"][0].model_key == "claude-opus-4-8"
+    assert ASTRA_ROUTE_MODEL_PREFERENCES["pro"][0].model_key == "gpt-5.6-sol"
     assert ASTRA_ROUTE_MODEL_PREFERENCES["coding"][0].model_key == "claude-opus-4-8"
     assert ASTRA_ROUTE_MODEL_PREFERENCES["fast"][0].model_key == "nvidia/llama-3.3-nemotron-super-49b-v1"
     assert ASTRA_ROUTE_MODEL_PREFERENCES["vision"][0].model_key == "nvidia/nemotron-nano-12b-v2-vl"
@@ -123,12 +123,12 @@ def test_discovered_model_metadata_marks_curated_and_vision_models() -> None:
     assert "vision" in vision["astra_capabilities"]
 
 
-def test_gateway_uses_actual_routed_model_and_three_provider_candidate_selector() -> None:
+def test_gateway_uses_actual_routed_model_and_two_provider_candidate_selector() -> None:
     source = _read("apps/api/app/services/ai_gateway.py")
     assert "def configured_adapter_for_route(" in source
     assert "model=model.model_key" in source
     assert "def select_astra_route_candidates(" in source
-    assert '"astra_three_provider_only": is_astra_customer' in source
+    assert '"astra_two_provider_only": is_astra_customer' in source
     assert "ASTRA_APPROVED_PROVIDER_KEYS" in source
 
 
