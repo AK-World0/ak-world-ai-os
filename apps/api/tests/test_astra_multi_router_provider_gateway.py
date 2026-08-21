@@ -78,7 +78,7 @@ def test_paid_primary_provider_accepts_new_router_names() -> None:
         assert settings.ai_primary_text_provider == key
 
 
-def test_agentrouter_non_claude_model_uses_openai_compatible_adapter() -> None:
+def test_agentrouter_non_claude_model_uses_official_codex_responses_adapter() -> None:
     settings = Settings(
         app_env="test",
         ai_external_providers_enabled=True,
@@ -91,5 +91,6 @@ def test_agentrouter_non_claude_model_uses_openai_compatible_adapter() -> None:
         agentrouter_output_cost_microusd_per_1k=36000,
     )
     specs = {row[0]: row for row in _provider_specs(settings)}
-    assert specs["agentrouter-adapter"][2] == "agentrouter_chat_completions"
-    assert specs["agentrouter-adapter"][5]["api_family"] == "openai_compatible_chat"
+    assert specs["agentrouter-adapter"][2] == "agentrouter_codex_responses"
+    assert specs["agentrouter-adapter"][5]["api_family"] == "codex_responses_cli"
+    assert specs["agentrouter-adapter"][5]["transport"] == "official_codex_responses"

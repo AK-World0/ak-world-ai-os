@@ -654,6 +654,290 @@ class AgentRouterClaudeCodeAdapter:
         )
 
 
+
+class AgentRouterCodexResponsesAdapter:
+    # AgentRouter GPT transport through the supported official OpenAI Codex client.
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        provider_name: str,
+        api_base_url: str,
+        api_key: str,
+        model: str,
+    ) -> None:
+        self.settings = settings
+        self.provider_name = provider_name
+        self.api_base_url = api_base_url
+        self.api_key = api_key
+        self.model = model
+
+    def _redact(self, value: str) -> str:
+        cleaned = value or ""
+        if self.api_key:
+            cleaned = cleaned.replace(self.api_key, "[REDACTED]")
+        return cleaned[:2000]
+
+    def _responses_base_url(self) -> str:
+        base = self.api_base_url.rstrip("/")
+        return base if base.endswith("/v1") else f"{base}/v1"
+
+    @staticmethod
+    def _toml_string(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    def _parse_jsonl(stdout: str) -> tuple[str, dict[str, Any]]:
+        messages: list[str] = []
+        usage: dict[str, Any] = {}
+        thread_id = ""
+        errors: list[str] = []
+
+        for raw_line in (stdout or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(event, dict):
+                continue
+
+            event_type = str(event.get("type") or "")
+
+            if event_type == "thread.started":
+                thread_id = str(event.get("thread_id") or thread_id)
+            elif event_type == "item.completed":
+                item = event.get("item")
+                if (
+                    isinstance(item, dict)
+                    and item.get("type") == "agent_message"
+                    and isinstance(item.get("text"), str)
+                    and item["text"].strip()
+                ):
+                    messages.append(item["text"].strip())
+            elif event_type == "turn.completed":
+                raw_usage = event.get("usage")
+                if isinstance(raw_usage, dict):
+                    usage = dict(raw_usage)
+            elif event_type == "turn.failed":
+                error = event.get("error")
+                if isinstance(error, dict):
+                    errors.append(str(error.get("message") or error))
+                elif error:
+                    errors.append(str(error))
+            elif event_type == "error":
+                message = event.get("message")
+                if message:
+                    errors.append(str(message))
+
+        return "\n".join(messages).strip(), {
+            "thread_id": thread_id,
+            "usage": usage,
+            "errors": errors,
+        }
+
+    def execute(
+        self,
+        *,
+        input_text: str,
+        instruction: str | None,
+        max_output_tokens: int,
+        tool_config: dict[str, Any] | None = None,
+        image_inputs: list[dict[str, str]] | None = None,
+        stream_callback: Callable[[str], None] | None = None,
+    ) -> ProviderTextResult:
+        if tool_config:
+            raise ProviderAdapterError(
+                "AgentRouter Codex text transport does not expose tool execution"
+            )
+        if image_inputs:
+            raise ProviderAdapterError(
+                "AgentRouter Codex text transport does not expose image input"
+            )
+        if not input_text.strip():
+            raise ProviderAdapterError(
+                "AgentRouter Codex transport requires non-empty input"
+            )
+
+        started = time.perf_counter()
+        instruction_text = (instruction or "").strip()
+        requested_limit = max(1, int(max_output_tokens))
+
+        prompt_parts = [
+            "You are the governed text-generation transport for Astra AI.",
+            "Do not use tools, shell commands, files, web search, subagents, or external actions.",
+            "Return only the assistant answer to the supplied user input.",
+            f"Keep the response within approximately {requested_limit} output tokens.",
+        ]
+        if instruction_text:
+            prompt_parts.extend(["", "ASTRA INSTRUCTION:", instruction_text])
+        prompt_parts.extend(["", "USER INPUT:", input_text.strip()])
+        prompt = "\n".join(prompt_parts)
+
+        timeout_seconds = max(
+            15.0,
+            float(self.settings.ai_gateway_timeout_seconds),
+        )
+
+        with tempfile.TemporaryDirectory(
+            prefix="astra-agentrouter-codex-"
+        ) as temp_name:
+            temp_root = Path(temp_name)
+            codex_home = temp_root / "codex-home"
+            work_dir = temp_root / "work"
+            codex_home.mkdir(mode=0o700)
+            work_dir.mkdir(mode=0o700)
+
+            config_path = codex_home / "config.toml"
+            config_path.write_text(
+                "\n".join(
+                    [
+                        f"model = {self._toml_string(self.model)}",
+                        'model_provider = "agentrouter"',
+                        'approval_policy = "never"',
+                        'sandbox_mode = "read-only"',
+                        'web_search = "disabled"',
+                        "",
+                        "[features]",
+                        "shell_tool = false",
+                        "unified_exec = false",
+                        "multi_agent = false",
+                        "",
+                        "[model_providers.agentrouter]",
+                        'name = "AgentRouter"',
+                        f"base_url = {self._toml_string(self._responses_base_url())}",
+                        'wire_api = "responses"',
+                        'env_key = "AGENTROUTER_API_KEY"',
+                        "requires_openai_auth = false",
+                        "supports_websockets = false",
+                        "request_max_retries = 0",
+                        "stream_max_retries = 0",
+                        "stream_idle_timeout_ms = 45000",
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            config_path.chmod(0o600)
+
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HOME": str(codex_home),
+                    "CODEX_HOME": str(codex_home),
+                    "AGENTROUTER_API_KEY": self.api_key,
+                    "NO_COLOR": "1",
+                    "OTEL_SDK_DISABLED": "true",
+                }
+            )
+
+            ca_bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+            if ca_bundle.is_file():
+                env["SSL_CERT_FILE"] = str(ca_bundle)
+                env["SSL_CERT_DIR"] = "/etc/ssl/certs"
+
+            command = [
+                "codex",
+                "exec",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "--json",
+                prompt,
+            ]
+
+            try:
+                completed = subprocess.run(
+                    command,
+                    cwd=work_dir,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Codex Responses request timed out"
+                ) from exc
+            except OSError as exc:
+                raise ProviderAdapterError(
+                    f"{self.provider_name} Codex client could not start: "
+                    f"{self._redact(str(exc))}"
+                ) from exc
+
+        if completed.returncode != 0:
+            detail = self._redact(
+                (completed.stderr or "").strip()
+                or (completed.stdout or "").strip()
+                or f"exit code {completed.returncode}"
+            )
+            raise ProviderAdapterError(
+                f"{self.provider_name} Codex Responses request failed: {detail}"
+            )
+
+        text, metadata = self._parse_jsonl(completed.stdout or "")
+        if not text:
+            error_detail = "; ".join(metadata.get("errors") or [])
+            detail = self._redact(
+                error_detail
+                or (completed.stderr or "").strip()
+                or "no agent message was returned"
+            )
+            raise ProviderAdapterError(
+                f"{self.provider_name} Codex Responses returned no text: {detail}"
+            )
+
+        usage = metadata.get("usage")
+        usage = usage if isinstance(usage, dict) else {}
+
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+        if input_tokens <= 0:
+            input_tokens = _estimated_tokens(input_text + instruction_text)
+        if output_tokens <= 0:
+            output_tokens = _estimated_tokens(text)
+
+        if stream_callback is not None:
+            stream_callback(text)
+
+        return ProviderTextResult(
+            text=text,
+            data={
+                "provider_response_id": metadata.get("thread_id"),
+                "session_id": metadata.get("thread_id"),
+                "adapter_mode": "agentrouter_codex_responses_cli",
+                "wire_api": "responses",
+                "transport": "official_codex_cli",
+                "streamed": stream_callback is not None,
+                "stream_bridge": (
+                    "single_chunk"
+                    if stream_callback is not None
+                    else None
+                ),
+                "cached_input_tokens": int(
+                    usage.get("cached_input_tokens") or 0
+                ),
+                "reasoning_output_tokens": int(
+                    usage.get("reasoning_output_tokens") or 0
+                ),
+                "max_output_tokens_requested": requested_limit,
+                "truncated": False,
+            },
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=max(
+                1,
+                int((time.perf_counter() - started) * 1000),
+            ),
+        )
+
+
+
 class AnthropicCompatibleMessagesAdapter:
     """Anthropic Messages-compatible gateway adapter with configurable URL/auth.
 

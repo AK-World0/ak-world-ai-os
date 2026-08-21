@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.models import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger, Tenant
 from app.services.ai_provider_adapters import provider_timeout_scope
 from app.services.ai_provider_adapters import (
+    AgentRouterCodexResponsesAdapter,
     AgentRouterClaudeCodeAdapter,
     AnthropicCompatibleMessagesAdapter,
     AnthropicMessagesAdapter,
@@ -377,10 +378,10 @@ def configured_adapters(db: Session | None = None) -> dict[str, AIAdapter]:
                 auth_mode="bearer",
             )
         else:
-            adapters["agentrouter_chat_completions"] = OpenAICompatibleChatAdapter(
+            adapters["agentrouter_codex_responses"] = AgentRouterCodexResponsesAdapter(
                 settings,
                 provider_name="AgentRouter",
-                api_base_url=_openai_compatible_v1_base(settings.agentrouter_api_base_url),
+                api_base_url=settings.agentrouter_api_base_url,
                 api_key=settings.agentrouter_api_key,
                 model=settings.agentrouter_model,
             )
@@ -426,10 +427,10 @@ def configured_adapter_for_route(
                 model=model.model_key,
                 auth_mode="bearer",
             )
-        return OpenAICompatibleChatAdapter(
+        return AgentRouterCodexResponsesAdapter(
             settings,
             provider_name="AgentRouter",
-            api_base_url=_openai_compatible_v1_base(settings.agentrouter_api_base_url),
+            api_base_url=settings.agentrouter_api_base_url,
             api_key=settings.agentrouter_api_key,
             model=model.model_key,
         )
@@ -519,7 +520,7 @@ def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, st
         (
             "agentrouter-adapter",
             "AgentRouter",
-            "agentrouter_anthropic_messages" if _agentrouter_uses_anthropic_messages(settings.agentrouter_model) else "agentrouter_chat_completions",
+            "agentrouter_anthropic_messages" if _agentrouter_uses_anthropic_messages(settings.agentrouter_model) else "agentrouter_codex_responses",
             "active" if readiness["agentrouter"] else "disabled",
             True,
             {
@@ -528,12 +529,12 @@ def _provider_specs(settings: Settings | None = None) -> list[tuple[str, str, st
                 "api_family": (
                     "claude_code_cli"
                     if _agentrouter_uses_anthropic_messages(settings.agentrouter_model)
-                    else "openai_compatible_chat"
+                    else "codex_responses_cli"
                 ),
                 "transport": (
                     "official_claude_code"
                     if _agentrouter_uses_anthropic_messages(settings.agentrouter_model)
-                    else "openai_compatible_chat"
+                    else "official_codex_responses"
                 ),
                 "free_pool_candidate": False,
                 "provider_role": "premium-frontier",
