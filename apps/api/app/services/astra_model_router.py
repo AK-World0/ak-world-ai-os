@@ -5,16 +5,16 @@ from typing import Any
 
 
 # Astra customer text/reasoning/coding traffic is intentionally restricted to
-# these three owner-approved providers. Other integrations may stay configured
+# these two owner-approved providers. Other integrations may stay configured
 # for unrelated platform features (for example live voice), but they are never
 # candidates for Astra customer answer generation.
 ASTRA_APPROVED_PROVIDER_KEYS = frozenset({
-    "nara-adapter",
     "agentrouter-adapter",
     "bluesminds-adapter",
 })
 
 ASTRA_LEGACY_TEXT_PROVIDER_KEYS = frozenset({
+    "nara-adapter",
     "openai-adapter",
     "openai-free-adapter",
     "anthropic-adapter",
@@ -33,7 +33,7 @@ class AstraModelPreference:
 
 
 # Quality-first curated choices from the live model inventories discovered on
-# the three approved providers. The order is intentional: the first healthy
+# the two approved providers. The order is intentional: the first healthy
 # model wins, then the gateway falls through only within this approved set.
 #
 # AgentRouter's Claude transport is independently verified but materially slower,
@@ -42,51 +42,46 @@ class AstraModelPreference:
 ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "fast": (
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
     ),
     "smart": (
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
     "reasoning": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "pro": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "coding": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "builder": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "research": (
-        AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
-    ),
-    "business": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+    ),
+    "business": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "creative": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
         AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "vision": (
@@ -94,14 +89,13 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
         AstraModelPreference("bluesminds-adapter", "meta/llama-3.2-11b-vision-instruct"),
     ),
     "quality_judge": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
     ),
     "recovery": (
+        AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("nara-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-super-120b-a12b"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
 }
 
@@ -199,34 +193,8 @@ def model_profile_metadata(provider_key: str, model_key: str) -> dict[str, Any]:
 
 
 def route_preferences(profile: str) -> tuple[AstraModelPreference, ...]:
-    normalized = (
-        profile or "smart"
-    ).strip().lower()
-
-    # Public Fast/instant chat uses already-verified low-latency,
-    # OpenAI-compatible routes. Claude Code CLI remains available to
-    # deeper Smart/Think/Pro workflows but not the instant lane.
-    if normalized == "fast":
-        return (
-            # Best current live latency evidence.
-            AstraModelPreference(
-                "bluesminds-adapter",
-                "nvidia/nemotron-3-super-120b-a12b",
-            ),
-
-            # Availability rescue when the preferred Fast route fails.
-            AstraModelPreference(
-                "agentrouter-adapter",
-                "claude-opus-4-8",
-            ),
-
-            # Final governed availability fallback.
-            AstraModelPreference(
-                "bluesminds-adapter",
-                "nvidia/llama-3.3-nemotron-super-49b-v1",
-            ),
-        )
-
+    # One curated matrix is the single routing authority.
+    normalized = (profile or "smart").strip().lower()
     return ASTRA_ROUTE_MODEL_PREFERENCES.get(
         normalized,
         ASTRA_ROUTE_MODEL_PREFERENCES["smart"],

@@ -622,6 +622,13 @@ def _ordered_provider_keys(
     plan_code: str,
     active_provider_keys: set[str],
 ) -> list[str]:
+    if str(plan_code).startswith("astra_"):
+        active_provider_keys = {
+            key
+            for key in active_provider_keys
+            if key in {"agentrouter", "bluesminds"}
+        }
+
     if plan_code == "astra_free":
         ordered = [key for key in settings.astra_free_provider_order if key in active_provider_keys]
         if not settings.astra_free_openai_emergency_enabled:
@@ -679,6 +686,33 @@ def _sync_astra_discovered_models(
         # omits it from discovery while changing aliases.
         if default_model and default_model not in discovered:
             discovered.append(default_model)
+
+        curated_route_models: list[str] = []
+        for route_profile_name in (
+            "fast",
+            "smart",
+            "reasoning",
+            "pro",
+            "coding",
+            "builder",
+            "research",
+            "business",
+            "recovery",
+            "quality_judge",
+            "vision",
+            "creative",
+        ):
+            for preference in route_preferences(route_profile_name):
+                if (
+                    preference.provider_key == provider_key
+                    and preference.model_key not in curated_route_models
+                ):
+                    curated_route_models.append(preference.model_key)
+
+        for curated_model_key in curated_route_models:
+            if curated_model_key not in discovered:
+                discovered.append(curated_model_key)
+
         provider_metadata["astra_catalog_model_count"] = len(discovered)
         provider_metadata["astra_text_routing_restricted"] = True
         provider.provider_metadata = provider_metadata
@@ -1176,7 +1210,6 @@ def select_astra_route_candidates(
                 not in {
                     "bluesminds-adapter",
                     "agentrouter-adapter",
-                    "nara-adapter",
                 }
             ):
                 continue
@@ -1226,16 +1259,7 @@ def select_astra_route_candidates(
 _ASTRA_FAST_MODEL_REQUEST_OVERRIDES: dict[
     tuple[str, str],
     dict[str, Any],
-] = {
-    (
-        "bluesminds-adapter",
-        "nvidia/nemotron-3-super-120b-a12b",
-    ): {
-        "chat_template_kwargs": {
-            "enable_thinking": False,
-        },
-    },
-}
+] = {}
 
 
 def _apply_astra_generation_overrides(
@@ -1885,7 +1909,7 @@ def execute_safe_text_analysis(
     stream_callback: Callable[[str], None] | None = None,
 ) -> tuple[AIExecution, AIModelCatalog, AIProvider]:
     plan_code = current_plan_code(db, tenant_id)
-    # Only the public Astra surface gets the owner-approved three-provider
+    # Only the public Astra surface gets the owner-approved two-provider
     # customer router. Business OS/internal jobs keep their separately governed
     # route policies even when the tenant also owns an Astra subscription.
     is_astra_customer = str((request_metadata or {}).get("surface") or "").startswith("astra")
@@ -1936,7 +1960,6 @@ def execute_safe_text_analysis(
     )
 
     fast_lane_provider_keys = {
-        "nara-adapter",
         "bluesminds-adapter",
         "agentrouter-adapter",
     }
@@ -2104,14 +2127,9 @@ def execute_safe_text_analysis(
                 reused_rejected_provider,
             "response_plan_code": plan_code,
             "astra_route_profile": astra_profile if is_astra_customer else None,
-            "astra_three_provider_only": is_astra_customer,
+            "astra_two_provider_only": is_astra_customer,
             "astra_fast_lane": fast_lane,
-            "astra_fast_thinking_disabled": bool(
-                fast_lane
-                and provider.provider_key == "bluesminds-adapter"
-                and _model.model_key
-                == "nvidia/nemotron-3-super-120b-a12b"
-            ),
+            "astra_fast_thinking_disabled": False,
             "astra_fast_dynamic_routing": fast_lane,
             "astra_fast_dynamic_rank": (
                 index + 1
