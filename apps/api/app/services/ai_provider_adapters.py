@@ -522,6 +522,17 @@ class AgentRouterClaudeCodeAdapter:
         started = time.perf_counter()
         base_url = self.api_base_url.rstrip("/") + "/"
 
+        # Claude Code's provider-level output budget also covers internal model
+        # reasoning. Mapping Astra's visible-answer budget directly to this hard
+        # provider cap causes valid short-answer reasoning calls to fail before
+        # the final answer is emitted. Keep Astra's requested answer budget as
+        # the semantic target, but give the provider enough reasoning headroom.
+        requested_output_tokens = max(1, int(max_output_tokens))
+        provider_output_token_budget = min(
+            64000,
+            max(1024, requested_output_tokens * 4),
+        )
+
         with tempfile.TemporaryDirectory(prefix="astra-agentrouter-claude-") as temp_name:
             temp_root = Path(temp_name)
             home = temp_root / "home"
@@ -569,7 +580,7 @@ class AgentRouterClaudeCodeAdapter:
                 "CLAUDE_CONFIG_DIR": str(config_dir),
                 "ANTHROPIC_BASE_URL": base_url,
                 "ANTHROPIC_AUTH_TOKEN": self.api_key,
-                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(max(1, int(max_output_tokens))),
+                "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(provider_output_token_budget),
                 "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
                 "CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1",
                 "DISABLE_AUTOUPDATER": "1",
@@ -647,6 +658,9 @@ class AgentRouterClaudeCodeAdapter:
                 "stop_reason": "completed",
                 "truncated": False,
                 "claude_code_total_cost_usd": payload.get("total_cost_usd"),
+                "max_output_tokens_requested": requested_output_tokens,
+                "provider_output_token_budget": provider_output_token_budget,
+                "provider_reasoning_headroom": True,
             },
             input_tokens=input_tokens,
             output_tokens=output_tokens,

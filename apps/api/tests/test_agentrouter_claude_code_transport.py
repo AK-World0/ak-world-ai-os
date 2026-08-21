@@ -80,7 +80,10 @@ def test_agentrouter_claude_code_uses_stdin_and_isolated_official_client(monkeyp
     assert env["ANTHROPIC_BASE_URL"] == "https://agentrouter.org/"
     assert env["ANTHROPIC_AUTH_TOKEN"] == key
     assert "ANTHROPIC_API_KEY" not in env
-    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "64"
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "1024"
+    assert result.data["max_output_tokens_requested"] == 64
+    assert result.data["provider_output_token_budget"] == 1024
+    assert result.data["provider_reasoning_headroom"] is True
     assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert env["DISABLE_AUTOUPDATER"] == "1"
     assert result.text == "AGENT READY"
@@ -113,6 +116,76 @@ def test_agentrouter_stream_callback_is_safe_single_chunk_bridge(monkeypatch) ->
     assert chunks == ["STREAM READY"]
     assert result.data["streamed"] is True
     assert result.data["stream_bridge"] == "single_chunk"
+
+
+def test_agentrouter_claude_reasoning_budget_has_safe_provider_headroom(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        captured["env"] = dict(kwargs["env"])
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "is_error": False,
+                "result": "300",
+                "usage": {"input_tokens": 1200, "output_tokens": 128},
+            }),
+            stderr="",
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_provider_adapters.subprocess.run",
+        fake_run,
+    )
+
+    result = _adapter().execute(
+        input_text=(
+            "Three servers process 120 jobs in 8 minutes. "
+            "How many jobs do five servers process in 12 minutes? "
+            "Return only the integer."
+        ),
+        instruction="Return only the final integer.",
+        max_output_tokens=32,
+    )
+
+    env = captured["env"]
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "1024"
+    assert result.text == "300"
+    assert result.output_tokens == 128
+    assert result.data["max_output_tokens_requested"] == 32
+    assert result.data["provider_output_token_budget"] == 1024
+
+
+def test_agentrouter_claude_large_requested_budget_scales_with_headroom(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def fake_run(command, **kwargs):
+        captured["env"] = dict(kwargs["env"])
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "is_error": False,
+                "result": "OK",
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+            }),
+            stderr="",
+        )
+
+    monkeypatch.setattr(
+        "app.services.ai_provider_adapters.subprocess.run",
+        fake_run,
+    )
+
+    result = _adapter().execute(
+        input_text="Return OK",
+        instruction=None,
+        max_output_tokens=2000,
+    )
+
+    env = captured["env"]
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "8000"
+    assert result.data["provider_output_token_budget"] == 8000
+
 
 
 def test_agentrouter_tools_and_images_fail_closed() -> None:
