@@ -3495,6 +3495,15 @@ def execute_workspace_turn(
     db.add(user_message)
     db.flush()
 
+    # Transaction boundary: the inbound customer message is durable input.
+    # Provider selection, fallback, optional continuation, and repair passes
+    # share this SQLAlchemy Session and may roll back provider-local work.
+    # Commit the customer turn before any provider execution so a nested
+    # rollback cannot detach or erase the user_message object that the outer
+    # workspace turn must later return and refresh.
+    db.commit()
+    db.refresh(user_message)
+
     turn_now_utc = utc_now()
 
     turn_metadata[
