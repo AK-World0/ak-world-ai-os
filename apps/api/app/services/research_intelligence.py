@@ -47,6 +47,12 @@ from app.services.astra_project_bundle import (
     project_source_bundle_instruction,
 )
 from app.services.astra_memory import relevant_memory_text, remember_user_message
+from app.services.astra_general_quality import (
+    build_general_revision_input,
+    revision_is_material_improvement,
+    should_run_bounded_general_revision,
+    validate_general_answer,
+)
 from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
     adaptive_quality_mode,
@@ -4712,6 +4718,13 @@ def execute_workspace_turn(
     quality_judge_verdict = "NOT_RUN"
     quality_judge_issues: list[str] = []
     quality_judge_execution_ids: list[str] = []
+    general_validation_ran = False
+    general_revision_ran = False
+    general_revision_accepted = False
+    general_validation_score: int | None = None
+    general_validation_reasons: list[str] = []
+    general_validation_missing_sections: list[str] = []
+
     quality_assessment = assess_public_answer(
         request=content,
         answer=answer,
@@ -5229,6 +5242,197 @@ def execute_workspace_turn(
             provider = best_provider
             continuation_executions = best_segments
             quality_assessment = best_assessment
+
+        # Universal General Intelligence validation is deterministic and
+        # domain-agnostic. It checks the open-world request specification rather
+        # than matching one benchmark prompt or industry.
+        if (
+            semantic_resolution is not None
+            and not asset_rendered
+        ):
+            general_validation_ran = True
+
+            general_validation = validate_general_answer(
+                answer=answer,
+                required_sections=semantic_resolution.required_sections,
+                planning_required=semantic_resolution.planning_required,
+            )
+
+            general_validation_score = general_validation.score
+            general_validation_reasons = list(
+                general_validation.reasons
+            )
+            general_validation_missing_sections = list(
+                general_validation.missing_required_sections
+            )
+
+            turn_metadata.update({
+                "astra_general_validation_ran": True,
+                "astra_general_validation_score": general_validation.score,
+                "astra_general_validation_should_revise": general_validation.should_revise,
+                "astra_general_validation_missing_sections": list(
+                    general_validation.missing_required_sections
+                )[:12],
+                "astra_general_validation_completion_issues": list(
+                    general_validation.completion_issues
+                )[:8],
+                "astra_general_validation_consistency_issues": list(
+                    general_validation.consistency_issues
+                )[:8],
+            })
+
+            if should_run_bounded_general_revision(
+                general_validation,
+                tier=task_envelope.tier,
+                planning_required=semantic_resolution.planning_required,
+                required_section_count=len(
+                    semantic_resolution.required_sections
+                ),
+            ):
+                general_revision_ran = True
+
+                emit_run_event(
+                    run_id,
+                    code="general_intelligence_revision",
+                    label="Improving completeness and consistency",
+                    category="quality",
+                )
+
+                try:
+                    universal_revision_execution, universal_revision_model, universal_revision_provider = execute_safe_text_analysis(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        input_text=build_general_revision_input(
+                            user_request=content,
+                            request_specification=_render_request_specification(
+                                semantic_resolution
+                            ),
+                            draft=answer,
+                            validation=general_validation,
+                        ),
+                        instruction=(
+                            instruction
+                            + " Perform exactly one bounded completion/consistency revision. "
+                            + "Preserve supported facts and correct content. Return only the final answer."
+                        ),
+                        idempotency_key=(
+                            f"{(idempotency_key or execution.id)[:125]}:general-validation-revision"
+                        )[:180],
+                        max_output_tokens=(
+                            settings.astra_code_repair_max_output_tokens
+                            if capability in {
+                                "software_builder",
+                                "website_builder",
+                            }
+                            else settings.astra_personal_max_output_tokens
+                        ),
+                        request_metadata={
+                            **turn_metadata,
+                            "surface": "astra-ai",
+                            "conversation_id": conversation.id,
+                            "external_actions": False,
+                            "internal_quality_revision": True,
+                            "internal_general_intelligence_revision": True,
+                            "astra_capability": capability,
+                            "astra_quality_mode": quality_mode,
+                        },
+                        context_text=context_text,
+                        context_metadata=context_metadata,
+                        context_output_data=context_output_data,
+                        image_inputs=image_inputs,
+                        stream_callback=None,
+                    )
+
+                    revised_answer, revised_truncated, revised_segments, revised_tokens, revised_cost = _complete_astra_answer(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        original_request=content,
+                        instruction=instruction,
+                        root_execution=universal_revision_execution,
+                        idempotency_key=(
+                            f"{(idempotency_key or execution.id)[:125]}:general-validation-revision"
+                        )[:180],
+                        turn_metadata={
+                            **turn_metadata,
+                            "internal_general_intelligence_revision": True,
+                        },
+                        run_id=run_id,
+                    )
+
+                    revised_validation = validate_general_answer(
+                        answer=revised_answer,
+                        required_sections=semantic_resolution.required_sections,
+                        planning_required=semantic_resolution.planning_required,
+                    )
+
+                    revised_assessment = assess_public_answer(
+                        request=content,
+                        answer=revised_answer,
+                        language=language,
+                        capability=capability,
+                        source_count=len(
+                            context_output_data.get(
+                                "astra_web_sources"
+                            )
+                            or []
+                        ),
+                        correction=correction,
+                    )
+
+                    if (
+                        revision_is_material_improvement(
+                            previous=general_validation,
+                            revised=revised_validation,
+                        )
+                        and (
+                            revised_assessment.passed
+                            or revised_assessment.score
+                            >= quality_assessment.score
+                        )
+                    ):
+                        answer = revised_answer
+                        truncated = revised_truncated
+                        execution = universal_revision_execution
+                        model = universal_revision_model
+                        provider = universal_revision_provider
+                        continuation_executions = revised_segments
+                        aggregate_total_tokens += revised_tokens
+                        aggregate_cost_microusd += revised_cost
+                        quality_assessment = revised_assessment
+
+                        general_validation = revised_validation
+                        general_validation_score = revised_validation.score
+                        general_validation_reasons = list(
+                            revised_validation.reasons
+                        )
+                        general_validation_missing_sections = list(
+                            revised_validation.missing_required_sections
+                        )
+                        general_revision_accepted = True
+
+                        set_run_partial_text(
+                            run_id,
+                            answer,
+                        )
+
+                    turn_metadata.update({
+                        "astra_general_revision_ran": True,
+                        "astra_general_revision_accepted": general_revision_accepted,
+                        "astra_general_validation_score": general_validation_score,
+                        "astra_general_validation_reasons": general_validation_reasons[:12],
+                    })
+
+                except AIGatewayError as exc:
+                    turn_metadata.update({
+                        "astra_general_revision_ran": True,
+                        "astra_general_revision_accepted": False,
+                        "astra_general_revision_transport_unavailable": True,
+                        "astra_general_revision_transport_error": str(exc)[:500],
+                    })
 
         if (
             quality_assessment.passed
