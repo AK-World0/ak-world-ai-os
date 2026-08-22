@@ -22,6 +22,11 @@ _PROVIDER_TIMEOUT_OVERRIDE_SECONDS: ContextVar[float | None] = ContextVar(
     default=None,
 )
 
+_PROVIDER_DEADLINE_MONOTONIC: ContextVar[float | None] = ContextVar(
+    "astra_provider_deadline_monotonic",
+    default=None,
+)
+
 
 @contextmanager
 def provider_timeout_scope(seconds: float | None):
@@ -40,12 +45,37 @@ def provider_timeout_scope(seconds: float | None):
     token = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.set(
         normalized
     )
+    deadline_token = _PROVIDER_DEADLINE_MONOTONIC.set(
+        None
+        if normalized is None
+        else time.monotonic() + normalized
+    )
 
     try:
         yield
     finally:
+        _PROVIDER_DEADLINE_MONOTONIC.reset(
+            deadline_token
+        )
         _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.reset(
             token
+        )
+
+
+def _provider_deadline_expired() -> bool:
+    deadline = _PROVIDER_DEADLINE_MONOTONIC.get()
+    return bool(
+        deadline is not None
+        and time.monotonic() >= deadline
+    )
+
+
+def _raise_if_provider_deadline_expired(
+    provider_name: str,
+) -> None:
+    if _provider_deadline_expired():
+        raise ProviderAdapterError(
+            f"{provider_name} request timed out"
         )
 
 
@@ -56,15 +86,27 @@ def _effective_provider_timeout_seconds(settings) -> float:
     )
 
     override = _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.get()
+    deadline = _PROVIDER_DEADLINE_MONOTONIC.get()
 
     if override is None:
         return configured
+
+    remaining = float(override)
+
+    if deadline is not None:
+        remaining = min(
+            remaining,
+            max(
+                0.0,
+                deadline - time.monotonic(),
+            ),
+        )
 
     return max(
         0.25,
         min(
             configured,
-            float(override),
+            remaining,
         ),
     )
 
@@ -1324,6 +1366,9 @@ class OpenAICompatibleChatAdapter:
                         response.read()
                         _json_or_error(response, self.provider_name)
                     for line in response.iter_lines():
+                        _raise_if_provider_deadline_expired(
+                            self.provider_name
+                        )
                         event = _sse_json(line)
                         if event is None:
                             continue
@@ -1356,6 +1401,9 @@ class OpenAICompatibleChatAdapter:
                             if delta_text:
                                 chunks.append(delta_text)
                                 stream_callback(delta_text)
+            _raise_if_provider_deadline_expired(
+                self.provider_name
+            )
             text = "".join(chunks).strip()
 
         if not text:
