@@ -2954,6 +2954,12 @@ def execute_workspace_turn(
         else None
     )
 
+    if astra_turn_started_monotonic is not None:
+        turn_metadata.setdefault(
+            "astra_interactive_turn_started_monotonic",
+            astra_turn_started_monotonic,
+        )
+
     plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
     free_plan = plan_code == "astra_free"
     requested_mode = str(turn_metadata.get("agent_mode") or "smart")

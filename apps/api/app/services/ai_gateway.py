@@ -1954,6 +1954,10 @@ def execute_safe_text_analysis(
     blocked_provider_keys: set[str] = set()
     errors: list[str] = []
 
+    metadata = dict(
+        request_metadata or {}
+    )
+
     fast_lane = bool(
         is_astra_customer
         and astra_profile == "fast"
@@ -1964,23 +1968,75 @@ def execute_safe_text_analysis(
         "agentrouter-adapter",
     }
 
-    # This is deliberately request-local. The global 180-second gateway
-    # timeout remains untouched for Deep Research, coding and long jobs.
-    fast_lane_budget_seconds = 10.5
-    fast_lane_attempt_seconds = 4.5
+    execution_tier = str(
+        metadata.get(
+            "astra_execution_tier"
+        )
+        or ""
+    ).strip().lower()
 
-    fast_lane_started_raw = (
-        (request_metadata or {}).get(
+    interactive_mode = str(
+        metadata.get("agent_mode")
+        or metadata.get("astra_agent_mode")
+        or "smart"
+    ).strip().lower()
+
+    internal_fast_preflight = bool(
+        metadata.get(
+            "internal_semantic_resolver"
+        )
+        or metadata.get(
+            "internal_attachment_reference_resolver"
+        )
+    )
+
+    # Foreground Smart chat has a bounded wall-clock budget. Deep Research,
+    # explicit Thinking/Pro, coding, builders and background work keep their
+    # existing longer provider policy.
+    interactive_deadline = bool(
+        is_astra_customer
+        and (
+            internal_fast_preflight
+            or fast_lane
+            or (
+                interactive_mode
+                in {
+                    "smart",
+                    "smart_fast",
+                }
+                and execution_tier
+                in {
+                    "instant",
+                    "standard",
+                }
+            )
+        )
+    )
+
+    if internal_fast_preflight:
+        interactive_budget_seconds = 4.0
+    elif execution_tier == "instant" or fast_lane:
+        interactive_budget_seconds = 18.0
+    elif interactive_deadline:
+        interactive_budget_seconds = 45.0
+    else:
+        interactive_budget_seconds = None
+
+    deadline_started_raw = (
+        metadata.get(
+            "astra_interactive_turn_started_monotonic"
+        )
+        or metadata.get(
             "astra_fast_lane_turn_started_monotonic"
         )
     )
 
     try:
-        fast_lane_started = float(
-            fast_lane_started_raw
+        deadline_started = float(
+            deadline_started_raw
         )
     except (TypeError, ValueError):
-        fast_lane_started = time.monotonic()
+        deadline_started = time.monotonic()
 
     quality_retry_provider_reuse = bool(
         is_astra_customer
@@ -2091,28 +2147,58 @@ def execute_safe_text_analysis(
             effective_ceiling = configured_ceiling if effective_ceiling is None else min(effective_ceiling, configured_ceiling)
         provider_timeout_seconds: float | None = None
 
-        if fast_lane:
+        if (
+            interactive_deadline
+            and interactive_budget_seconds
+            is not None
+        ):
             elapsed_seconds = max(
                 0.0,
                 time.monotonic()
-                - fast_lane_started,
+                - deadline_started,
             )
 
             remaining_seconds = (
-                fast_lane_budget_seconds
+                interactive_budget_seconds
                 - elapsed_seconds
             )
 
             if remaining_seconds <= 0.25:
                 errors.append(
-                    "Astra fast lane turn budget exhausted"
+                    "Astra interactive turn budget exhausted"
                 )
                 break
+
+            if internal_fast_preflight:
+                attempt_cap_seconds = 3.5
+
+            elif execution_tier == "instant" or fast_lane:
+                if (
+                    provider.provider_key
+                    == "bluesminds-adapter"
+                ):
+                    attempt_cap_seconds = 7.5
+                elif (
+                    provider.provider_key
+                    == "agentrouter-adapter"
+                ):
+                    attempt_cap_seconds = 10.0
+                else:
+                    attempt_cap_seconds = 6.0
+
+            else:
+                if (
+                    provider.provider_key
+                    == "bluesminds-adapter"
+                ):
+                    attempt_cap_seconds = 15.0
+                else:
+                    attempt_cap_seconds = 24.0
 
             provider_timeout_seconds = max(
                 0.25,
                 min(
-                    fast_lane_attempt_seconds,
+                    attempt_cap_seconds,
                     remaining_seconds,
                 ),
             )
@@ -2144,9 +2230,22 @@ def execute_safe_text_analysis(
             "astra_provider_timeout_seconds":
                 provider_timeout_seconds,
             "astra_fast_lane_budget_seconds": (
-                fast_lane_budget_seconds
+                interactive_budget_seconds
                 if fast_lane
                 else None
+            ),
+            "astra_interactive_deadline": (
+                interactive_deadline
+            ),
+            "astra_interactive_budget_seconds": (
+                interactive_budget_seconds
+            ),
+            "astra_interactive_execution_tier": (
+                execution_tier
+                or None
+            ),
+            "astra_internal_fast_preflight": (
+                internal_fast_preflight
             ),
         }
         try:
