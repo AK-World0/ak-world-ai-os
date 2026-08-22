@@ -1923,6 +1923,19 @@ class _SemanticTurnResolution:
     needs_external_evidence: bool = False
     builder_intake: bool = False
 
+    # Compact internal request specification. These fields are semantic,
+    # open-world descriptions, not a finite library of customer phrasings.
+    goal: str = ""
+    deliverable: str = ""
+    audience: str = ""
+    time_horizon: str = ""
+    constraints: tuple[str, ...] = ()
+    required_sections: tuple[str, ...] = ()
+    success_criteria: tuple[str, ...] = ()
+    missing_blockers: tuple[str, ...] = ()
+    missing_important: tuple[str, ...] = ()
+    planning_required: bool = False
+
     # Open-world media/grounding semantics mapped onto finite runtime actions.
     media_action: str = "none"
     artifact_kind: str = "auto"
@@ -2033,6 +2046,41 @@ def _parse_semantic_turn_resolution(
                 "true",
                 "yes",
             }
+        )
+
+    def descriptor_list(
+        item: object,
+        *,
+        maximum_items: int = 10,
+        maximum_chars: int = 180,
+    ) -> tuple[str, ...]:
+        if not isinstance(
+            item,
+            list,
+        ):
+            return ()
+
+        result: list[str] = []
+
+        for value in item:
+            cleaned = descriptor(
+                value,
+                maximum=maximum_chars,
+            )
+
+            if (
+                cleaned
+                and cleaned not in result
+            ):
+                result.append(
+                    cleaned
+                )
+
+            if len(result) >= maximum_items:
+                break
+
+        return tuple(
+            result
         )
 
     response_language = descriptor(
@@ -2161,6 +2209,71 @@ def _parse_semantic_turn_resolution(
         )
     )
 
+    goal = descriptor(
+        payload.get(
+            "goal"
+        ),
+        maximum=320,
+    )
+    deliverable = descriptor(
+        payload.get(
+            "deliverable"
+        ),
+        maximum=260,
+    )
+    audience = descriptor(
+        payload.get(
+            "audience"
+        ),
+        maximum=180,
+    )
+    time_horizon = descriptor(
+        payload.get(
+            "time_horizon"
+        ),
+        maximum=120,
+    )
+    constraints = descriptor_list(
+        payload.get(
+            "constraints"
+        ),
+        maximum_items=10,
+        maximum_chars=180,
+    )
+    required_sections = descriptor_list(
+        payload.get(
+            "required_sections"
+        ),
+        maximum_items=12,
+        maximum_chars=140,
+    )
+    success_criteria = descriptor_list(
+        payload.get(
+            "success_criteria"
+        ),
+        maximum_items=10,
+        maximum_chars=180,
+    )
+    missing_blockers = descriptor_list(
+        payload.get(
+            "missing_blockers"
+        ),
+        maximum_items=6,
+        maximum_chars=180,
+    )
+    missing_important = descriptor_list(
+        payload.get(
+            "missing_important"
+        ),
+        maximum_items=8,
+        maximum_chars=180,
+    )
+    planning_required = boolean(
+        payload.get(
+            "planning_required"
+        )
+    )
+
     grounding_required = boolean(
         payload.get(
             "grounding_required"
@@ -2229,6 +2342,16 @@ def _parse_semantic_turn_resolution(
         response_depth=response_depth,
         needs_external_evidence=needs_external_evidence,
         builder_intake=builder_intake,
+        goal=goal,
+        deliverable=deliverable,
+        audience=audience,
+        time_horizon=time_horizon,
+        constraints=constraints,
+        required_sections=required_sections,
+        success_criteria=success_criteria,
+        missing_blockers=missing_blockers,
+        missing_important=missing_important,
+        planning_required=planning_required,
         media_action=media_action,
         artifact_kind=artifact_kind,
         grounding_required=grounding_required,
@@ -2237,6 +2360,175 @@ def _parse_semantic_turn_resolution(
         media_details_sufficient=media_details_sufficient,
     )
 
+
+
+def _render_request_specification(
+    resolution: _SemanticTurnResolution | None,
+) -> str:
+    if resolution is None:
+        return ""
+
+    def render_list(
+        label: str,
+        values: tuple[str, ...],
+    ) -> str:
+        if not values:
+            return ""
+
+        return (
+            f"{label}: "
+            + " | ".join(
+                values
+            )
+            + "\n"
+        )
+
+    parts = [
+        "INTERNAL REQUEST SPECIFICATION — never quote or expose this block to "
+        "the user. Use it as a coverage checklist, while treating the CURRENT "
+        "USER REQUEST and real evidence as authoritative.\n",
+    ]
+
+    if resolution.goal:
+        parts.append(
+            f"GOAL: {resolution.goal}\n"
+        )
+
+    if resolution.deliverable:
+        parts.append(
+            f"DELIVERABLE: {resolution.deliverable}\n"
+        )
+
+    if resolution.audience:
+        parts.append(
+            f"AUDIENCE: {resolution.audience}\n"
+        )
+
+    if resolution.time_horizon:
+        parts.append(
+            f"TIME HORIZON: {resolution.time_horizon}\n"
+        )
+
+    parts.append(
+        render_list(
+            "CONSTRAINTS",
+            resolution.constraints,
+        )
+    )
+    parts.append(
+        render_list(
+            "REQUIRED OUTPUT",
+            resolution.required_sections,
+        )
+    )
+    parts.append(
+        render_list(
+            "SUCCESS CRITERIA",
+            resolution.success_criteria,
+        )
+    )
+    parts.append(
+        render_list(
+            "TRUE BLOCKERS",
+            resolution.missing_blockers,
+        )
+    )
+    parts.append(
+        render_list(
+            "IMPORTANT NON-BLOCKING GAPS",
+            resolution.missing_important,
+        )
+    )
+
+    parts.append(
+        "PLANNING REQUIRED: "
+        + (
+            "yes"
+            if resolution.planning_required
+            else "no"
+        )
+        + "\n"
+    )
+
+    return "".join(
+        parts
+    ).strip()
+
+
+def _request_spec_generation_instruction(
+    resolution: _SemanticTurnResolution | None,
+) -> str:
+    if resolution is None:
+        return ""
+
+    rules = [
+        " Use the INTERNAL REQUEST SPECIFICATION as a hidden coverage checklist. ",
+        "Lead with the useful answer or framing; do not narrate request analysis, "
+        "retrieval, planning, source injection, routing or quality-control steps. ",
+        "Ask at most three concise clarification questions only when TRUE BLOCKERS "
+        "make a useful or safe answer impossible. Otherwise proceed with bounded "
+        "assumptions, label uncertainty where it matters, and never fabricate "
+        "precision. ",
+        "Every explicitly required output component must receive substantive "
+        "coverage before the answer is finalized. ",
+    ]
+
+    if resolution.planning_required:
+        rules.append(
+            "Before drafting, internally map the goal to the relevant domain "
+            "mechanics, actions, ownership/resources, measurable outcomes, risks "
+            "and decision criteria. Return only the resulting work product, not "
+            "private reasoning. "
+        )
+
+    if resolution.required_sections:
+        rules.append(
+            "Do not collapse a multi-part request into generic advice; preserve "
+            "the user's requested decision chain and level of detail. "
+        )
+
+    if resolution.missing_important:
+        rules.append(
+            "For important non-blocking missing information, explain only the "
+            "assumptions/formulas/ranges needed to remain useful and honest. "
+        )
+
+    return "".join(
+        rules
+    )
+
+
+def _should_request_web_context(
+    *,
+    content: str,
+    mode: str,
+    semantic_resolution: _SemanticTurnResolution | None,
+    website_bundle_requested: bool,
+    free_reference_preview_requested: bool,
+) -> bool:
+    if (
+        extract_urls(
+            content
+        )
+        or website_bundle_requested
+        or free_reference_preview_requested
+        or mode_family(
+            mode
+        ) == "research"
+    ):
+        return True
+
+    if semantic_resolution is not None:
+        return bool(
+            semantic_resolution.needs_external_evidence
+        )
+
+    return bool(
+        web_research_requested(
+            content,
+            mode=mode,
+        )
+    )
 
 
 def _semantic_resolver_history(
@@ -2804,6 +3096,36 @@ def _resolve_semantic_turn(
 
         "builder_intake: boolean\n"
 
+        "goal: concise statement of the real outcome the user wants. Empty only "
+        "when there is genuinely no task goal.\n"
+
+        "deliverable: concise description of the concrete answer/work product "
+        "the user is asking for.\n"
+
+        "audience: intended reader/user/buyer when materially relevant; otherwise empty.\n"
+
+        "time_horizon: requested period/deadline when materially relevant; otherwise empty.\n"
+
+        "constraints: compact JSON array of explicit resource, budget, format, "
+        "scope, team, language, policy or execution constraints. Do not invent.\n"
+
+        "required_sections: compact JSON array of explicitly requested sections, "
+        "decision dimensions or must-have output components. Use semantic labels.\n"
+
+        "success_criteria: compact JSON array of explicit or directly implied "
+        "conditions that make the requested result useful/correct.\n"
+
+        "missing_blockers: compact JSON array of missing facts without which a "
+        "safe/useful answer cannot reasonably proceed. Keep empty when bounded "
+        "assumptions are sufficient.\n"
+
+        "missing_important: compact JSON array of useful missing facts that affect "
+        "precision but do not block a useful answer.\n"
+
+        "planning_required: boolean. True for multi-step decisions, plans, "
+        "comparisons, designs, analyses, debugging, builds or other tasks that "
+        "benefit from a hidden global coverage plan before drafting.\n"
+
         "media_action: internal media/artifact action; one of none, analyze, "
         "generate, revise, compare, extract, summarize, wait. Use generate for "
         "a new visual asset, revise when the user wants changes to an existing "
@@ -2834,6 +3156,12 @@ def _resolve_semantic_turn(
 
         "confidence: number from 0 to 1\n\n"
 
+        "The request-specification fields must come from the actual user request "
+        "and relevant same-chat context. Do not manufacture budgets, KPIs, dates, "
+        "pricing, targets, sections or constraints that were not requested or "
+        "strongly implied. Distinguish true blockers from non-blocking missing "
+        "information. Keep arrays compact and outcome-focused.\n\n"
+
         "The CURRENT USER MESSAGE is authoritative. Current uploaded files are "
         "authoritative for the current turn. Previous assistant text may be "
         "wrong. Corrections replace contradicted assumptions. Topic changes "
@@ -2863,8 +3191,9 @@ def _resolve_semantic_turn(
                 instruction=(
                     "You are Astra's internal open-world semantic turn router. "
                     "Return JSON only. Infer conversation relation, outcome, "
-                    "response profile, internal task domain, depth, evidence "
-                    "need, media action and grounding requirements from meaning "
+                    "response profile, compact request specification, internal "
+                    "task domain, depth, evidence need, media action and grounding "
+                    "requirements from meaning "
                     "and relevant context. Attachment facts are structural only; "
                     "never infer attachment contents from metadata. Never route "
                     "from a memorized customer phrase library."
@@ -2873,7 +3202,7 @@ def _resolve_semantic_turn(
                     f"{(idempotency_key or conversation.id)[:130]}"
                     ":semantic-turn"
                 )[:180],
-                max_output_tokens=620,
+                max_output_tokens=900,
                 request_metadata={
                     "surface": "astra-ai",
                     "internal_semantic_resolver": True,
@@ -3288,26 +3617,12 @@ def execute_workspace_turn(
         )
     )
 
-    web_context_requested = bool(
-        extract_urls(
-            content
-        )
-        or website_bundle_requested
-        or free_reference_preview_requested
-        or mode_family(
-            mode
-        ) == "research"
-        or (
-            semantic_resolution is not None
-            and semantic_resolution.needs_external_evidence
-        )
-        or (
-            semantic_resolution is None
-            and web_research_requested(
-                content,
-                mode=mode,
-            )
-        )
+    web_context_requested = _should_request_web_context(
+        content=content,
+        mode=mode,
+        semantic_resolution=semantic_resolution,
+        website_bundle_requested=website_bundle_requested,
+        free_reference_preview_requested=free_reference_preview_requested,
     )
     quality_mode = adaptive_quality_mode(
         capability=capability,
@@ -3458,6 +3773,46 @@ def execute_workspace_turn(
             semantic_resolution.intent_summary
             if semantic_resolution is not None
             else ""
+        ),
+        "astra_request_spec_goal": (
+            semantic_resolution.goal
+            if semantic_resolution is not None
+            else ""
+        ),
+        "astra_request_spec_deliverable": (
+            semantic_resolution.deliverable
+            if semantic_resolution is not None
+            else ""
+        ),
+        "astra_request_spec_constraint_count": (
+            len(semantic_resolution.constraints)
+            if semantic_resolution is not None
+            else 0
+        ),
+        "astra_request_spec_required_section_count": (
+            len(semantic_resolution.required_sections)
+            if semantic_resolution is not None
+            else 0
+        ),
+        "astra_request_spec_success_criteria_count": (
+            len(semantic_resolution.success_criteria)
+            if semantic_resolution is not None
+            else 0
+        ),
+        "astra_request_spec_blocker_count": (
+            len(semantic_resolution.missing_blockers)
+            if semantic_resolution is not None
+            else 0
+        ),
+        "astra_request_spec_missing_important_count": (
+            len(semantic_resolution.missing_important)
+            if semantic_resolution is not None
+            else 0
+        ),
+        "astra_request_spec_planning_required": (
+            semantic_resolution.planning_required
+            if semantic_resolution is not None
+            else False
         ),
         "astra_semantic_use_previous_assistant": (
             semantic_resolution.use_previous_assistant
@@ -3610,6 +3965,10 @@ def execute_workspace_turn(
             f"intent={semantic_resolution.intent_summary or 'infer directly from the current message'}. "
             "Use this only as a semantic aid; the CURRENT USER REQUEST and actual "
             "loaded evidence remain authoritative.\n\n"
+            + _render_request_specification(
+                semantic_resolution
+            )
+            + "\n\n"
         )
 
     input_text = (
@@ -4171,6 +4530,7 @@ def execute_workspace_turn(
             + instant_chat_instruction
             + builder_intake_instruction
                     + conversation_repair_instruction
+            + (_request_spec_generation_instruction(semantic_resolution) if is_astra else "")
             + (_attachment_intelligence_instruction(attachment_count=len(attachment_metadata), image_count=len(image_inputs)) if is_astra else "")
             + (multimodal_analysis_instruction(attachment_metadata=attachment_metadata, image_input_count=len(image_inputs), grounding_required=semantic_grounding_required, visual_grounding_required=semantic_visual_grounding_required) if is_astra else "")
             + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
