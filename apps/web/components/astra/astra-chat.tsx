@@ -956,6 +956,7 @@ export function AstraChat() {
   const runPollRef = useRef<number | null>(null);
   const generationIndicatorTimerRef = useRef<number | null>(null);
   const streamingTextRef = useRef("");
+  const responseFinalizedRef = useRef(false);
   const conversationIdRef = useRef<string | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
@@ -1189,6 +1190,16 @@ export function AstraChat() {
         const run = await fetchJson<AstraRunRead>(
           `/api/backend/api/v1/workspaces/${encodeURIComponent(workspaceSlug)}/intelligence/workspace/runs/${encodeURIComponent(runId)}`,
         );
+        // Run polling is supplemental. A durable assistant response, recovered
+        // partial, or explicit Stop is the single terminal authority. This ref
+        // blocks stale in-flight polls before they can repopulate partial text.
+        if (
+          responseFinalizedRef.current
+          || activeRunIdRef.current !== runId
+        ) {
+          return;
+        }
+
         setRunEvents(run.events ?? []);
         if (typeof run.partial_text === "string" && run.partial_text !== streamingTextRef.current) {
           updateStreamingText(run.partial_text);
@@ -1301,7 +1312,9 @@ export function AstraChat() {
       attachments: messageAttachments(turn.assistant_message.metadata),
     };
     if (clientTurnKey && activeTurnKeyRef.current !== clientTurnKey) return assistant;
+    responseFinalizedRef.current = true;
     setResponseFinalized(true);
+    stopRunPolling();
     updateStreamingText("");
     setMessages((current) => {
       const reconciled = current.map((item) => item.id === `user-${clientTurnKey}`
@@ -1394,6 +1407,7 @@ export function AstraChat() {
     );
     setSending(true);
     setStoppingGeneration(false);
+    responseFinalizedRef.current = false;
     setResponseFinalized(false);
     setRunEvents([]);
     updateStreamingText("");
@@ -1423,7 +1437,10 @@ export function AstraChat() {
           text: result.answer,
           truncated: result.truncated,
         };
+        responseFinalizedRef.current = true;
         setResponseFinalized(true);
+        stopRunPolling();
+        updateStreamingText("");
         setMessages((current) => current.some((item) => item.id === assistant.id) ? current : [...current, assistant]);
         setGuestUsed(true);
         storeGuestTranscript({ prompt: input, answer: result.answer });
@@ -1468,7 +1485,9 @@ export function AstraChat() {
           metadata: { partial_recovery: true, surface: "astra-ai", manual_continuation_required: !complete },
           truncated: !complete,
         };
+        responseFinalizedRef.current = true;
         setResponseFinalized(true);
+        stopRunPolling();
         setMessages((current) => current.some((item) => item.id === recovered.id) ? current : [...current, recovered]);
         updateStreamingText("");
         if (complete) return recovered;
@@ -1552,7 +1571,8 @@ export function AstraChat() {
       setLightweightTurnActive(false);
       setSending(false);
       setStoppingGeneration(false);
-      setResponseFinalized(false);
+      // Terminal authority stays latched until the next user turn begins.
+      // Resetting it here can reopen a race with an already in-flight run poll.
     }
   }, [account, agentMode, attachments, guestUsed, sending, sessionStatus, sendAuthenticated, showUpgradeReminder, specialistMode]);
 
@@ -1568,10 +1588,15 @@ export function AstraChat() {
       await Promise.race([cancel, new Promise((resolve) => window.setTimeout(resolve, 700))]);
     }
     const activeTurnKey = activeTurnKeyRef.current;
+
+    // Stop is terminal for this UI turn even while provider work is unwinding.
+    responseFinalizedRef.current = true;
+    setResponseFinalized(true);
+    stopRunPolling();
+
     const partial = streamingTextRef.current.trim();
     if (partial) {
       const stoppedId = `assistant-stopped-${activeTurnKey ?? "current"}`;
-      setResponseFinalized(true);
       setMessages((current) => current.some((item) => item.id === stoppedId) ? current : [...current, {
         id: stoppedId,
         role: "assistant",

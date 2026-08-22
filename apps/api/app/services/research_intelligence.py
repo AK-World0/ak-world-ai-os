@@ -2465,6 +2465,7 @@ def _select_relevant_prior_attachment_ids(
     current: str,
     resolution: _SemanticTurnResolution | None,
     idempotency_key: str | None,
+    turn_started_monotonic: float | None = None,
 ) -> list[str]:
     """Select a prior attachment turn semantically, or safely select none.
 
@@ -2556,6 +2557,11 @@ def _select_relevant_prior_attachment_ids(
                     "astra_capability": "chat",
                     "astra_execution_tier": "instant",
                     "astra_route_profile_override": "fast",
+                    "astra_fast_lane_turn_started_monotonic": (
+                        turn_started_monotonic
+                        if turn_started_monotonic is not None
+                        else time.monotonic()
+                    ),
                 },
                 stream_callback=None,
             )
@@ -2669,6 +2675,7 @@ def _resolve_semantic_turn(
     content: str,
     idempotency_key: str | None,
     attachment_facts: list[dict[str, Any]] | None = None,
+    turn_started_monotonic: float | None = None,
 ) -> _SemanticTurnResolution | None:
     current = (
         content
@@ -2876,7 +2883,9 @@ def _resolve_semantic_turn(
                     "astra_execution_tier": "instant",
                     "astra_route_profile_override": "fast",
                     "astra_fast_lane_turn_started_monotonic": (
-                        time.monotonic()
+                        turn_started_monotonic
+                        if turn_started_monotonic is not None
+                        else time.monotonic()
                     ),
                     "semantic_attachment_fact_count": len(
                         safe_attachment_facts
@@ -2934,6 +2943,17 @@ def execute_workspace_turn(
     turn_metadata = dict(metadata or {})
     run_id = str(turn_metadata.get("astra_run_id") or "").strip() or None
     is_astra = str(turn_metadata.get("surface") or "").startswith("astra")
+
+    # One request-local monotonic origin starts before semantic preflight,
+    # attachment-reference resolution, capability preparation, root generation,
+    # provider fallback, continuation, and repair. The gateway already enforces
+    # the Fast budget from this metadata value; orchestration must not restart it.
+    astra_turn_started_monotonic = (
+        time.monotonic()
+        if is_astra
+        else None
+    )
+
     plan_code = current_plan_code(db, tenant_id) if is_astra else "business_os"
     free_plan = plan_code == "astra_free"
     requested_mode = str(turn_metadata.get("agent_mode") or "smart")
@@ -2996,6 +3016,7 @@ def execute_workspace_turn(
             content=content,
             idempotency_key=idempotency_key,
             attachment_facts=current_attachment_facts,
+            turn_started_monotonic=astra_turn_started_monotonic,
         )
         if (
             is_astra
@@ -3104,6 +3125,7 @@ def execute_workspace_turn(
             current=content,
             resolution=semantic_resolution,
             idempotency_key=idempotency_key,
+            turn_started_monotonic=astra_turn_started_monotonic,
         )
         if (
             not attachment_ids
@@ -3378,7 +3400,11 @@ def execute_workspace_turn(
     if instant_turn_guard:
         turn_metadata.setdefault(
             "astra_fast_lane_turn_started_monotonic",
-            time.monotonic(),
+            (
+                astra_turn_started_monotonic
+                if astra_turn_started_monotonic is not None
+                else time.monotonic()
+            ),
         )
 
     turn_metadata.update({
