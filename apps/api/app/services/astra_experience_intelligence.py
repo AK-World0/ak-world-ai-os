@@ -401,6 +401,14 @@ def serious_work_instruction(*, capability: str, request: str) -> str:
             "DEEP RESEARCH INTELLIGENCE: Frame the question precisely, prioritize authoritative and recent evidence, compare independent sources, surface disagreements and uncertainty, "
             "separate sourced facts from inference, and make every material web-backed claim traceable to a supplied source number. "
         )
+    if capability == "company_ops":
+        return (
+            "BUSINESS DECISION INTELLIGENCE: Internally translate the user's goal into the actual business mechanics required to achieve it. "
+            "When planning is requested, connect the goal to buyer/customer, problem, offer, channel/workflow, conversion or operating path, owners/resources, cadence, measurable KPIs, economics where data exists, risks with mitigations, and explicit continue/change/stop decision rules when relevant. "
+            "Respect supplied budget, team size, time horizon and operating constraints across every section. Cross-check counts, totals, ranges and thresholds for consistency. "
+            "When pricing, margins, baselines or conversion data are missing, use formulas, bounded assumptions or a measurement plan instead of inventing precise figures. "
+            "Different domains or customer segments must receive genuinely different mechanics when their buyers, pains, channels or conversion paths differ. "
+        )
     return ""
 
 
