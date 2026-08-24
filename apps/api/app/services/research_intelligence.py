@@ -53,6 +53,13 @@ from app.services.astra_general_quality import (
     should_run_bounded_general_revision,
     validate_general_answer,
 )
+from app.services.astra_output_contract import (
+    build_output_contract_revision_input,
+    infer_explicit_output_contract,
+    mechanically_normalize_output,
+    render_explicit_output_contract,
+    validate_explicit_output_contract,
+)
 from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
     adaptive_quality_mode,
@@ -1440,25 +1447,10 @@ def _strip_dangling_tail(answer: str) -> str:
 
 
 def _safe_completion_boundary(language: str) -> str:
-    messages = {
-        "roman_ur": (
-            "Yeh concise Free Plan jawab yahan complete hota hai. "
-            "Mazeed detailed professional workflow, templates aur advanced execution ke liye Premium Power use karein."
-        ),
-        "ur": (
-            "یہ مختصر فری پلان جواب یہاں مکمل ہوتا ہے۔ "
-            "مزید تفصیلی پروفیشنل ورک فلو، ٹیمپلیٹس اور ایڈوانسڈ عمل درآمد کے لیے Premium Power استعمال کریں۔"
-        ),
-        "hi": (
-            "यह संक्षिप्त Free Plan उत्तर यहाँ पूरा होता है। "
-            "अधिक विस्तृत प्रोफेशनल वर्कफ़्लो, टेम्पलेट और एडवांस्ड एक्ज़ीक्यूशन के लिए Premium Power उपयोग करें।"
-        ),
-        "en": (
-            "This concise Free Plan answer is complete here. "
-            "Use Premium Power for a more detailed professional workflow, templates and advanced execution."
-        ),
-    }
-    return messages.get(language, messages["en"])
+    # Completion repair must never turn a normal answer into a sales surface.
+    # Access/upgrade decisions belong to entitlement/UI code, not answer repair.
+    del language
+    return ""
 
 
 def _answer_completion_issues(original_request: str, answer: str) -> list[dict[str, Any]]:
@@ -1852,13 +1844,22 @@ def _complete_astra_answer(
     completion_fallback_applied = False
     if provider_still_incomplete or completion_issues:
         safe_answer = _strip_dangling_tail(combined)
-        language = str(turn_metadata.get("astra_language") or detect_language(original_request))
-        boundary = _safe_completion_boundary(language)
-        combined = f"{safe_answer}\n\n{boundary}".strip() if safe_answer else boundary
+        if safe_answer:
+            combined = safe_answer
         completion_fallback_applied = True
-        provider_still_incomplete = False
-        completion_issues = _answer_completion_issues(original_request, combined)
-    manual_resume_required = provider_still_incomplete or bool(completion_issues)
+        completion_issues = _answer_completion_issues(
+            original_request,
+            combined,
+        )
+
+    # Never disguise an interrupted/truncated generation as complete.
+    # Preserve the useful partial and keep Continue/Resume available.
+    # No plan/payment/upgrade copy is appended to normal chat.
+    manual_resume_required = bool(
+        provider_still_incomplete
+        or completion_issues
+        or completion_fallback_applied
+    )
 
     root_execution.output_text = combined
     root_execution.output_data = {
@@ -2996,15 +2997,23 @@ def _resolve_semantic_turn(
         )
     )
 
+    explicit_first_turn_contract = infer_explicit_output_contract(
+        current
+    )
+
     simple_first_turn_fast_path = bool(
         not _has_assistant
         and not attachment_facts
-        and len(
-            current
-        ) <= 180
-        and current.count(
-            "\n"
-        ) <= 1
+        and (
+            (
+                len(current) <= 180
+                and current.count("\n") <= 1
+            )
+            or (
+                explicit_first_turn_contract.enforceable
+                and explicit_first_turn_contract.short_final_answer
+            )
+        )
     )
 
     if simple_first_turn_fast_path:
@@ -4426,6 +4435,26 @@ def execute_workspace_turn(
             "astra_context_packed": True,
         })
 
+    explicit_output_contract = (
+        infer_explicit_output_contract(content)
+        if is_astra
+        else infer_explicit_output_contract("")
+    )
+    explicit_output_contract_instruction = (
+        render_explicit_output_contract(explicit_output_contract)
+        if is_astra
+        else ""
+    )
+    turn_metadata.update({
+        "astra_explicit_output_contract": explicit_output_contract.enforceable,
+        "astra_explicit_output_contract_short": explicit_output_contract.short_final_answer,
+        "astra_explicit_output_exact_lines": explicit_output_contract.exact_line_count,
+        "astra_explicit_output_exact_bullets": explicit_output_contract.exact_bullet_count,
+        "astra_explicit_output_label_count": len(
+            explicit_output_contract.required_line_labels
+        ),
+    })
+
     blueprint_instruction = ""
     if milestone_mode:
         blueprint_instruction = milestone_instruction(language) + " "
@@ -4566,6 +4595,15 @@ def execute_workspace_turn(
             + "For poster or design requests, act as a senior creative team and do not claim an image was rendered unless a real creative provider returned one. "
             + "Read-only web research is allowed when the system supplies web evidence. Do not send messages, publish, purchase, delete, deploy, or perform any external action."
             + (" Keep the answer concise because Astra Lite is active." if lite_mode else "")
+            + (
+                " Ordinary chat answers are not a sales surface. Do not add plan, "
+                "upgrade, premium, payment or marketing copy unless the user explicitly "
+                "asks about access/pricing or the requested operation is actually blocked "
+                "by an entitlement gate handled by the product. "
+                if is_astra
+                else ""
+            )
+            + explicit_output_contract_instruction
         )
 
     if is_astra:
@@ -4604,6 +4642,7 @@ def execute_workspace_turn(
         and not _requested_code_languages(
             content
         )
+        and not explicit_output_contract.enforceable
     )
 
     # Non-instant/deep work can still keep drafts private. Short Smart turns
@@ -4664,6 +4703,22 @@ def execute_workspace_turn(
             blueprint_only=blueprint_only,
         ),
     )
+
+    explicit_output_token_cap = (
+        explicit_output_contract.suggested_max_output_tokens()
+        if is_astra
+        else None
+    )
+
+    if explicit_output_token_cap is not None:
+        normal_token_budget = min(
+            normal_token_budget,
+            explicit_output_token_cap,
+        )
+        turn_metadata[
+            "astra_explicit_output_token_cap"
+        ] = explicit_output_token_cap
+
     try:
         execution, model, provider = execute_safe_text_analysis(
             db,
@@ -4966,6 +5021,190 @@ def execute_workspace_turn(
                 run_id=run_id,
             )
         answer = normalize_astra_identity_response(content, answer)
+
+        if (
+            is_astra
+            and explicit_output_contract.enforceable
+            and not blueprint_only
+        ):
+            mechanically_normalized = mechanically_normalize_output(
+                answer,
+                explicit_output_contract,
+            )
+
+            original_contract_issues = validate_explicit_output_contract(
+                answer,
+                explicit_output_contract,
+            )
+
+            mechanical_contract_issues = validate_explicit_output_contract(
+                mechanically_normalized,
+                explicit_output_contract,
+            )
+
+            if (
+                mechanically_normalized
+                and len(mechanical_contract_issues)
+                <= len(original_contract_issues)
+            ):
+                answer = mechanically_normalized
+                explicit_contract_issues = mechanical_contract_issues
+            else:
+                explicit_contract_issues = original_contract_issues
+
+            turn_metadata.update({
+                "astra_output_contract_validation_ran": True,
+                "astra_output_contract_issue_count": len(
+                    explicit_contract_issues
+                ),
+                "astra_output_contract_issues": list(
+                    explicit_contract_issues
+                )[:12],
+            })
+
+            if explicit_contract_issues:
+                emit_run_event(
+                    run_id,
+                    code="output_contract_revision",
+                    label="Finishing the answer in the requested format",
+                    category="quality",
+                )
+
+                try:
+                    contract_revision_execution, contract_revision_model, contract_revision_provider = execute_safe_text_analysis(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        input_text=build_output_contract_revision_input(
+                            user_request=content,
+                            current_answer=answer,
+                            contract=explicit_output_contract,
+                            issues=explicit_contract_issues,
+                        ),
+                        instruction=(
+                            instruction
+                            + " This is one bounded internal output-contract repair. "
+                            + "Return only the corrected final customer answer."
+                        ),
+                        idempotency_key=(
+                            f"{(idempotency_key or execution.id)[:125]}:output-contract-revision"
+                        )[:180],
+                        max_output_tokens=(
+                            explicit_output_contract.suggested_max_output_tokens()
+                            or normal_token_budget
+                        ),
+                        request_metadata={
+                            **turn_metadata,
+                            "surface": "astra-ai",
+                            "conversation_id": conversation.id,
+                            "external_actions": False,
+                            "internal_quality_revision": True,
+                            "internal_output_contract_revision": True,
+                            "astra_capability": capability,
+                            "astra_quality_mode": quality_mode,
+                        },
+                        context_text=context_text,
+                        context_metadata=context_metadata,
+                        context_output_data=context_output_data,
+                        image_inputs=image_inputs,
+                        stream_callback=None,
+                    )
+
+                    contract_revision_answer, contract_revision_truncated, contract_revision_segments, contract_revision_tokens, contract_revision_cost = _complete_astra_answer(
+                        db,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        task_type=task_type,
+                        original_request=content,
+                        instruction=instruction,
+                        root_execution=contract_revision_execution,
+                        idempotency_key=(
+                            f"{(idempotency_key or execution.id)[:125]}:output-contract-revision"
+                        )[:180],
+                        turn_metadata={
+                            **turn_metadata,
+                            "internal_output_contract_revision": True,
+                        },
+                        run_id=run_id,
+                    )
+
+                    contract_revision_answer = mechanically_normalize_output(
+                        normalize_astra_identity_response(
+                            content,
+                            contract_revision_answer,
+                        ),
+                        explicit_output_contract,
+                    )
+
+                    revised_contract_issues = validate_explicit_output_contract(
+                        contract_revision_answer,
+                        explicit_output_contract,
+                    )
+
+                    if (
+                        not revised_contract_issues
+                        and contract_revision_answer
+                        and not contract_revision_truncated
+                    ):
+                        answer = contract_revision_answer
+                        truncated = False
+                        execution = contract_revision_execution
+                        model = contract_revision_model
+                        provider = contract_revision_provider
+                        continuation_executions = contract_revision_segments
+                        aggregate_total_tokens += contract_revision_tokens
+                        aggregate_cost_microusd += contract_revision_cost
+                        explicit_contract_issues = ()
+
+                        set_run_partial_text(
+                            run_id,
+                            answer,
+                        )
+
+                        turn_metadata[
+                            "astra_output_contract_revision_accepted"
+                        ] = True
+
+                    else:
+                        turn_metadata.update({
+                            "astra_output_contract_revision_accepted": False,
+                            "astra_output_contract_revision_remaining_issues": list(
+                                revised_contract_issues
+                            )[:12],
+                        })
+
+                except AIGatewayError as exc:
+                    turn_metadata.update({
+                        "astra_output_contract_revision_accepted": False,
+                        "astra_output_contract_revision_transport_unavailable": True,
+                        "astra_output_contract_revision_transport_error": str(
+                            exc
+                        )[:500],
+                    })
+
+            if explicit_contract_issues:
+                # Do not claim completion while a high-confidence user output
+                # contract remains violated. Preserve the best answer and expose
+                # the existing Continue/Resume recovery path.
+                truncated = True
+
+                execution.output_data = {
+                    **dict(
+                        execution.output_data
+                        or {}
+                    ),
+                    "truncated": True,
+                    "manual_continuation_required": True,
+                    "explicit_output_contract_incomplete": True,
+                    "explicit_output_contract_issues": list(
+                        explicit_contract_issues
+                    )[:12],
+                }
+
+                db.add(execution)
+                db.commit()
+                db.refresh(execution)
 
         if blueprint_only and is_unhelpful_capability_refusal(
             request=content,
