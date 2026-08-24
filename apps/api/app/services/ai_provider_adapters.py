@@ -833,9 +833,21 @@ class AgentRouterCodexResponsesAdapter:
         prompt_parts.extend(["", "USER INPUT:", input_text.strip()])
         prompt = "\n".join(prompt_parts)
 
-        timeout_seconds = max(
-            15.0,
-            float(self.settings.ai_gateway_timeout_seconds),
+        provider_timeout_override = (
+            _PROVIDER_TIMEOUT_OVERRIDE_SECONDS.get()
+        )
+
+        timeout_seconds = (
+            max(
+                15.0,
+                float(
+                    self.settings.ai_gateway_timeout_seconds
+                ),
+            )
+            if provider_timeout_override is None
+            else _effective_provider_timeout_seconds(
+                self.settings
+            )
         )
 
         with tempfile.TemporaryDirectory(

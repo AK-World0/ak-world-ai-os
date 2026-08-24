@@ -1775,7 +1775,7 @@ def _rank_fast_candidates_by_recent_runtime(
 
         if not recent:
             return (
-                9000.0
+                15000.0
                 + original_index * 20.0,
                 original_index,
             )
@@ -1854,38 +1854,9 @@ def _rank_fast_candidates_by_recent_runtime(
         )
     ]
 
-    # AgentRouter uses the governed Claude Code rescue transport. Its response
-    # latency is intentionally tolerated for availability, but it must not
-    # become the leading Smart/Fast route merely because a sparse historical
-    # sample scores better. Fast should lead with a native streaming route and
-    # keep AgentRouter immediately available as the emergency second path.
-    if (
-        len(ranked) > 1
-        and ranked[0][2].provider_key
-        == "agentrouter-adapter"
-    ):
-        for candidate_index in range(
-            1,
-            len(ranked),
-        ):
-            if (
-                ranked[candidate_index][2].provider_key
-                != "agentrouter-adapter"
-            ):
-                rescue = ranked.pop(0)
-                primary = ranked.pop(
-                    candidate_index - 1
-                )
-                ranked.insert(
-                    0,
-                    primary,
-                )
-                ranked.insert(
-                    1,
-                    rescue,
-                )
-                break
-
+    # Runtime evidence is authoritative during short Smart/Fast recovery.
+    # If the native route has just timed out, a recently successful AgentRouter
+    # model may temporarily lead instead of repeatedly paying the same timeout.
     return ranked
 
 
@@ -2076,6 +2047,18 @@ def execute_safe_text_analysis(
             )
         )
 
+    if internal_fast_preflight:
+        candidate_attempts = [
+            candidate
+            for candidate in candidate_attempts
+            if candidate[2].provider_key
+            == "bluesminds-adapter"
+        ][:1]
+
+        metadata[
+            "astra_fast_preflight_native_only"
+        ] = True
+
     # Try Again is a genuine alternate attempt, not an identical replay of
     # the same first candidate chain.
     if (
@@ -2170,14 +2153,14 @@ def execute_safe_text_analysis(
                 break
 
             if internal_fast_preflight:
-                attempt_cap_seconds = 3.5
+                attempt_cap_seconds = 2.75
 
             elif execution_tier == "instant" or fast_lane:
                 if (
                     provider.provider_key
                     == "bluesminds-adapter"
                 ):
-                    attempt_cap_seconds = 7.5
+                    attempt_cap_seconds = 3.5
                 elif (
                     provider.provider_key
                     == "agentrouter-adapter"
