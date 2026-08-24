@@ -2093,10 +2093,82 @@ def execute_safe_text_analysis(
             + candidate_attempts[:1]
         )
 
+    # Interactive root recovery is the backend equivalent of the user's
+    # successful manual Try Again. It is deliberately bounded to one duplicate
+    # AgentRouter attempt, remains inside the original turn deadline, and runs
+    # before the unstable BluesMinds last-resort route. It never creates a new
+    # user message or a fresh foreground clock.
+    root_auto_recovery = bool(
+        is_astra_customer
+        and interactive_deadline
+        and not internal_fast_preflight
+        and execution_tier in {"instant", "standard"}
+        and interactive_mode in {"smart", "smart_fast"}
+        and not metadata.get("regenerate")
+        and not metadata.get("internal_quality_retry")
+        and not metadata.get("internal_quality_revision")
+        and not metadata.get("internal_quality_judge")
+        and not metadata.get("internal_continuation")
+    )
+
+    root_recovery_reserve_seconds = (
+        9.0
+        if root_auto_recovery
+        and (execution_tier == "instant" or fast_lane)
+        else 10.0
+        if root_auto_recovery
+        else 0.0
+    )
+
+    root_recovery_insert_index: int | None = None
+
+    if root_auto_recovery:
+        recovery_model_order = (
+            ("claude-opus-4-8", "gpt-5.6-sol")
+            if astra_profile == "smart"
+            else ("gpt-5.6-sol", "claude-opus-4-8")
+        )
+
+        recovery_candidate = next(
+            (
+                candidate
+                for recovery_model_key in recovery_model_order
+                for candidate in candidate_attempts
+                if (
+                    candidate[2].provider_key
+                    == "agentrouter-adapter"
+                    and candidate[1].model_key
+                    == recovery_model_key
+                )
+            ),
+            None,
+        )
+
+        if recovery_candidate is not None:
+            root_recovery_insert_index = next(
+                (
+                    candidate_index
+                    for candidate_index, candidate
+                    in enumerate(candidate_attempts)
+                    if candidate[2].provider_key
+                    != "agentrouter-adapter"
+                ),
+                len(candidate_attempts),
+            )
+            candidate_attempts.insert(
+                root_recovery_insert_index,
+                recovery_candidate,
+            )
+
     for index, candidate in enumerate(
         candidate_attempts
     ):
         _policy, _model, provider = candidate
+
+        is_root_recovery_attempt = bool(
+            root_recovery_insert_index is not None
+            and index == root_recovery_insert_index
+        )
 
         if provider.provider_key in blocked_provider_keys:
             errors.append(
@@ -2175,6 +2247,28 @@ def execute_safe_text_analysis(
                 )
                 break
 
+            available_for_attempt_seconds = (
+                remaining_seconds
+            )
+
+            if (
+                root_auto_recovery
+                and root_recovery_insert_index is not None
+                and index < root_recovery_insert_index
+            ):
+                # Keep a real rescue slice instead of allowing the first round
+                # to spend the whole 30-second foreground ceiling.
+                available_for_attempt_seconds = (
+                    remaining_seconds
+                    - root_recovery_reserve_seconds
+                )
+
+                if available_for_attempt_seconds <= 0.25:
+                    errors.append(
+                        "Astra root recovery reserve reached"
+                    )
+                    continue
+
             if internal_fast_preflight:
                 attempt_cap_seconds = 2.75
 
@@ -2203,20 +2297,70 @@ def execute_safe_text_analysis(
                 else:
                     attempt_cap_seconds = 24.0
 
+            if is_root_recovery_attempt:
+                # Exactly one bounded automatic rescue. The total foreground
+                # budget is unchanged; this uses only the reserved remainder.
+                attempt_cap_seconds = min(
+                    attempt_cap_seconds,
+                    root_recovery_reserve_seconds,
+                )
+            elif (
+                root_auto_recovery
+                and (
+                    execution_tier == "instant"
+                    or fast_lane
+                )
+                and provider.provider_key
+                == "agentrouter-adapter"
+            ):
+                # Preserve enough time for the second AgentRouter path and the
+                # final rescue while still allowing the healthy 6-12s range.
+                attempt_cap_seconds = min(
+                    attempt_cap_seconds,
+                    14.0,
+                )
+
             provider_timeout_seconds = max(
                 0.25,
                 min(
                     attempt_cap_seconds,
-                    remaining_seconds,
+                    available_for_attempt_seconds,
                 ),
             )
 
-        attempt_key = idempotency_key if index == 0 else (f"{(idempotency_key or 'astra')[:140]}-fallback-{index}"[:180])
+        if is_root_recovery_attempt:
+            attempt_key = (
+                f"{(idempotency_key or 'astra')[:135]}"
+                ":root-recovery-1"
+            )[:180]
+        else:
+            attempt_key = (
+                idempotency_key
+                if index == 0
+                else (
+                    f"{(idempotency_key or 'astra')[:140]}"
+                    f"-fallback-{index}"
+                )[:180]
+            )
         attempt_metadata = {
             **(request_metadata or {}),
             "provider_fallback_attempt": index + 1,
             "provider_fallback_count": len(candidate_attempts),
             "provider_fallback_key": provider.provider_key,
+            "astra_root_recovery_eligible":
+                root_auto_recovery,
+            "astra_root_recovery_attempted":
+                is_root_recovery_attempt,
+            "astra_root_recovery_attempt": (
+                1
+                if is_root_recovery_attempt
+                else 0
+            ),
+            "astra_root_recovery_reserve_seconds": (
+                root_recovery_reserve_seconds
+                if root_auto_recovery
+                else None
+            ),
             "quality_retry_reused_rejected_provider":
                 reused_rejected_provider,
             "response_plan_code": plan_code,
@@ -2270,6 +2414,19 @@ def execute_safe_text_analysis(
                     stream_callback=stream_callback, route_override=candidate,
                 )
             if execution.status == "completed":
+                if is_root_recovery_attempt:
+                    execution.execution_metadata = {
+                        **dict(
+                            execution.execution_metadata
+                            or {}
+                        ),
+                        "astra_root_recovery_succeeded":
+                            True,
+                        "astra_root_recovery_provider":
+                            selected_provider.provider_key,
+                        "astra_root_recovery_model":
+                            selected_model.model_key,
+                    }
                 return execution, selected_model, selected_provider
             errors.append(f"{provider.provider_key}: execution status {execution.status}")
         except AIGatewayMeteredGovernanceError:
