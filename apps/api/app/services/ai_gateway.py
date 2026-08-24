@@ -1987,7 +1987,12 @@ def execute_safe_text_analysis(
     if internal_fast_preflight:
         interactive_budget_seconds = 4.0
     elif execution_tier == "instant" or fast_lane:
-        interactive_budget_seconds = 18.0
+        # Healthy AgentRouter responses have recently landed around 4-13s.
+        # The former 18s total budget could expire after one upstream miss
+        # even while another healthy model remained available. This is only
+        # a maximum wall-clock ceiling; stable-provider-first routing should
+        # normally complete much earlier.
+        interactive_budget_seconds = 30.0
     elif interactive_deadline:
         interactive_budget_seconds = 45.0
     else:
@@ -2046,6 +2051,24 @@ def execute_safe_text_analysis(
                 candidate_attempts,
             )
         )
+
+        # Keep recent runtime evidence for ordering within the stable provider,
+        # but do not allow the intermittently timing-out BluesMinds route to
+        # jump ahead of both healthy AgentRouter transports.
+        candidate_attempts = [
+            *[
+                candidate
+                for candidate in candidate_attempts
+                if candidate[2].provider_key
+                == "agentrouter-adapter"
+            ],
+            *[
+                candidate
+                for candidate in candidate_attempts
+                if candidate[2].provider_key
+                != "agentrouter-adapter"
+            ],
+        ]
 
     if internal_fast_preflight:
         candidate_attempts = [
@@ -2165,7 +2188,9 @@ def execute_safe_text_analysis(
                     provider.provider_key
                     == "agentrouter-adapter"
                 ):
-                    attempt_cap_seconds = 10.0
+                    # Do not kill a healthy official CLI transport just before
+                    # its observed 11-13s completion range.
+                    attempt_cap_seconds = 16.0
                 else:
                     attempt_cap_seconds = 6.0
 

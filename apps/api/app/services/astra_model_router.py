@@ -41,14 +41,14 @@ class AstraModelPreference:
 # it first. BluesMinds large Qwen/Nemotron models replace the previous 8B default.
 ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "fast": (
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "smart": (
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
     ),
     "reasoning": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
