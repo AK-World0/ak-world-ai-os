@@ -2996,6 +2996,20 @@ def _resolve_semantic_turn(
         )
     )
 
+    simple_first_turn_fast_path = bool(
+        not _has_assistant
+        and not attachment_facts
+        and len(
+            current
+        ) <= 180
+        and current.count(
+            "\n"
+        ) <= 1
+    )
+
+    if simple_first_turn_fast_path:
+        return None
+
     if not history:
         history = (
             "(no prior conversational context)"
