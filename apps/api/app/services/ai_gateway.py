@@ -1360,6 +1360,7 @@ def _execute_safe_text_analysis_once(
         existing = db.scalar(
             select(AIExecution).where(
                 AIExecution.tenant_id == tenant_id,
+                AIExecution.requested_by_user_id == user_id,
                 AIExecution.idempotency_key == idempotency_key,
             )
         )
@@ -2030,6 +2031,11 @@ def execute_safe_text_analysis(
 
     if internal_fast_preflight:
         interactive_budget_seconds = 4.0
+    elif (
+        bool(metadata.get("astra_structured_output_workload"))
+        and interactive_mode in {"smart", "smart_fast"}
+    ):
+        interactive_budget_seconds = 45.0
     elif execution_tier == "instant" or fast_lane:
         # Healthy AgentRouter responses have recently landed around 4-13s.
         # The former 18s total budget could expire after one upstream miss

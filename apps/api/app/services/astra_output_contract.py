@@ -18,6 +18,21 @@ _EXACT_BULLETS_RE = re.compile(
     r"\bexactly\s+(\d{1,2})\s+(?:bullet(?:\s+points?)?|bullets?|items?)\b",
     re.IGNORECASE,
 )
+
+_EXACT_NUMBERED_ITEMS_RE = re.compile(
+    r"\bexactly\s+(\d{1,2})\s+(?:numbered\s+)?"
+    r"(?:questions?|steps?|points?|items?|reasons?|options?|actions?)\b",
+    re.IGNORECASE,
+)
+
+_NUMBERED_REQUEST_RE = re.compile(
+    r"\b(?:numbered|numbering)\b",
+    re.IGNORECASE,
+)
+
+_NUMBERED_LINE_RE = re.compile(
+    r"(?m)^\s*\d+[.)]\s+\S"
+)
 _MAX_WORDS_RE = re.compile(
     r"\b(?:max(?:imum)?|up\s+to|no\s+more\s+than)\s+(\d{1,4})\s+words?\b",
     re.IGNORECASE,
@@ -35,6 +50,7 @@ _DEVANAGARI_RE = re.compile(r"[\u0900-\u097f]")
 class ExplicitOutputContract:
     exact_line_count: int | None = None
     exact_bullet_count: int | None = None
+    numbered_list_required: bool = False
     global_max_words: int | None = None
     required_line_labels: tuple[str, ...] = ()
     label_max_words: tuple[tuple[str, int], ...] = ()
@@ -126,7 +142,7 @@ def _requested_language(value: str) -> str | None:
     return None
 
 
-def infer_explicit_output_contract(request: str) -> ExplicitOutputContract:
+def _astra_base_infer_explicit_output_contract(request: str) -> ExplicitOutputContract:
     value = _normalize(request)
 
     line_match = _EXACT_LINES_RE.search(value)
@@ -204,7 +220,7 @@ def infer_explicit_output_contract(request: str) -> ExplicitOutputContract:
     )
 
 
-def render_explicit_output_contract(contract: ExplicitOutputContract) -> str:
+def _astra_base_render_explicit_output_contract(contract: ExplicitOutputContract) -> str:
     if not contract.enforceable:
         return ""
 
@@ -269,7 +285,7 @@ def _line_for_label(lines: list[str], label: str) -> str | None:
     return None
 
 
-def validate_explicit_output_contract(
+def _astra_base_validate_explicit_output_contract(
     answer: str,
     contract: ExplicitOutputContract,
 ) -> tuple[str, ...]:
@@ -375,7 +391,7 @@ def _split_required_labels(
     return result
 
 
-def mechanically_normalize_output(
+def _astra_base_mechanically_normalize_output(
     answer: str,
     contract: ExplicitOutputContract,
 ) -> str:
@@ -428,3 +444,250 @@ def build_output_contract_revision_input(
         "messaging, apologies or explanation outside the requested output. "
         "Return only the corrected customer-facing answer."
     )
+
+
+# ---------------------------------------------------------------------------
+# ASTRA UNIVERSAL OUTPUT CONTRACT WRAPPERS V2
+# ---------------------------------------------------------------------------
+
+_ASTRA_BASE_ENFORCEABLE = ExplicitOutputContract.enforceable.fget
+
+
+def _astra_universal_enforceable(
+    self: ExplicitOutputContract,
+) -> bool:
+    return bool(
+        _ASTRA_BASE_ENFORCEABLE(self)
+        or self.numbered_list_required
+    )
+
+
+ExplicitOutputContract.enforceable = property(
+    _astra_universal_enforceable
+)
+
+
+def infer_explicit_output_contract(
+    request: str,
+) -> ExplicitOutputContract:
+    from dataclasses import replace as _replace
+
+    value = request or ""
+
+    base = _astra_base_infer_explicit_output_contract(
+        value
+    )
+
+    numbered_match = _EXACT_NUMBERED_ITEMS_RE.search(
+        value
+    )
+
+    numbered_required = bool(
+        _NUMBERED_REQUEST_RE.search(value)
+    )
+
+    exact_count = base.exact_bullet_count
+
+    if numbered_match:
+        exact_count = int(numbered_match.group(1))
+        numbered_required = bool(
+            numbered_required
+            or re.search(
+                r"\bnumbered\b",
+                numbered_match.group(0),
+                re.IGNORECASE,
+            )
+        )
+
+    return _replace(
+        base,
+        exact_bullet_count=exact_count,
+        numbered_list_required=numbered_required,
+    )
+
+
+def render_explicit_output_contract(
+    contract: ExplicitOutputContract,
+) -> str:
+    rendered = _astra_base_render_explicit_output_contract(
+        contract
+    )
+
+    if contract.numbered_list_required:
+        if contract.exact_bullet_count is not None:
+            rule = (
+                "Use exactly "
+                f"{contract.exact_bullet_count} numbered items."
+            )
+        else:
+            rule = "Use a numbered list."
+
+        rendered = rendered.rstrip() + "\n- " + rule
+
+    return rendered
+
+
+def validate_explicit_output_contract(
+    answer: str,
+    contract: ExplicitOutputContract,
+) -> tuple[str, ...]:
+    issues = list(
+        _astra_base_validate_explicit_output_contract(
+            answer,
+            contract,
+        )
+    )
+
+    if contract.numbered_list_required:
+        lines = [
+            line
+            for line in (answer or "").splitlines()
+            if line.strip()
+        ]
+
+        numbered_count = len(
+            _NUMBERED_LINE_RE.findall(answer or "")
+        )
+
+        if contract.exact_bullet_count is not None:
+            generic_prefix = (
+                "expected exactly "
+                f"{contract.exact_bullet_count} bullet/items"
+            )
+
+            issues = [
+                issue
+                for issue in issues
+                if not issue.startswith(generic_prefix)
+            ]
+
+            if numbered_count != contract.exact_bullet_count:
+                issues.append(
+                    "expected exactly "
+                    f"{contract.exact_bullet_count} numbered items; "
+                    f"got {numbered_count}"
+                )
+        elif lines and numbered_count != len(lines):
+            issues.append(
+                "expected a numbered list"
+            )
+
+    return tuple(issues)
+
+
+def mechanically_normalize_output(
+    answer: str,
+    contract: ExplicitOutputContract,
+) -> str:
+    value = _astra_base_mechanically_normalize_output(
+        answer,
+        contract,
+    )
+
+    lines = [
+        line.strip()
+        for line in (value or "").splitlines()
+        if line.strip()
+    ]
+
+    if (
+        contract.exact_line_count is not None
+        and len(lines) != contract.exact_line_count
+        and len(lines) == 1
+    ):
+        target = contract.exact_line_count
+        one_line = lines[0]
+
+        label_starts = list(
+            re.finditer(
+                r"(?<!\S)"
+                r"([A-Za-z][A-Za-z0-9 /&()_-]{1,48}):\s*",
+                one_line,
+            )
+        )
+
+        if len(label_starts) == target:
+            pieces: list[str] = []
+
+            for index, match in enumerate(
+                label_starts
+            ):
+                start = match.start()
+                end = (
+                    label_starts[index + 1].start()
+                    if index + 1 < len(label_starts)
+                    else len(one_line)
+                )
+                pieces.append(
+                    one_line[start:end].strip()
+                )
+
+            lines = pieces
+
+        if len(lines) != target:
+            numbered_inline = [
+                item.strip()
+                for item in re.split(
+                    r"(?=\b\d+[.)]\s+)",
+                    one_line,
+                )
+                if item.strip()
+            ]
+
+            if len(numbered_inline) == target:
+                lines = numbered_inline
+
+        if len(lines) != target:
+            semicolon_items = [
+                item.strip()
+                for item in one_line.split(";")
+                if item.strip()
+            ]
+
+            if len(semicolon_items) == target:
+                lines = semicolon_items
+
+        if len(lines) != target:
+            sentence_items = [
+                item.strip()
+                for item in re.split(
+                    r"(?<=[.!?])\s+",
+                    one_line,
+                )
+                if item.strip()
+            ]
+
+            if len(sentence_items) == target:
+                lines = sentence_items
+
+    if (
+        contract.numbered_list_required
+        and lines
+        and not all(
+            _NUMBERED_LINE_RE.match(line)
+            for line in lines
+        )
+        and (
+            contract.exact_bullet_count is None
+            or len(lines) == contract.exact_bullet_count
+        )
+    ):
+        normalized_lines: list[str] = []
+
+        for index, line in enumerate(
+            lines,
+            start=1,
+        ):
+            cleaned = re.sub(
+                r"^\s*(?:[-*+]\s+|\d+[.)]\s+)",
+                "",
+                line,
+            ).strip()
+
+            normalized_lines.append(
+                f"{index}. {cleaned}"
+            )
+
+        lines = normalized_lines
+
+    return "\n".join(lines)

@@ -339,6 +339,8 @@ type AstraRunRead = {
   cancel_requested: boolean;
   plan_code?: string | null;
   mode: string;
+  conversation_id?: string | null;
+  client_turn_id?: string | null;
   events: AstraRunEvent[];
   partial_text: string;
 };
@@ -1183,7 +1185,7 @@ export function AstraChat() {
     }
   }
 
-  function startRunPolling(runId: string, workspaceSlug: string) {
+  function startRunPolling(runId: string, workspaceSlug: string, clientTurnKey: string) {
     stopRunPolling();
     const poll = async () => {
       try {
@@ -1196,6 +1198,8 @@ export function AstraChat() {
         if (
           responseFinalizedRef.current
           || activeRunIdRef.current !== runId
+          || activeTurnKeyRef.current !== clientTurnKey
+          || (run.client_turn_id != null && run.client_turn_id !== clientTurnKey)
         ) {
           return;
         }
@@ -1417,7 +1421,7 @@ export function AstraChat() {
     activeAbortRef.current = controller;
     const runId = sessionStatus === "authenticated" ? crypto.randomUUID() : null;
     activeRunIdRef.current = runId;
-    if (runId && account) startRunPolling(runId, account.workspace.slug);
+    if (runId && account) startRunPolling(runId, account.workspace.slug, clientTurnKey);
     try {
       let assistant: UiMessage;
       if (sessionStatus === "guest") {
@@ -1654,13 +1658,16 @@ export function AstraChat() {
         const form = new FormData();
         form.append("file", file);
         const response = await fetch(
-          `/api/backend/api/v1/astra/workspaces/${encodeURIComponent(account.workspace.slug)}/attachments`,
-          { method: "POST", body: form, cache: "no-store" },
+          `/api/astra/upload/${encodeURIComponent(account.workspace.slug)}`,
+          { method: "POST", body: form, cache: "no-store", credentials: "same-origin" },
         );
         uploaded.push(await readJson<AstraAttachment>(response));
       }
       setAttachments((current) => [...current, ...uploaded]);
     } catch (caught) {
+      if (caught instanceof AstraRequestError && caught.status === 401) {
+        await refreshIdentity();
+      }
       setError(caught instanceof Error ? caught.message : "Unable to upload this attachment.");
     } finally {
       setUploadingAttachment(false);
@@ -2728,7 +2735,7 @@ export function AstraChat() {
         className={styles.hiddenFileInput}
         type="file"
         multiple
-        accept={attachmentPolicy?.allowed_content_types.join(",")}
+        accept={attachmentPolicy ? [...new Set([...attachmentPolicy.allowed_content_types, ...Object.keys(uploadExtensionTypes).map((extension) => `.${extension}`), ".env"])].join(",") : undefined}
         onChange={(event) => void uploadFiles(event.target.files)}
       />
       <button type="button" className={styles.mobileMenuButton} onClick={() => setMobileMenu(true)} aria-label="Open menu">

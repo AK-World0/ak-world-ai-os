@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import time
 
@@ -59,6 +60,10 @@ from app.services.astra_output_contract import (
     mechanically_normalize_output,
     render_explicit_output_contract,
     validate_explicit_output_contract,
+)
+from app.services.astra_universal_intelligence_policy import (
+    should_suppress_web_context,
+    structured_output_requires_standard_budget,
 )
 from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
@@ -935,6 +940,46 @@ def _recent_user_restatement(
     )
 
 
+_SPECIALIST_HISTORY_MODES = {
+    "research",
+    "research_deep",
+    "coding",
+    "coding_quick_fix",
+    "coding_build",
+    "coding_debug",
+    "coding_architect",
+    "files_analyze",
+    "business",
+}
+
+
+def _specialist_isolated_history_rows(
+    rows: list[AIWorkspaceMessage],
+    mode: str | None,
+) -> list[AIWorkspaceMessage]:
+    current_mode = normalize_agent_mode(mode)
+    if current_mode not in _SPECIALIST_HISTORY_MODES:
+        return rows
+
+    selected: list[AIWorkspaceMessage] = []
+    include_assistant = False
+    for item in rows:
+        if item.role == "user":
+            metadata = dict(item.message_metadata or {})
+            prior_mode = normalize_agent_mode(
+                metadata.get("agent_mode")
+                or metadata.get("astra_agent_mode")
+                or "smart"
+            )
+            include_assistant = prior_mode == current_mode
+            if include_assistant:
+                selected.append(item)
+            continue
+        if item.role == "assistant" and include_assistant:
+            selected.append(item)
+    return selected
+
+
 def _conversation_history(
     db: Session,
     *,
@@ -946,6 +991,7 @@ def _conversation_history(
     correction: bool | None = None,
     semantic_relation: str | None = None,
     semantic_confidence: float | None = None,
+    mode: str | None = None,
 ) -> str:
     """Build bounded conversation context with semantic authority first.
 
@@ -977,6 +1023,11 @@ def _conversation_history(
     )
 
     rows.reverse()
+    rows = _specialist_isolated_history_rows(
+        rows,
+        mode,
+    )
+    specialist_isolated = normalize_agent_mode(mode) in _SPECIALIST_HISTORY_MODES
 
     relation = (
         semantic_relation
@@ -1136,6 +1187,7 @@ def _conversation_history(
     if (
         summary
         and older
+        and not specialist_isolated
         and (
             not semantic_authoritative
             or relation
@@ -1349,6 +1401,20 @@ def _balanced_delimiter_issue(code: str, language: str) -> str | None:
     return None
 
 
+def _css_token_issue(code: str) -> str | None:
+    cleaned = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
+    cleaned = re.sub(r"(['\"])(?:\\.|(?!\1).)*\1", "", cleaned)
+    unit_word = re.compile(
+        r"(?<![-\w])[A-Za-z]{2,}(?:rem|px|em|vh|vw|vmin|vmax|cm|mm|in|pt|pc|ch|ex)\b",
+        re.IGNORECASE,
+    )
+    for match in re.finditer(r":\s*([^;{}]+)(?:;|})", cleaned):
+        invalid = unit_word.search(match.group(1))
+        if invalid:
+            return f"invalid CSS dimension token {invalid.group(0)!r}"
+    return None
+
+
 def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
     language = _normalize_code_language(language_label)
     if not closed:
@@ -1358,9 +1424,25 @@ def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
     last = next((line.strip() for line in reversed(code.splitlines()) if line.strip()), "")
     if last.endswith((":", "=", ",", ".", "(", "[")):
         return "last code line is incomplete"
+    if language == "python":
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            return f"Python syntax error at line {exc.lineno or 0}: {exc.msg}"
+        return None
+    if language == "json":
+        try:
+            json.loads(code)
+        except (json.JSONDecodeError, TypeError) as exc:
+            return f"invalid JSON: {exc}"
+        return None
     if language == "html":
+        if len(re.findall(r"<html(?:\s|>)", code, re.IGNORECASE)) > 1:
+            return "multiple HTML document roots"
         return _html_balance_issue(code)
-    if language in {"css", "javascript", "typescript", "json", "jsx", "tsx"}:
+    if language == "css":
+        return _balanced_delimiter_issue(code, language) or _css_token_issue(code)
+    if language in {"javascript", "typescript", "jsx", "tsx"}:
         return _balanced_delimiter_issue(code, language)
     return None
 
@@ -1685,6 +1767,32 @@ def _mark_cancelled(db: Session, executions: list[Any]) -> None:
     db.commit()
 
 
+def _merge_continuation_text(previous: str, continuation: str) -> str:
+    left = _strip_continuation_marker(previous or "").strip()
+    right = _strip_continuation_marker(continuation or "").strip()
+    if not left:
+        return right
+    if not right:
+        return left
+    if right == left or right in left[-max(2000, len(right) * 2):]:
+        return left
+    if right.startswith(left):
+        return right
+
+    left_lines = left.splitlines()
+    right_lines = right.splitlines()
+    max_lines = min(20, len(left_lines), len(right_lines))
+    for count in range(max_lines, 0, -1):
+        if [item.strip() for item in left_lines[-count:]] == [item.strip() for item in right_lines[:count]]:
+            return "\n".join(left_lines + right_lines[count:]).strip()
+
+    max_overlap = min(4000, len(left), len(right))
+    for size in range(max_overlap, 23, -1):
+        if left[-size:] == right[:size]:
+            return (left + right[size:]).strip()
+    return f"{left}\n\n{right}".strip()
+
+
 def _complete_astra_answer(
     db: Session,
     *,
@@ -1788,7 +1896,7 @@ def _complete_astra_answer(
         if not segment_text or segment_text == previous or segment_text in previous[-max(len(segment_text) * 2, 2000):]:
             continuation_reason = None
             break
-        combined = f"{previous}\n\n{segment_text}".strip()
+        combined = _merge_continuation_text(previous, segment_text)
 
         # Keep the customer on one progressive assistant response. Internal
         # continuation segments update the same durable run partial instead of
@@ -1858,7 +1966,6 @@ def _complete_astra_answer(
     manual_resume_required = bool(
         provider_still_incomplete
         or completion_issues
-        or completion_fallback_applied
     )
 
     root_execution.output_text = combined
@@ -1884,6 +1991,64 @@ def _complete_astra_answer(
     db.commit()
     db.refresh(root_execution)
     return combined, manual_resume_required, executions, total_tokens, total_cost
+
+
+_CODE_ONLY_REQUEST_RE = re.compile(
+    r"(?:\bcode\s+only\b|\bonly\s+code\b|\bno\s+commentary\b|\bnothing\s+else\b|"
+    r"\bonly\s+(?:the\s+)?(?:html|css|javascript|typescript|python|json)\b|"
+    r"\b(?:html|css|javascript|typescript|python|json)\s+only\b)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_code_only_response(answer: str, original_request: str) -> str:
+    if not _CODE_ONLY_REQUEST_RE.search(original_request or ""):
+        return answer
+    blocks = list(_CODE_FENCE_PATTERN.finditer(answer or ""))
+    if len(blocks) == 1:
+        return blocks[0].group(0).strip()
+    return answer
+
+
+_PUBLIC_ORCHESTRATION_MARKERS = {
+    "CURRENT USER REQUEST (AUTHORITATIVE):",
+    "CURRENT USER REQUEST:",
+    "CURRENT DRAFT:",
+    "OUTPUT-CONTRACT FAILURES:",
+    "ORIGINAL USER REQUEST:",
+    "EXISTING ANSWER CONTEXT:",
+    "INCOMPLETE CODE:",
+}
+
+
+def _sanitize_public_orchestration_leak(answer: str, original_request: str) -> str:
+    lines = (answer or "").splitlines()
+    request = (original_request or "").strip()
+    cleaned: list[str] = []
+    skip_request_echo = False
+    changed = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.upper() in _PUBLIC_ORCHESTRATION_MARKERS:
+            changed = True
+            skip_request_echo = stripped.upper().startswith(("CURRENT USER REQUEST", "ORIGINAL USER REQUEST"))
+            continue
+        if skip_request_echo and request and stripped == request:
+            changed = True
+            skip_request_echo = False
+            continue
+        if stripped:
+            skip_request_echo = False
+        cleaned.append(line)
+    while cleaned and not cleaned[0].strip():
+        cleaned.pop(0)
+    if request and cleaned and cleaned[0].strip() == request:
+        cleaned.pop(0)
+        changed = True
+        while cleaned and not cleaned[0].strip():
+            cleaned.pop(0)
+    value = "\n".join(cleaned).strip()
+    return value if changed and value else (answer or "").strip()
 
 
 _SEMANTIC_TURN_RELATIONS = {
@@ -2513,6 +2678,9 @@ def _should_request_web_context(
     website_bundle_requested: bool,
     free_reference_preview_requested: bool,
 ) -> bool:
+    if should_suppress_web_context(content):
+        return False
+
     if (
         extract_urls(
             content
@@ -3327,6 +3495,14 @@ def execute_workspace_turn(
         mode = "smart"
     turn_metadata["agent_mode"] = mode
     turn_metadata["agent_mode_requested"] = requested_mode
+    if mode == "business":
+        # Explicit Business Agent selection is authoritative and must not be
+        # reclassified into a generic route by downstream capability heuristics.
+        turn_metadata["astra_route_profile_override"] = "business"
+    run_stream_token = str(
+        turn_metadata.get("astra_stream_token")
+        or ""
+    ).strip() or None
     heuristic_detected_language = str(
         turn_metadata.get("astra_language")
         or detect_language(content)
@@ -3928,6 +4104,7 @@ def execute_workspace_turn(
             if semantic_resolution is not None
             else None
         ),
+        mode=mode,
     )
     user_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
@@ -4455,6 +4632,19 @@ def execute_workspace_turn(
         ),
     })
 
+    structured_output_workload = (
+        structured_output_requires_standard_budget(
+            content,
+            explicit_output_contract,
+        )
+        if is_astra
+        else False
+    )
+
+    turn_metadata[
+        "astra_structured_output_workload"
+    ] = structured_output_workload
+
     blueprint_instruction = ""
     if milestone_mode:
         blueprint_instruction = milestone_instruction(language) + " "
@@ -4660,7 +4850,7 @@ def execute_workspace_turn(
         "astra_progressive_instant_stream"
     ] = progressive_instant_stream
 
-    root_publisher = RunTextPublisher(run_id)
+    root_publisher = RunTextPublisher(run_id, stream_token=run_stream_token)
 
     instant_stream_publisher = (
         _GuardedInstantStreamPublisher(
@@ -4767,6 +4957,84 @@ def execute_workspace_turn(
             ),
             request_cost_ceiling_microusd=(settings.astra_free_openai_request_cost_ceiling_microusd if free_plan else None),
         )
+    except AIGatewayError:
+        partial_checkpoint = root_publisher.full_text.strip()
+        if not partial_checkpoint:
+            raise
+        instant_stream_publisher.flush()
+        root_publisher.flush()
+        db.rollback()
+        if is_cancel_requested(run_id):
+            raise AstraGenerationCancelled("Generation stopped by the user")
+        emit_run_event(
+            run_id,
+            code="stream_checkpoint_recovery",
+            label="Finishing the interrupted response",
+            category="generation",
+            detail="Continuing once from the last stable streamed checkpoint",
+        )
+        recovery_execution, model, provider = execute_safe_text_analysis(
+            db,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            task_type=task_type,
+            input_text=_continuation_prompt(
+                content,
+                partial_checkpoint,
+                2,
+                settings.ai_max_input_chars,
+            ),
+            instruction=(
+                instruction
+                + " This is an internal recovery of the same interrupted customer response. "
+                + "Return only the missing continuation; do not repeat completed text."
+            ),
+            idempotency_key=(
+                f"{(idempotency_key or run_id or conversation.id)[:145]}-stream-recovery"
+            )[:180],
+            max_output_tokens=normal_token_budget,
+            request_metadata={
+                **turn_metadata,
+                "surface": "astra-ai" if is_astra else "persistent-ai-workspace",
+                "conversation_id": conversation.id,
+                "external_actions": False,
+                "internal_continuation": True,
+                "astra_stream_checkpoint_recovery": True,
+                "billable_credit": False,
+                "astra_capability": capability,
+                "astra_quality_mode": quality_mode,
+                **task_envelope.metadata(),
+            },
+            context_text=context_text,
+            context_metadata=context_metadata,
+            context_output_data=context_output_data,
+            image_inputs=image_inputs,
+            stream_callback=None,
+            request_cost_ceiling_microusd=(
+                settings.astra_free_openai_request_cost_ceiling_microusd
+                if free_plan
+                else None
+            ),
+        )
+        merged_recovery = _merge_continuation_text(
+            partial_checkpoint,
+            recovery_execution.output_text or "",
+        )
+        recovery_execution.output_text = merged_recovery
+        recovery_execution.output_data = {
+            **dict(recovery_execution.output_data or {}),
+            "astra_interrupted_stream_recovered": True,
+            "astra_stream_checkpoint_chars": len(partial_checkpoint),
+        }
+        db.add(recovery_execution)
+        db.commit()
+        db.refresh(recovery_execution)
+        set_run_partial_text(
+            run_id,
+            merged_recovery,
+            stream_token=run_stream_token,
+        )
+        execution = recovery_execution
     finally:
         instant_stream_publisher.flush()
         root_publisher.flush()
@@ -5950,6 +6218,57 @@ def execute_workspace_turn(
     emit_run_event(run_id, code="finalizing", label="Preparing your final answer", category="system")
     current_usage = None
     nudge = None
+    if is_astra:
+        sanitized_answer = _sanitize_public_orchestration_leak(
+            answer,
+            content,
+        )
+        if sanitized_answer != answer:
+            answer = sanitized_answer
+            turn_metadata["astra_public_orchestration_leak_removed"] = True
+        code_only_answer = _sanitize_code_only_response(
+            answer,
+            content,
+        )
+        if code_only_answer != answer:
+            answer = code_only_answer
+            turn_metadata["astra_code_only_narration_removed"] = True
+    # Final structural authority: quality/revision may improve content,
+    # but no later layer may silently undo an explicit user format.
+    if is_astra:
+        final_output_contract = infer_explicit_output_contract(
+            content
+        )
+
+        if final_output_contract.enforceable:
+            final_contract_answer = mechanically_normalize_output(
+                answer,
+                final_output_contract,
+            )
+
+            final_contract_issues = validate_explicit_output_contract(
+                final_contract_answer,
+                final_output_contract,
+            )
+
+            if final_contract_answer:
+                answer = final_contract_answer
+
+            turn_metadata.update({
+                "astra_final_output_contract_validation_ran": True,
+                "astra_final_output_contract_issue_count": len(
+                    final_contract_issues
+                ),
+                "astra_final_output_contract_issues": list(
+                    final_contract_issues
+                )[:12],
+            })
+
+            if final_contract_issues:
+                turn_metadata[
+                    "astra_final_output_contract_unresolved"
+                ] = True
+
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
