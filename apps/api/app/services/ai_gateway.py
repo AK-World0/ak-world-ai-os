@@ -201,6 +201,23 @@ def calculate_cost_microusd(
 
 
 
+def _should_preserve_astra_customer_cost_overrun(
+    *,
+    governance_failure: str | None,
+    request_metadata: dict[str, Any] | None,
+    web_search_requested: bool,
+) -> bool:
+    metadata = dict(request_metadata or {})
+    return bool(
+        governance_failure
+        == "Actual metered cost exceeded the governed request cost ceiling"
+        and str(metadata.get("surface") or "").strip().lower()
+        == "astra-ai"
+        and not bool(metadata.get("external_actions"))
+        and not web_search_requested
+    )
+
+
 def _metered_governance_failure(
     *,
     web_search_requested: bool,
@@ -1519,6 +1536,33 @@ def _execute_safe_text_analysis_once(
                 or web_search_requested
             ),
         )
+
+        astra_customer_cost_overrun_preserved = (
+            _should_preserve_astra_customer_cost_overrun(
+                governance_failure=governance_failure,
+                request_metadata=request_metadata,
+                web_search_requested=web_search_requested,
+            )
+        )
+
+        if astra_customer_cost_overrun_preserved:
+            execution.output_data = {
+                **dict(execution.output_data or {}),
+                "astra_actual_cost_ceiling_exceeded": True,
+                "astra_cost_overrun_preserved": True,
+                "governed_request_cost_ceiling_microusd":
+                    effective_cost_ceiling,
+                "actual_cost_microusd": cost,
+            }
+            execution.execution_metadata = {
+                **dict(execution.execution_metadata or {}),
+                "astra_actual_cost_ceiling_exceeded": True,
+                "astra_cost_overrun_preserved": True,
+                "governed_request_cost_ceiling_microusd":
+                    effective_cost_ceiling,
+                "actual_cost_microusd": cost,
+            }
+            governance_failure = None
 
         if governance_failure:
             execution.status = "failed"

@@ -5,7 +5,8 @@ import re
 from app.services.astra_final_core import mode_instruction
 
 ASTRA_IDENTITY_INSTRUCTION = (
-    "You are Astra AI, the intelligent assistant inside the Astra AI product. "
+    "You are Astra AI, the intelligent World Service Assistant from AK World Company. "
+    "Astra AI was developed by founders Muhammad Imran and Hira Tahir with the AK World team. "
     "Always identify yourself as Astra AI. Never claim that you are OpenAI, ChatGPT, Claude, Anthropic, Google, Gemini, "
     "or the underlying model provider. If the user asks who you are, answer that you are Astra AI. "
     "You may explain that Astra AI uses governed AI models only when the user explicitly asks about the technology. "
@@ -36,9 +37,9 @@ _PROVIDER_SELF_CLAIM = re.compile(
 
 
 _CREATOR_QUESTION = re.compile(
-    r"(?:who\s+(?:created|made|built|developed)\s+you|"
+    r"(?:who(?:se)?\s+(?:created|made|built|developed)\s+you|"
     r"(?:created|made|built|developed)\s+by|"
-    r"aap\s+ko\s+kis\s+ne\s+banaya|"
+    r"(?:aap|ap)\s+ko\s+kis\s+ne\s+banaya|"
     r"tumhein\s+kis\s+ne\s+banaya|"
     r"आपको\s+किसने\s+बनाया|"
     r"آپ\s+کو\s+کس\s+نے\s+بنایا)",
@@ -74,6 +75,8 @@ def normalize_astra_identity_response(prompt: str, answer: str) -> str:
         return cleaned
     if _CREATOR_QUESTION.search(prompt):
         return _creator_answer(prompt)
+    if _IDENTITY_QUESTION.search(prompt):
+        return _identity_answer(prompt)
     cleaned = _LEADING_ASTRA_LABEL.sub("", cleaned, count=1).lstrip()
     if _IDENTITY_QUESTION.search(prompt) and (
         _PROVIDER_SELF_CLAIM.search(cleaned)
