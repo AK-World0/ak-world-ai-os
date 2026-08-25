@@ -5890,19 +5890,44 @@ def execute_workspace_turn(
                     quality_assessment = best_assessment
                     quality_override = True
                 else:
-                    # A hard semantic/safety mismatch should remain transparent,
-                    # but the customer must not be told to resend the same request.
-                    if language == "roman_ur":
-                        answer = "Yaar, is jawab mein temporary masla aa gaya. Tumhara message safe hai—Try again se main isi request ko dobara answer kar dunga."
-                    elif language == "ur":
-                        answer = "اس جواب کے دوران عارضی مسئلہ آ گیا۔ آپ کا پیغام محفوظ ہے؛ Try again سے میں اسی درخواست کا جواب دوبارہ دوں گا۔"
-                    elif language == "hi":
-                        answer = "इस जवाब के दौरान अस्थायी समस्या आ गई। आपका संदेश सुरक्षित है; Try again से मैं इसी अनुरोध का जवाब दोबारा दूँगा।"
+                    # Quality review improves an answer; it must not erase a
+                    # substantive customer answer and replace it with retry copy.
+                    preserved_quality_answer = (
+                        (best_answer or "").strip()
+                        or (answer or "").strip()
+                    )
+
+                    if preserved_quality_answer:
+                        if (best_answer or "").strip():
+                            answer = best_answer
+                            truncated = best_truncated
+                            execution = best_execution
+                            model = best_model
+                            provider = best_provider
+                            continuation_executions = best_segments
+                            quality_assessment = best_assessment
+
+                        quality_override = True
+                        terminal_quality_fallback = False
+                        turn_metadata[
+                            "astra_quality_degraded_answer_preserved"
+                        ] = True
+                        turn_metadata[
+                            "astra_quality_degraded_reasons"
+                        ] = list(quality_assessment.reasons)[:12]
+                        truncated = _execution_needs_continuation(
+                            execution,
+                            answer,
+                            content,
+                        )
                     else:
-                        answer = "A temporary problem interrupted this answer. Your message is saved; use Try again and I’ll answer the same request."
-                    quality_override = True
-                    truncated = False
-                    terminal_quality_fallback = True
+                        answer = (
+                            "A temporary problem prevented Astra from "
+                            "producing an answer. Please try again."
+                        )
+                        quality_override = True
+                        truncated = False
+                        terminal_quality_fallback = True
 
             quality_assessment = assess_public_answer(
                 request=content,
