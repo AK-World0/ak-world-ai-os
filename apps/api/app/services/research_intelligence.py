@@ -60,6 +60,10 @@ from app.services.astra_output_contract import (
     render_explicit_output_contract,
     validate_explicit_output_contract,
 )
+from app.services.astra_universal_intelligence_policy import (
+    should_suppress_web_context,
+    structured_output_requires_standard_budget,
+)
 from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
     adaptive_quality_mode,
@@ -2513,6 +2517,9 @@ def _should_request_web_context(
     website_bundle_requested: bool,
     free_reference_preview_requested: bool,
 ) -> bool:
+    if should_suppress_web_context(content):
+        return False
+
     if (
         extract_urls(
             content
@@ -4455,6 +4462,19 @@ def execute_workspace_turn(
         ),
     })
 
+    structured_output_workload = (
+        structured_output_requires_standard_budget(
+            content,
+            explicit_output_contract,
+        )
+        if is_astra
+        else False
+    )
+
+    turn_metadata[
+        "astra_structured_output_workload"
+    ] = structured_output_workload
+
     blueprint_instruction = ""
     if milestone_mode:
         blueprint_instruction = milestone_instruction(language) + " "
@@ -5950,6 +5970,42 @@ def execute_workspace_turn(
     emit_run_event(run_id, code="finalizing", label="Preparing your final answer", category="system")
     current_usage = None
     nudge = None
+    # Final structural authority: quality/revision may improve content,
+    # but no later layer may silently undo an explicit user format.
+    if is_astra:
+        final_output_contract = infer_explicit_output_contract(
+            content
+        )
+
+        if final_output_contract.enforceable:
+            final_contract_answer = mechanically_normalize_output(
+                answer,
+                final_output_contract,
+            )
+
+            final_contract_issues = validate_explicit_output_contract(
+                final_contract_answer,
+                final_output_contract,
+            )
+
+            if final_contract_answer:
+                answer = final_contract_answer
+
+            turn_metadata.update({
+                "astra_final_output_contract_validation_ran": True,
+                "astra_final_output_contract_issue_count": len(
+                    final_contract_issues
+                ),
+                "astra_final_output_contract_issues": list(
+                    final_contract_issues
+                )[:12],
+            })
+
+            if final_contract_issues:
+                turn_metadata[
+                    "astra_final_output_contract_unresolved"
+                ] = True
+
     assistant_message = AIWorkspaceMessage(
         tenant_id=tenant_id,
         conversation_id=conversation.id,
