@@ -1360,6 +1360,7 @@ def _execute_safe_text_analysis_once(
         existing = db.scalar(
             select(AIExecution).where(
                 AIExecution.tenant_id == tenant_id,
+                AIExecution.requested_by_user_id == user_id,
                 AIExecution.idempotency_key == idempotency_key,
             )
         )

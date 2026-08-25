@@ -540,19 +540,31 @@ def create_conversation_message(
         "company_brain_auto_selected": auto_company_brain,
     }
     run_id = str(request_metadata.get("astra_run_id") or "").strip()
+    run_stream_token: str | None = None
+    client_turn_id = str(request_metadata.get("client_turn_id") or "").strip() or None
+    if client_turn_id and (
+        len(client_turn_id) > 120
+        or not all(character.isalnum() or character in "-_" for character in client_turn_id)
+    ):
+        raise HTTPException(status_code=422, detail="Invalid Astra client turn id")
     if run_id:
         if len(run_id) > 120 or not all(character.isalnum() or character in "-_" for character in run_id):
             raise HTTPException(status_code=422, detail="Invalid Astra run id")
         try:
-            begin_run(
+            run_state = begin_run(
                 run_id=run_id,
                 tenant_id=access.membership.tenant_id,
                 user_id=access.user.id,
                 plan_code=current_plan_code(db, access.membership.tenant_id),
                 mode=str(payload.metadata.get("agent_mode") or "smart"),
+                conversation_id=conversation.id,
+                client_turn_id=client_turn_id,
             )
+            run_stream_token = str(run_state.get("stream_token") or "") or None
+            if run_stream_token:
+                request_metadata["astra_stream_token"] = run_stream_token
         except AstraRunStateError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
+            raise HTTPException(status_code=409, detail={"code": "ASTRA_RUN_ID_COLLISION", "message": str(exc)}) from exc
     try:
         user_message, assistant_message, execution, model, provider = execute_workspace_turn(
             db,
@@ -568,10 +580,10 @@ def create_conversation_message(
             attachment_ids=payload.attachment_ids,
         )
     except AstraGenerationCancelled as exc:
-        finish_run(run_id or None, status="cancelled", detail=str(exc))
+        finish_run(run_id or None, status="cancelled", detail=str(exc), stream_token=run_stream_token)
         raise HTTPException(status_code=409, detail={"code": "ASTRA_RUN_CANCELLED", "message": str(exc)}) from exc
     except ResearchIntelligenceError as exc:
-        finish_run(run_id or None, status="failed", detail=str(exc))
+        finish_run(run_id or None, status="failed", detail=str(exc), stream_token=run_stream_token)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except AIGatewayError as exc:
         if free_snapshot.plan_code == "astra_free":
@@ -580,12 +592,12 @@ def create_conversation_message(
             )
         else:
             safe_detail = "Astra could not complete this response. No premium usage was deducted; please retry."
-        finish_run(run_id or None, status="failed", detail=safe_detail)
+        finish_run(run_id or None, status="failed", detail=safe_detail, stream_token=run_stream_token)
         raise HTTPException(status_code=503, detail=safe_detail) from exc
     except Exception as exc:
-        finish_run(run_id or None, status="failed", detail="Astra could not complete this run")
+        finish_run(run_id or None, status="failed", detail="Astra could not complete this run", stream_token=run_stream_token)
         raise
-    finish_run(run_id or None, status="completed")
+    finish_run(run_id or None, status="completed", stream_token=run_stream_token)
     return AIWorkspaceTurnRead(
         conversation=_conversation_read(db, conversation),
         user_message=_message_read(user_message),

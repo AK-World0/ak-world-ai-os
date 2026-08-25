@@ -183,6 +183,8 @@ class AstraRunRead(BaseModel):
     cancel_requested: bool = False
     plan_code: str | None = None
     mode: str = "smart"
+    conversation_id: str | None = None
+    client_turn_id: str | None = None
     events: list[AstraRunEventRead] = Field(default_factory=list)
     partial_text: str = ""
     created_at: str | None = None

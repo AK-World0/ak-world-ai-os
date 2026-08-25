@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import time
 from datetime import UTC, datetime
 from functools import lru_cache
@@ -31,13 +33,26 @@ def _key(run_id: str) -> str:
     return f"astra:run:{run_id}"
 
 
-def _default_state(*, run_id: str, tenant_id: str, user_id: str, plan_code: str, mode: str) -> dict[str, Any]:
+def _default_state(
+    *,
+    run_id: str,
+    tenant_id: str,
+    user_id: str,
+    plan_code: str,
+    mode: str,
+    conversation_id: str | None = None,
+    client_turn_id: str | None = None,
+    stream_token: str,
+) -> dict[str, Any]:
     return {
         "run_id": run_id,
         "tenant_id": tenant_id,
         "user_id": user_id,
         "plan_code": plan_code,
         "mode": mode,
+        "conversation_id": conversation_id,
+        "client_turn_id": client_turn_id,
+        "stream_token": stream_token,
         "status": "running",
         "cancel_requested": False,
         "events": [],
@@ -64,19 +79,74 @@ def _load(run_id: str) -> dict[str, Any] | None:
 def _save(state: dict[str, Any]) -> None:
     state["updated_at"] = utc_iso()
     try:
-        _redis().setex(_key(str(state["run_id"])), RUN_TTL_SECONDS, json.dumps(state, separators=(",", ":")))
+        _redis().setex(
+            _key(str(state["run_id"])),
+            RUN_TTL_SECONDS,
+            json.dumps(state, separators=(",", ":")),
+        )
     except RedisError as exc:
         raise AstraRunStateError("Astra run-state service is unavailable") from exc
 
 
-def begin_run(*, run_id: str, tenant_id: str, user_id: str, plan_code: str, mode: str) -> dict[str, Any]:
-    state = _default_state(run_id=run_id, tenant_id=tenant_id, user_id=user_id, plan_code=plan_code, mode=mode)
-    _save(state)
-    emit_run_event(run_id, code="request_received", label="Understanding your request", category="system")
+def _stream_token_matches(state: dict[str, Any], stream_token: str | None) -> bool:
+    expected = str(state.get("stream_token") or "")
+    if not expected:
+        # Compatibility for legacy/test states created before stream tokens.
+        return True
+    supplied = str(stream_token or "")
+    return bool(supplied and hmac.compare_digest(expected, supplied))
+
+
+def begin_run(
+    *,
+    run_id: str,
+    tenant_id: str,
+    user_id: str,
+    plan_code: str,
+    mode: str,
+    conversation_id: str | None = None,
+    client_turn_id: str | None = None,
+) -> dict[str, Any]:
+    stream_token = secrets.token_urlsafe(24)
+    state = _default_state(
+        run_id=run_id,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        plan_code=plan_code,
+        mode=mode,
+        conversation_id=conversation_id,
+        client_turn_id=client_turn_id,
+        stream_token=stream_token,
+    )
+    state["updated_at"] = utc_iso()
+    try:
+        created = _redis().set(
+            _key(run_id),
+            json.dumps(state, separators=(",", ":")),
+            ex=RUN_TTL_SECONDS,
+            nx=True,
+        )
+    except RedisError as exc:
+        raise AstraRunStateError("Astra run-state service is unavailable") from exc
+    if not created:
+        raise AstraRunStateError("Astra run id is already active or retained")
+    emit_run_event(
+        run_id,
+        code="request_received",
+        label="Understanding your request",
+        category="system",
+    )
     return state
 
 
-def emit_run_event(run_id: str | None, *, code: str, label: str, category: str = "system", detail: str | None = None) -> None:
+def emit_run_event(
+    run_id: str | None,
+    *,
+    code: str,
+    label: str,
+    category: str = "system",
+    detail: str | None = None,
+) -> None:
     if not run_id:
         return
     try:
@@ -93,17 +163,22 @@ def emit_run_event(run_id: str | None, *, code: str, label: str, category: str =
         state["events"] = events[-24:]
         _save(state)
     except AstraRunStateError:
-        # Progress reporting must never break the core AI response path.
         return
 
 
-
-def set_run_partial_text(run_id: str | None, text: str) -> None:
+def set_run_partial_text(
+    run_id: str | None,
+    text: str,
+    *,
+    stream_token: str | None = None,
+) -> None:
     if not run_id:
         return
     try:
         state = _load(run_id)
         if state is None:
+            return
+        if stream_token is not None and not _stream_token_matches(state, stream_token):
             return
         state["partial_text"] = text[:200_000]
         _save(state)
@@ -111,12 +186,19 @@ def set_run_partial_text(run_id: str | None, text: str) -> None:
         return
 
 
-def append_run_partial_text(run_id: str | None, delta: str) -> None:
+def append_run_partial_text(
+    run_id: str | None,
+    delta: str,
+    *,
+    stream_token: str | None = None,
+) -> None:
     if not run_id or not delta:
         return
     try:
         state = _load(run_id)
         if state is None:
+            return
+        if not _stream_token_matches(state, stream_token):
             return
         current = str(state.get("partial_text") or "")
         if len(current) >= 200_000:
@@ -128,26 +210,38 @@ def append_run_partial_text(run_id: str | None, delta: str) -> None:
 
 
 class RunTextPublisher:
-    def __init__(self, run_id: str | None, *, prefix: str = "") -> None:
+    def __init__(
+        self,
+        run_id: str | None,
+        *,
+        prefix: str = "",
+        stream_token: str | None = None,
+    ) -> None:
         self.run_id = run_id
+        self.stream_token = stream_token
         self.pending = prefix
-        # Flush the first visible provider chunk immediately, then batch tiny
-        # deltas briefly so the UI feels live without hammering Redis.
+        self.full_text = prefix
         self.last_flush = 0.0
 
     def __call__(self, delta: str) -> None:
         if not delta:
             return
         self.pending += delta
+        self.full_text += delta
         now = time.monotonic()
         if len(self.pending) >= 96 or now - self.last_flush >= 0.12:
             self.flush()
 
     def flush(self) -> None:
         if self.pending:
-            append_run_partial_text(self.run_id, self.pending)
+            append_run_partial_text(
+                self.run_id,
+                self.pending,
+                stream_token=self.stream_token,
+            )
             self.pending = ""
         self.last_flush = time.monotonic()
+
 
 def read_run(*, run_id: str, tenant_id: str, user_id: str) -> dict[str, Any] | None:
     state = _load(run_id)
@@ -181,12 +275,20 @@ def is_cancel_requested(run_id: str | None) -> bool:
     return bool(state and state.get("cancel_requested"))
 
 
-def finish_run(run_id: str | None, *, status: str, detail: str | None = None) -> None:
+def finish_run(
+    run_id: str | None,
+    *,
+    status: str,
+    detail: str | None = None,
+    stream_token: str | None = None,
+) -> None:
     if not run_id:
         return
     try:
         state = _load(run_id)
         if state is None:
+            return
+        if stream_token is not None and not _stream_token_matches(state, stream_token):
             return
         state["status"] = status
         if detail:
