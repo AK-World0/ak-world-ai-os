@@ -36,53 +36,55 @@ class AstraModelPreference:
 # the two approved providers. The order is intentional: the first healthy
 # model wins, then the gateway falls through only within this approved set.
 #
-# AgentRouter's Claude transport is independently verified but materially slower,
-# so Smart/Fast keep it as a strong fallback while Think/Pro/serious builders use
-# it first. BluesMinds large Qwen/Nemotron models replace the previous 8B default.
+# AgentRouter's Claude/Codex transports are independently verified. Claude Opus 5
+# is a real-execution-qualified emergency text fallback behind the primary 4.8/5.6
+# routes. BluesMinds remains owner-approved and catalogued, but no currently
+# qualified BluesMinds text model is placed in the customer text matrix. Vision
+# routing remains independent and unchanged.
 ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "fast": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "smart": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "reasoning": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "pro": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "coding": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "builder": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "research": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "business": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "creative": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "vision": (
         AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-nano-12b-v2-vl"),
@@ -91,11 +93,12 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "quality_judge": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
     "recovery": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
-        AstraModelPreference("bluesminds-adapter", "nvidia/llama-3.3-nemotron-super-49b-v1"),
+        AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
     ),
 }
 
@@ -167,7 +170,7 @@ def model_profile_metadata(provider_key: str, model_key: str) -> dict[str, Any]:
         "opus", "pro", "thinking", "reason", "nemotron", "gpt-5.6-sol",
     ))
     fast = any(token in value for token in (
-        "flash", "mini", "nano", "luna", "llama-3.3-nemotron-super-49b-v1",
+        "flash", "mini", "nano", "luna", "claude-opus-5",
     ))
     multilingual = any(token in value for token in (
         "qwen", "glm", "kimi", "mistral", "sarvam", "gpt", "claude", "deepseek", "nemotron",

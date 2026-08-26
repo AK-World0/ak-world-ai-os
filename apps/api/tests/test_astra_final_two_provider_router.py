@@ -31,12 +31,46 @@ def test_final_two_provider_boundary() -> None:
 
 
 def test_final_qualified_matrix() -> None:
-    assert route_preferences("fast")[0].model_key == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert route_preferences("fast")[0].model_key == "claude-opus-4-8"
     assert route_preferences("reasoning")[0].model_key == "gpt-5.6-sol"
     assert route_preferences("pro")[0].model_key == "gpt-5.6-sol"
     assert route_preferences("research")[0].model_key == "gpt-5.6-sol"
     assert route_preferences("coding")[0].model_key == "claude-opus-4-8"
     assert route_preferences("builder")[0].model_key == "claude-opus-4-8"
+
+    qualified_text_profiles = (
+        "fast",
+        "smart",
+        "reasoning",
+        "pro",
+        "coding",
+        "builder",
+        "research",
+        "business",
+        "creative",
+        "recovery",
+        "quality_judge",
+    )
+
+    for profile in qualified_text_profiles:
+        preferences = route_preferences(profile)
+
+        assert any(
+            item.provider_key == "agentrouter-adapter"
+            and item.model_key == "claude-opus-5"
+            for item in preferences
+        )
+
+        assert all(
+            not (
+                item.provider_key == "bluesminds-adapter"
+                and item.model_key in {
+                    "nvidia/llama-3.3-nemotron-super-49b-v1",
+                    "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+                }
+            )
+            for item in preferences
+        )
 
 
 def test_astra_plan_policy_excludes_nara() -> None:
