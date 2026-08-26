@@ -5966,6 +5966,7 @@ def execute_workspace_turn(
                             or []
                         ),
                         correction=correction,
+                        semantic_authoritative=is_astra,
                     )
 
                     if (
