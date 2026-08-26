@@ -74,27 +74,48 @@ def test_run_cancel_voice_transcript_and_realtime_routes_exist() -> None:
     assert 'reservation.status = "failed"' in astra
 
 
+
 def test_frontend_has_stop_edit_real_activity_and_webrtc() -> None:
-    chat = read_repo("apps/web/components/astra/astra-chat.tsx")
-    proxy = read_repo("apps/web/app/api/backend/[...path]/route.ts")
-    css = read_repo("apps/web/components/astra/astra-chat.module.css")
+    chat = read_repo(
+        "apps/web/components/astra/astra-chat.tsx"
+    )
+
+    proxy = read_repo(
+        "apps/web/app/api/backend/[...path]/route.ts"
+    )
+
+    css = read_repo(
+        "apps/web/components/astra/astra-chat.module.css"
+    )
+
     assert 'aria-label={sending ? "Stop generating" : "Send message"}' in chat
     assert "Edit & resend" in chat
+
     assert "RTCPeerConnection" in chat
     assert "/realtime/call" in chat
     assert "normalizeRealtimeSdp" in chat
     assert "https://api.openai.com/v1/realtime/calls" not in chat
     assert "token.value" not in chat
     assert "response.output_audio_transcript.delta" in chat
+
     assert "astra_run_id" in chat
-    assert "runEvents.slice(-6)" in chat
+
+    # Activity is now projected through a sanitized conditional customer view
+    # rather than the obsolete fixed last-six event slice.
+    assert "const showDetailedProgress =" in chat
+    assert "const publicProgressEvents = showDetailedProgress" in chat
+    assert "publicProgressEvents.map" in chat
     assert "publicRunStatus(runEvents)" not in chat
+
     assert "Thinking…" in chat
     assert "elapsed · no fixed response timer" not in chat
+
     assert "speechSynthesis" not in chat
     assert "request.signal" in proxy
+
     assert ".activityTimeline" in css
     assert ".stopButton" in css
+
 
 
 def test_incomplete_legacy_code_is_not_downloadable() -> None:

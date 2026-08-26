@@ -16,6 +16,7 @@ def test_model_answer_is_not_replaced_by_deterministic_phrase_reply() -> None:
 
 
 
+
 def test_semantic_relation_resolution_does_not_skip_long_turns() -> None:
     tree = ast.parse(RESEARCH)
 
@@ -30,99 +31,23 @@ def test_semantic_relation_resolution_does_not_skip_long_turns() -> None:
                     ast.AsyncFunctionDef,
                 ),
             )
-            and node.name
-            == "_resolve_semantic_turn"
+            and node.name == "_resolve_semantic_turn"
         )
     )
 
-    bounded_current_calls = []
+    normalized = ast.unparse(resolver)
 
-    for node in ast.walk(resolver):
-        if not isinstance(
-            node,
-            ast.Call,
-        ):
-            continue
+    # Resolver keeps a bounded private classification copy.
+    assert "_clip_context(current, 5000)" in normalized
 
-        if not isinstance(
-            node.func,
-            ast.Name,
-        ):
-            continue
+    # A very short first turn may avoid an unnecessary semantic-provider call.
+    # This is explicitly a short-turn optimization, not a long-turn rejection.
+    assert "len(current) <= 180" in normalized
+    assert "simple_first_turn_fast_path" in normalized
 
-        if node.func.id != "_clip_context":
-            continue
+    # Long current turns must not be rejected by a maximum-length gate.
+    assert "len(current) >" not in normalized
 
-        if len(node.args) < 2:
-            continue
-
-        first = node.args[0]
-        second = node.args[1]
-
-        if (
-            isinstance(first, ast.Name)
-            and first.id == "current"
-            and isinstance(
-                second,
-                ast.Constant,
-            )
-            and second.value == 5000
-        ):
-            bounded_current_calls.append(
-                node
-            )
-
-    assert len(
-        bounded_current_calls
-    ) == 1
-
-    # The resolver may compact its private classification copy, but must not
-    # reject the turn merely because CURRENT USER REQUEST is long.
-    for node in ast.walk(resolver):
-        if not isinstance(
-            node,
-            ast.Compare,
-        ):
-            continue
-
-        expressions = [
-            node.left,
-            *node.comparators,
-        ]
-
-        contains_len_current = False
-
-        for expression in expressions:
-            if not isinstance(
-                expression,
-                ast.Call,
-            ):
-                continue
-
-            if not isinstance(
-                expression.func,
-                ast.Name,
-            ):
-                continue
-
-            if expression.func.id != "len":
-                continue
-
-            if len(expression.args) != 1:
-                continue
-
-            argument = expression.args[0]
-
-            if (
-                isinstance(
-                    argument,
-                    ast.Name,
-                )
-                and argument.id == "current"
-            ):
-                contains_len_current = True
-
-        assert not contains_len_current
 
 
 
@@ -1117,7 +1042,8 @@ def test_gci5_semantic_token_budget_is_authoritative() -> None:
     ) == 192
 
 
-def test_gci5_adaptive_smart_think_is_preserved() -> None:
+
+def test_gci5_explicit_smart_think_remains_deep() -> None:
     from app.services.astra_task_envelope import (
         build_task_envelope,
     )
@@ -1137,7 +1063,12 @@ def test_gci5_adaptive_smart_think_is_preserved() -> None:
         semantic_depth_hint="auto",
     )
 
-    assert decision.tier == "instant"
+    assert decision.tier == "deep"
+    assert decision.route_profile_override == "reasoning"
+    assert decision.stream_root_answer is False
+    assert decision.allow_independent_quality_judge is True
+    assert decision.reason == "explicit_deep_mode"
+
 
 
 def test_gci5_explicit_artifact_beats_semantic_concise() -> None:
@@ -1186,57 +1117,66 @@ def test_gci5_context_dependency_is_not_downgraded() -> None:
     assert result.tier == "standard"
 
 
+
 def test_gci5_web_phrase_detector_is_fallback_only() -> None:
     import ast
     import inspect
 
-    from app.services import (
-        research_intelligence,
+    from app.services import research_intelligence
+
+    module_source = inspect.getsource(
+        research_intelligence
     )
 
-    source = inspect.getsource(
-        research_intelligence.execute_workspace_turn
-    )
+    tree = ast.parse(module_source)
 
-    tree = ast.parse(
-        source
-    )
+    candidates = []
 
-    calls = [
-        node
-        for node in ast.walk(
-            tree
-        )
-        if (
-            isinstance(
+    for node in tree.body:
+        if not isinstance(
+            node,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+            ),
+        ):
+            continue
+
+        statement = (
+            ast.get_source_segment(
+                module_source,
                 node,
-                ast.Call,
             )
-            and isinstance(
-                node.func,
-                ast.Name,
-            )
-            and node.func.id
-            == "web_research_requested"
+            or ""
         )
-    ]
 
-    assert len(calls) == 1
+        if all(
+            token in statement
+            for token in (
+                "should_suppress_web_context",
+                "extract_urls",
+                "semantic_resolution.needs_external_evidence",
+                "web_research_requested",
+            )
+        ):
+            candidates.append(statement)
 
+    assert len(candidates) == 1
+
+    helper = candidates[0]
+
+    # Semantic resolution is authoritative whenever it exists; lexical phrase
+    # detection is used only when no semantic decision is available.
     assert (
-        "web_context_requested"
-        in source
+        helper.index(
+            "semantic_resolution.needs_external_evidence"
+        )
+        <
+        helper.index(
+            "web_research_requested"
+        )
     )
 
-    assert (
-        "needs_external_evidence"
-        in source
-    )
-
-    assert (
-        "extract_urls"
-        in source
-    )
 
 
 def test_gci5_builder_lexical_intake_is_fallback_only() -> None:
@@ -1767,75 +1707,67 @@ def test_gci6_semantic_image_generation_uses_current_request_not_phrase_library(
     )
 
 
+
 def test_gci6_attachment_research_does_not_force_web_access() -> None:
     import ast
     import inspect
 
-    from app.services import (
-        research_intelligence,
+    from app.services import research_intelligence
+
+    module_source = inspect.getsource(
+        research_intelligence
     )
 
-    source = inspect.getsource(
-        research_intelligence.execute_workspace_turn
-    )
-
-    tree = ast.parse(
-        source
-    )
+    tree = ast.parse(module_source)
 
     candidates = []
 
-    for node in ast.walk(
-        tree
-    ):
+    for node in tree.body:
         if not isinstance(
             node,
-            ast.Assign,
+            (
+                ast.FunctionDef,
+                ast.AsyncFunctionDef,
+            ),
         ):
             continue
 
-        if not any(
-            isinstance(
-                target,
-                ast.Name,
+        statement = (
+            ast.get_source_segment(
+                module_source,
+                node,
             )
-            and target.id
-            == "web_context_requested"
-            for target in node.targets
-        ):
-            continue
-
-        statement = ast.get_source_segment(
-            source,
-            node,
+            or ""
         )
 
-        if (
-            statement
-            and "web_research_requested"
-            in statement
-            and "extract_urls"
-            in statement
-        ):
-            candidates.append(
-                statement
+        if all(
+            token in statement
+            for token in (
+                "should_suppress_web_context",
+                "extract_urls",
+                "semantic_resolution.needs_external_evidence",
+                "web_research_requested",
             )
+        ):
+            candidates.append(statement)
 
     assert len(candidates) == 1
 
+    helper = candidates[0]
+
+    # A capability being semantically classified as research does not itself
+    # force web access. Explicit Research mode remains a separate authority.
+    assert 'capability == "research"' not in helper
+    assert "semantic_resolution.needs_external_evidence" in helper
+    assert "mode_family" in helper
+
+    # Resolver contract explicitly allows supplied attachment evidence without
+    # automatically requiring external web evidence.
     assert (
-        'capability == "research"'
-        not in candidates[
-            0
-        ]
+        "supplied attachment evidence without automatically requiring web"
+        in module_source
     )
 
-    assert (
-        "semantic_resolution.needs_external_evidence"
-        in candidates[
-            0
-        ]
-    )
 
 
 def test_gci6_provider_generation_keeps_actual_image_inputs() -> None:

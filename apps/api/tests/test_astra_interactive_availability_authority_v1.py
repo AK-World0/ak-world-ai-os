@@ -9,36 +9,58 @@ from app.services.astra_model_router import (
 )
 
 
-def test_fast_uses_stable_agentrouter_before_bluesminds() -> None:
+
+def test_fast_uses_current_agentrouter_fallback_chain() -> None:
     prefs = route_preferences("fast")
 
     assert [
-        (item.provider_key, item.model_key)
+        (
+            item.provider_key,
+            item.model_key,
+        )
         for item in prefs
     ] == [
-        ("agentrouter-adapter", "claude-opus-4-8"),
-        ("agentrouter-adapter", "gpt-5.6-sol"),
         (
-            "bluesminds-adapter",
-            "nvidia/llama-3.3-nemotron-super-49b-v1",
+            "agentrouter-adapter",
+            "claude-opus-4-8",
+        ),
+        (
+            "agentrouter-adapter",
+            "gpt-5.6-sol",
+        ),
+        (
+            "agentrouter-adapter",
+            "claude-opus-5",
         ),
     ]
 
 
-def test_smart_uses_stable_agentrouter_before_bluesminds() -> None:
+
+
+def test_smart_uses_current_agentrouter_fallback_chain() -> None:
     prefs = route_preferences("smart")
 
     assert [
-        (item.provider_key, item.model_key)
+        (
+            item.provider_key,
+            item.model_key,
+        )
         for item in prefs
     ] == [
-        ("agentrouter-adapter", "gpt-5.6-sol"),
-        ("agentrouter-adapter", "claude-opus-4-8"),
         (
-            "bluesminds-adapter",
-            "nvidia/llama-3.3-nemotron-super-49b-v1",
+            "agentrouter-adapter",
+            "gpt-5.6-sol",
+        ),
+        (
+            "agentrouter-adapter",
+            "claude-opus-4-8",
+        ),
+        (
+            "agentrouter-adapter",
+            "claude-opus-5",
         ),
     ]
+
 
 
 def test_instant_interactive_budget_has_room_for_real_fallback() -> None:

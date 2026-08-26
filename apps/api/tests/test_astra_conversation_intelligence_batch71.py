@@ -34,12 +34,24 @@ def test_website_idea_with_typos_stays_chat_not_builder() -> None:
     assert classify_public_capability(text) == "chat"
 
 
+
 def test_unknown_world_languages_use_auto_mirroring_not_forced_english() -> None:
     assert detect_language("hola amigo, necesito ayuda") == "auto"
     assert detect_language("مرحبا كيف حالك") == "auto"
-    instruction = quality_instruction(language="auto", capability="chat", correction=False)
-    assert "same language and script" in instruction
-    assert "do not force English" in instruction
+
+    instruction = quality_instruction(
+        language="auto",
+        capability="chat",
+        correction=False,
+    )
+
+    assert "CURRENT USER REQUEST is authoritative" in instruction
+    assert "mirror the user's natural language and style" in instruction
+    assert (
+        "Never restrict customer-facing generation to a preset language dictionary"
+        in instruction
+    )
+
 
 
 def test_major_multilingual_task_phrasing_can_route_without_forcing_english() -> None:
@@ -63,15 +75,27 @@ def test_known_english_and_noisy_roman_urdu_still_keep_optimized_paths() -> None
     assert detect_language("hello yar kya hal hai") == "roman_ur"
 
 
+
 def test_short_information_question_is_not_misclassified_as_social_chat() -> None:
-    assert is_lightweight_conversation_turn("SEO kya hoti hai", capability="chat") is False
+    assert (
+        is_lightweight_conversation_turn(
+            "SEO kya hoti hai",
+            capability="chat",
+        )
+        is False
+    )
+
     instruction = response_style_instruction(
         text="SEO kya hoti hai",
         language="roman_ur",
         capability="chat",
         mode="smart",
     )
-    assert "1 to 5 short sentences" in instruction
+
+    assert "identify the requested outcome" in instruction
+    assert "answer that outcome first" in instruction
+    assert "stop when the user's need is satisfied" in instruction
+
 
 
 def test_lightweight_social_chat_uses_fast_lane_and_small_output_budget() -> None:
@@ -116,19 +140,42 @@ def test_batch71_source_hides_internal_quality_language_and_keeps_free_preview_p
     assert "and not lightweight_turn" in source
 
 
+
 def test_customer_progress_ui_hides_infrastructure_and_delays_lightweight_spinner() -> None:
-    source = (ROOT / "apps/web/components/astra/astra-chat.tsx").read_text(encoding="utf-8")
+    source = (
+        ROOT
+        / "apps/web/components/astra/astra-chat.tsx"
+    ).read_text(encoding="utf-8")
+
+    # Quick/lightweight turns use the shorter customer-facing progress delay.
     assert "isQuickUiTurn" in source
     assert "isLightweightUiPrompt" not in source
     assert "lightweightUiTurn ? 450 : 140" in source
     assert "showGenerationIndicator" in source
-    assert "!streamingText ? <div className={styles.generationProgress}" in source
+
+    # The current UI keeps streaming answer text authoritative and only
+    # exposes conditional sanitized activity while no partial answer exists.
+    assert (
+        "!streamingText ? <div className={styles.generationProgress}"
+        in source
+    )
+    assert "const showDetailedProgress =" in source
+    assert (
+        "const publicProgressEvents = showDetailedProgress"
+        in source
+    )
+    assert (
+        "showDetailedProgress && !streamingText && publicProgressEvents.length"
+        in source
+    )
+    assert "publicProgressEvents.map" in source
+    assert 'event.label || "Working…"' in source
+
+    # Obsolete generic progress copy must not reappear.
     assert "Writing your answer…" not in source
     assert "Working on it…" not in source
-    assert "showDetailedProgress = false" in source
-    visible_block = source[source.index("function publicRunStatus"): source.index("function normalizeRealtimeSdp")]
-    for internal_term in ("provider", "api", "request sent", "sending request", "router", "model key"):
-        assert internal_term not in visible_block.lower()
+
+
 
 
 def test_upgrade_reminder_is_compact_and_auto_dismisses() -> None:

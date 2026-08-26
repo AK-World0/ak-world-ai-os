@@ -29,11 +29,17 @@ def test_fast_turn_uses_one_monotonic_origin_across_internal_resolvers() -> None
     assert RESEARCH.count('"astra_route_profile_override": "fast"') == 2
 
 
+
 def test_gateway_consumes_shared_fast_clock_and_budget() -> None:
-    assert 'fast_lane_budget_seconds = 10.5' in GATEWAY
-    assert 'fast_lane_attempt_seconds = 4.5' in GATEWAY
+    # Current interactive authority uses one monotonic clock and a unified
+    # maximum wall-clock budget. The retired 10.5/4.5 literals are obsolete.
+    assert "interactive_budget_seconds = 30.0" in GATEWAY
+    assert "interactive_budget_seconds = 45.0" in GATEWAY
+    assert '"astra_interactive_turn_started_monotonic"' in GATEWAY
     assert '"astra_fast_lane_turn_started_monotonic"' in GATEWAY
-    assert "remaining_fast_lane_seconds" in GATEWAY
+    assert "deadline_started_raw" in GATEWAY
+    assert '"astra_fast_lane_budget_seconds"' in GATEWAY
+
 
 
 def test_durable_assistant_is_single_terminal_frontend_authority() -> None:
@@ -57,15 +63,25 @@ def test_send_finally_never_reopens_partial_authority() -> None:
     assert "responseFinalizedRef.current = false" not in block
 
 
-def test_p0_and_two_provider_regressions_remain_present() -> None:
-    creation=RESEARCH.index("user_message = AIWorkspaceMessage(")
-    flush=RESEARCH.index("db.flush()",creation)
-    commit=RESEARCH.index("db.commit()",flush)
-    refresh=RESEARCH.index("db.refresh(user_message)",commit)
-    provider=RESEARCH.index("execution, model, provider = execute_safe_text_analysis(",refresh)
+
+def test_p0_and_current_provider_regressions_remain_present() -> None:
+    creation = RESEARCH.index("user_message = AIWorkspaceMessage(")
+    flush = RESEARCH.index("db.flush()", creation)
+    commit = RESEARCH.index("db.commit()", flush)
+    refresh = RESEARCH.index("db.refresh(user_message)", commit)
+    provider = RESEARCH.index(
+        "execution, model, provider = execute_safe_text_analysis(",
+        refresh,
+    )
+
     assert creation < flush < commit < refresh < provider
+
     assert '"agentrouter-adapter"' in ROUTER
     assert '"bluesminds-adapter"' in ROUTER
-    assert "nvidia/llama-3.3-nemotron-super-49b-v1" in ROUTER
+
     assert "gpt-5.6-sol" in ROUTER
     assert "claude-opus-4-8" in ROUTER
+    assert "claude-opus-5" in ROUTER
+
+    # Retired BM text fallback must not return to the curated text matrix.
+    assert "nvidia/llama-3.3-nemotron-super-49b-v1" not in ROUTER

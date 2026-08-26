@@ -28,43 +28,75 @@ def _snapshot(*, used: int, limit: int = 20) -> AstraUsageSnapshot:
     )
 
 
-def test_free_provider_order_is_five_layer_cost_first() -> None:
+
+def test_legacy_free_provider_order_cannot_surface_customer_text_routes() -> None:
     settings = Settings(app_env="test")
-    assert settings.astra_free_provider_order == [
-        "groq",
-        "google",
-        "cloudflare",
-        "openrouter",
-        "openai_free",
-    ]
+
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_free",
-        active_provider_keys={"openai_free", "openrouter", "cloudflare", "google", "groq", "openai"},
+        active_provider_keys={
+            "openai_free",
+            "openrouter",
+            "cloudflare",
+            "google",
+            "groq",
+            "openai",
+        },
     )
-    assert ordered == settings.astra_free_provider_order
+
+    # Legacy provider-order configuration may remain readable for backwards
+    # compatibility, but it is not an approved Astra customer text route.
+    assert ordered == []
 
 
-def test_free_openai_emergency_can_be_disabled_without_exposing_paid_model() -> None:
-    settings = Settings(app_env="test", astra_free_openai_emergency_enabled=False)
+
+
+def test_legacy_free_emergency_path_cannot_expose_disabled_text_providers() -> None:
+    settings = Settings(
+        app_env="test",
+        astra_free_openai_emergency_enabled=False,
+    )
+
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_free",
-        active_provider_keys={"groq", "google", "cloudflare", "openrouter", "openai_free", "openai"},
+        active_provider_keys={
+            "groq",
+            "google",
+            "cloudflare",
+            "openrouter",
+            "openai_free",
+            "openai",
+        },
     )
-    assert ordered == ["groq", "google", "cloudflare", "openrouter"]
-    assert "openai" not in ordered
-    assert "openai_free" not in ordered
+
+    assert ordered == []
 
 
-def test_paid_plan_prioritizes_power_model_then_keeps_economical_fallbacks() -> None:
-    settings = Settings(app_env="test", ai_primary_text_provider="openai")
+
+
+def test_legacy_paid_provider_order_cannot_bypass_curated_customer_routes() -> None:
+    settings = Settings(
+        app_env="test",
+        ai_primary_text_provider="openai",
+    )
+
     ordered = _ordered_provider_keys(
         settings=settings,
         plan_code="astra_pro",
-        active_provider_keys={"openai", "openai_free", "openrouter", "cloudflare", "google", "groq"},
+        active_provider_keys={
+            "openai",
+            "openai_free",
+            "openrouter",
+            "cloudflare",
+            "google",
+            "groq",
+        },
     )
-    assert ordered == ["openai", "groq", "google", "cloudflare", "openrouter", "openai_free"]
+
+    assert ordered == []
+
 
 
 
