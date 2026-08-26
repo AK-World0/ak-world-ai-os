@@ -179,6 +179,8 @@ type AstraWebSource = {
   title: string;
   url: string;
   source_type: string;
+  checked_at?: string;
+  official?: boolean;
 };
 
 type GuestTranscript = { prompt: string; answer: string };
@@ -266,8 +268,8 @@ const ASTRA_SPECIALIST_GROUPS: Array<{ label: string; options: AstraModeOption<A
   {
     label: "Research",
     options: [
-      { key: "research", label: "Research Agent", description: "Evidence-aware research and comparison" },
-      { key: "research_deep", label: "Deep Research", description: "Verified multi-source research", premium: true },
+      { key: "research", label: "Research Agent", description: "Evidence-aware research · useful Free preview" },
+      { key: "research_deep", label: "Deep Research", description: "Paid · verified multi-source research", premium: true },
     ],
   },
   {
@@ -736,6 +738,8 @@ function messageWebSources(metadata?: Record<string, unknown>): AstraWebSource[]
         title: typeof value.title === "string" && value.title.trim() ? value.title.trim() : parsed.hostname,
         url,
         source_type: typeof value.source_type === "string" ? value.source_type : "web",
+        checked_at: typeof value.checked_at === "string" ? value.checked_at : undefined,
+        official: value.official === true,
       }];
     } catch {
       return [];
@@ -755,7 +759,7 @@ function AstraWebSources({ metadata }: { metadata?: Record<string, unknown> }) {
           return (
             <a key={`${source.url}-${index}`} href={source.url} target="_blank" rel="noreferrer">
               <span>{index + 1}</span>
-              <div><strong>{source.title}</strong><small>{hostname}</small></div>
+              <div><strong>{source.title}</strong><small>{hostname}{source.official ? " · Official" : ""}{source.checked_at ? ` · checked ${new Date(source.checked_at).toLocaleDateString()}` : ""}</small></div>
             </a>
           );
         })}

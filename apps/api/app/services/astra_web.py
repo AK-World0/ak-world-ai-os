@@ -46,6 +46,8 @@ class AstraWebContext:
     crawled_pages: int
     query_count: int = 0
     visual_inputs: list[dict[str, str]] | None = None
+    official_only: bool = False
+    discarded_source_count: int = 0
 
 
 class _ReadableHTML(HTMLParser):
@@ -498,6 +500,69 @@ def _search_sources(query: str, *, settings: Settings) -> tuple[list[AstraWebSou
     ], result.provider
 
 
+_OFFICIAL_INFRASTRUCTURE_HOSTS = {
+    "europa.eu",
+    "who.int",
+    "un.org",
+    "worldbank.org",
+    "imf.org",
+}
+
+_OFFICIAL_ENTITY_STOPWORDS = {
+    "about", "after", "before", "browse", "check", "current", "documentation",
+    "find", "latest", "official", "only", "primary", "research", "search",
+    "source", "sources", "today", "verify", "website", "websites",
+}
+
+
+def _registrable_label(host: str) -> str:
+    parts = [part for part in (host or "").casefold().strip(".").split(".") if part]
+    if len(parts) < 2:
+        return parts[0] if parts else ""
+    if len(parts) >= 3 and parts[-2] in {"co", "com", "org", "gov", "ac", "net"} and len(parts[-1]) == 2:
+        return parts[-3]
+    return parts[-2]
+
+
+def _request_entity_tokens(prompt: str) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9][a-z0-9_-]{2,}", (prompt or "").casefold())
+        if token not in _OFFICIAL_ENTITY_STOPWORDS
+    }
+
+
+def _is_strong_official_source(url: str, *, prompt: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").casefold().strip(".")
+    except ValueError:
+        return False
+    if not host:
+        return False
+
+    if (
+        host.endswith(".gov")
+        or host.startswith("gov.")
+        or ".gov." in host
+        or host.endswith(".mil")
+        or host.endswith(".int")
+        or any(host == value or host.endswith(f".{value}") for value in _OFFICIAL_INFRASTRUCTURE_HOSTS)
+    ):
+        return True
+
+    label = _registrable_label(host)
+    if not label:
+        return False
+
+    tokens = _request_entity_tokens(prompt)
+    if label not in tokens:
+        return False
+
+    # The registrable parent domain is controlled by the named entity, so its
+    # first-party subdomains (docs, support, developer, status, etc.) qualify too.
+    return True
+
+
 def web_research_requested(prompt: str, *, mode: str) -> bool:
     if extract_urls(prompt):
         return True
@@ -516,6 +581,7 @@ def build_astra_web_context(
     mode: str,
     settings: Settings | None = None,
     capture_visuals: bool = False,
+    official_only: bool = False,
 ) -> AstraWebContext:
     active = settings or get_settings()
     direct_urls = extract_urls(prompt)[: active.astra_web_max_direct_urls]
@@ -598,6 +664,19 @@ def build_astra_web_context(
         seen.add(key)
         deduped.append(source)
 
+    discarded_source_count = 0
+    if official_only:
+        filtered: list[AstraWebSource] = []
+        for source in deduped:
+            if source.source_type == "web_error":
+                filtered.append(source)
+                continue
+            if source.url and _is_strong_official_source(source.url, prompt=prompt):
+                filtered.append(source)
+            else:
+                discarded_source_count += 1
+        deduped = filtered
+
     blocks: list[str] = []
     for index, source in enumerate(deduped, start=1):
         location = source.url or "No URL"
@@ -611,4 +690,6 @@ def build_astra_web_context(
         crawled_pages=sum(1 for item in deduped if item.source_type == "web_page"),
         query_count=query_count,
         visual_inputs=visual_inputs,
+        official_only=official_only,
+        discarded_source_count=discarded_source_count,
     )

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import time
 
 import hashlib
@@ -64,6 +65,7 @@ from app.services.astra_output_contract import (
 from app.services.astra_universal_intelligence_policy import (
     should_suppress_web_context,
     structured_output_requires_standard_budget,
+    user_requires_official_sources,
 )
 from app.services.astra_final_core import mode_family, normalize_agent_mode, pack_context_sections
 from app.services.astra_project_memory import (
@@ -1415,6 +1417,25 @@ def _css_token_issue(code: str) -> str | None:
     return None
 
 
+def _javascript_syntax_issue(code: str) -> str | None:
+    try:
+        result = subprocess.run(
+            ["node", "--check", "-"],
+            input=code,
+            text=True,
+            capture_output=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode == 0:
+        return None
+    detail = " ".join((result.stderr or result.stdout or "JavaScript syntax error").split())
+    match = re.search(r"SyntaxError:\s*([^\n]+)", detail, re.IGNORECASE)
+    return f"JavaScript syntax error: {(match.group(1) if match else detail)[:240]}"
+
+
 def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
     language = _normalize_code_language(language_label)
     if not closed:
@@ -1442,7 +1463,9 @@ def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
         return _html_balance_issue(code)
     if language == "css":
         return _balanced_delimiter_issue(code, language) or _css_token_issue(code)
-    if language in {"javascript", "typescript", "jsx", "tsx"}:
+    if language == "javascript":
+        return _balanced_delimiter_issue(code, language) or _javascript_syntax_issue(code)
+    if language in {"typescript", "jsx", "tsx"}:
         return _balanced_delimiter_issue(code, language)
     return None
 
@@ -2007,6 +2030,13 @@ def _sanitize_code_only_response(answer: str, original_request: str) -> str:
     blocks = list(_CODE_FENCE_PATTERN.finditer(answer or ""))
     if len(blocks) == 1:
         return blocks[0].group(0).strip()
+
+    requested = set(_requested_code_languages(original_request))
+    value = (answer or "").strip()
+    if "html" in requested:
+        match = re.search(r"</html\s*>", value, re.IGNORECASE)
+        if match and re.search(r"<(?:!doctype\s+html|html)(?:\s|>)", value, re.IGNORECASE):
+            return value[:match.end()].strip()
     return answer
 
 
@@ -2021,6 +2051,15 @@ _PUBLIC_ORCHESTRATION_MARKERS = {
 }
 
 
+_PUBLIC_FINALIZER_LINE_RE = re.compile(
+    r"^(?:the\s+provided\s+.+?\s+is\s+already\s+complete;?\s*)?"
+    r"(?:no\s+(?:further\s+)?continuation\s+is\s+required|"
+    r"no\s+continuation\s+is\s+needed|"
+    r"continuation\s+is\s+not\s+required)\.?$",
+    re.IGNORECASE,
+)
+
+
 def _sanitize_public_orchestration_leak(answer: str, original_request: str) -> str:
     lines = (answer or "").splitlines()
     request = (original_request or "").strip()
@@ -2032,6 +2071,9 @@ def _sanitize_public_orchestration_leak(answer: str, original_request: str) -> s
         if stripped.upper() in _PUBLIC_ORCHESTRATION_MARKERS:
             changed = True
             skip_request_echo = stripped.upper().startswith(("CURRENT USER REQUEST", "ORIGINAL USER REQUEST"))
+            continue
+        if _PUBLIC_FINALIZER_LINE_RE.fullmatch(stripped):
+            changed = True
             continue
         if skip_request_echo and request and stripped == request:
             changed = True
@@ -3829,6 +3871,11 @@ def execute_workspace_turn(
         website_bundle_requested=website_bundle_requested,
         free_reference_preview_requested=free_reference_preview_requested,
     )
+    official_sources_only = bool(
+        web_context_requested
+        and user_requires_official_sources(content)
+    )
+    turn_metadata["astra_official_sources_only"] = official_sources_only
     quality_mode = adaptive_quality_mode(
         capability=capability,
         free_plan=free_plan,
@@ -4483,6 +4530,7 @@ def execute_workspace_turn(
                 website_bundle_requested
                 and not free_plan
             ),
+            official_only=official_sources_only,
         )
 
         if web_context.text:
@@ -4508,18 +4556,28 @@ def execute_workspace_turn(
             for item in web_context.sources
             if (
                 str(item.url or "").strip()
-                and item.source_type != "web_error"
+                and item.source_type not in {"web_error", "visual_capture_note"}
             )
         ]
 
+        checked_at = utc_now().isoformat()
         web_sources = [
             {
                 "title": item.title,
                 "url": item.url,
                 "source_type": item.source_type,
+                "checked_at": checked_at,
+                "official": bool(official_sources_only),
             }
             for item in usable_web_sources
         ]
+
+        if official_sources_only and not web_sources:
+            context_sections.append(
+                "OFFICIAL VERIFICATION STATUS:\n"
+                "Not Verified. The user required official/primary sources, but this run did not verify a qualifying official source. "
+                "Do not substitute third-party pages or invent evidence. Clearly mark source-dependent claims as Not Verified."
+            )
 
         context_metadata.update({
             "astra_web_research_used":
@@ -4546,6 +4604,12 @@ def execute_workspace_turn(
                 ),
             "astra_web_verified_source_count":
                 len(web_sources),
+            "astra_web_official_only":
+                official_sources_only,
+            "astra_web_discarded_source_count":
+                int(web_context.discarded_source_count),
+            "astra_web_checked_at":
+                checked_at,
         })
 
         context_output_data[
@@ -4779,7 +4843,7 @@ def execute_workspace_turn(
             + "When the user asks for a small number of ideas or steps, provide exactly that scope with complete actionable detail. "
             + "Never end on a heading, numbered step label, unfinished sentence, empty list item, or open code block. The interface already displays the Astra AI name, so do not prepend an Astra AI label to normal answers. "
             + "For research, lead with a clear summary and then provide the requested evidence. "
-            + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) + " " if capability == "research" else "")
+            + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or []), official_only=official_sources_only) + " " if capability == "research" else "")
             + "When approved evidence, attachment text, or live public web evidence is supplied, use it accurately and cite source URLs. "
             + "For coding requests, keep commentary brief, but every requested file must be complete and runnable. Never label code as incomplete or stop mid-line. "
             + "For poster or design requests, act as a senior creative team and do not claim an image was rendered unless a real creative provider returned one. "
@@ -5637,7 +5701,7 @@ def execute_workspace_turn(
 )
                         + builder_intake_instruction
                     + conversation_repair_instruction
-                        + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or [])) if capability == "research" else "")
+                        + (research_source_instruction(source_count=len(context_output_data.get("astra_web_sources") or []), official_only=official_sources_only) if capability == "research" else "")
                         + (serious_work_instruction(capability=capability, request=content) if is_astra and not builder_intake_turn and not instant_turn_guard else "")
                         + (render_plan_instruction(quality_plan) if include_specialist_plan else "")
                     ),
