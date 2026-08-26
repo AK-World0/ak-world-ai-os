@@ -48,16 +48,43 @@ def test_stream_token_estimate_is_nonzero_for_visible_text() -> None:
     assert _estimated_tokens("") == 0
 
 
+
 def test_run_text_publisher_flushes_first_visible_chunk_immediately(monkeypatch) -> None:
-    published: list[tuple[str | None, str]] = []
+    published: list[
+        tuple[
+            str | None,
+            str,
+            str | None,
+        ]
+    ] = []
+
     monkeypatch.setattr(
         runs,
         "append_run_partial_text",
-        lambda run_id, delta: published.append((run_id, delta)),
+        lambda run_id, delta, stream_token=None: published.append(
+            (
+                run_id,
+                delta,
+                stream_token,
+            )
+        ),
     )
-    publisher = runs.RunTextPublisher("run-1")
+
+    publisher = runs.RunTextPublisher(
+        "run-1",
+        stream_token="stream-1",
+    )
+
     publisher("First")
-    assert published == [("run-1", "First")]
+
+    assert published == [
+        (
+            "run-1",
+            "First",
+            "stream-1",
+        )
+    ]
+
 
 
 def test_provider_adapters_use_native_streaming_endpoints() -> None:
@@ -69,16 +96,29 @@ def test_provider_adapters_use_native_streaming_endpoints() -> None:
     assert 'part.get("thought") is True' in source
 
 
+
 def test_astra_ui_streams_under_a_persistent_thinking_indicator() -> None:
-    chat = Path("../web/components/astra/astra-chat.tsx").read_text(encoding="utf-8")
-    css = Path("../web/components/astra/astra-chat.module.css").read_text(encoding="utf-8")
-    assert 'window.setTimeout(() => {' in chat
-    assert 'window.setInterval(() => void poll(), 500)' in chat
-    assert '}, 180);' in chat
+    chat = Path(
+        "../web/components/astra/astra-chat.tsx"
+    ).read_text(encoding="utf-8")
+
+    css = Path(
+        "../web/components/astra/astra-chat.module.css"
+    ).read_text(encoding="utf-8")
+
+    assert "window.setTimeout(() => {" in chat
+
+    # Current poll cadence is 350ms and the first indicator delay is adaptive
+    # for quick vs substantive turns.
+    assert "window.setInterval(() => void poll(), 350)" in chat
+    assert "lightweightUiTurn ? 450 : 140" in chat
+
     assert "!streamingText ? <div className={styles.generationProgress}" in chat
     assert "Writing your answer…" not in chat
     assert "Working on it…" not in chat
     assert 'streamingText ? "Writing response…"' not in chat
+
     assert "styles.streamingAnswer" in chat
-    assert "streamingText" in chat and "scrollIntoView" in chat
+    assert "streamingText" in chat
+    assert "scrollIntoView" in chat
     assert ".streamingCursor" in css

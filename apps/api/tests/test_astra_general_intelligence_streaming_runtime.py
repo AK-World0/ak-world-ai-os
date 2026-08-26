@@ -71,12 +71,30 @@ def test_model_preferences_do_not_repeat_same_candidate_within_a_profile() -> No
         assert len(pairs) == len(set(pairs)), profile
 
 
+
 def test_root_generation_is_progressively_published_for_interactive_tiers() -> None:
-    source = read_repo("apps/api/app/services/research_intelligence.py")
-    assert "stream_callback=(root_publisher.publish if task_envelope.stream_root_answer else None)" in source
+    source = read_repo(
+        "apps/api/app/services/research_intelligence.py"
+    )
+
+    assert (
+        "root_publisher = RunTextPublisher(run_id, stream_token=run_stream_token)"
+        in source
+    )
+    assert "_GuardedInstantStreamPublisher" in source
+    assert "instant_stream_publisher" in source
+    assert "if task_envelope.stream_root_answer" in source
+
     assert "max_quality_attempts = task_envelope.max_quality_attempts" in source
     assert "task_envelope.allow_independent_quality_judge" in source
-    assert '"astra_execution_tier"' in read_repo("apps/api/app/services/astra_task_envelope.py")
+
+    assert (
+        '"astra_execution_tier"'
+        in read_repo(
+            "apps/api/app/services/astra_task_envelope.py"
+        )
+    )
+
 
 
 def test_frontend_does_not_show_generic_writing_or_working_labels() -> None:

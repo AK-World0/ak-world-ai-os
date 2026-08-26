@@ -33,12 +33,18 @@ def test_internal_preflight_cannot_consume_root_answer_budget() -> None:
     assert "attempt_cap_seconds = 3.5" in GATEWAY
 
 
+
 def test_default_smart_instant_and_standard_have_foreground_deadlines() -> None:
     assert '"smart_fast"' in GATEWAY
     assert '"instant"' in GATEWAY
     assert '"standard"' in GATEWAY
-    assert "interactive_budget_seconds = 18.0" in GATEWAY
+
+    # Current unified ceilings: instant/fast gets enough time for a second
+    # healthy AgentRouter candidate, while substantive interactive work keeps
+    # the larger foreground ceiling.
+    assert "interactive_budget_seconds = 30.0" in GATEWAY
     assert "interactive_budget_seconds = 45.0" in GATEWAY
+
 
 
 def test_explicit_deep_modes_are_not_blanket_capped() -> None:
