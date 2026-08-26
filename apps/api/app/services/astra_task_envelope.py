@@ -179,40 +179,10 @@ def build_task_envelope(
         tier: ExecutionTier = "long_task"
         reason = "explicit_artifact_or_long_task"
 
-    # Preserve existing adaptive Think behavior whenever semantic depth
-    # itself did not resolve the requested answer depth.
-    elif (
-        normalized_mode
-        == "smart_think"
-        and semantic_depth == "auto"
-        and short_shape
-        and complexity
-        in {
-            "low",
-            "medium",
-        }
-        and not tool_context
-        and not correction
-        and not has_project_context
-    ):
-        tier = "instant"
-        reason = "adaptive_think_short_turn"
-
-    # Smart Think may use semantic concise/standard depth; other explicit deep
-    # modes remain structurally deep.
-    elif (
-        normalized_mode
-        in _DEEP_MODES
-        and not (
-            normalized_mode
-            == "smart_think"
-            and semantic_depth
-            in {
-                "concise",
-                "standard",
-            }
-        )
-    ):
+    # Explicit deep-mode selection is authoritative. Semantic answer-depth
+    # hints may shape the response inside the selected mode, but they must not
+    # silently downgrade execution after the user selected a deep mode.
+    elif normalized_mode in _DEEP_MODES:
         tier = "deep"
         reason = "explicit_deep_mode"
 
