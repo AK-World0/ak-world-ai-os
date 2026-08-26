@@ -236,17 +236,30 @@ def adaptive_quality_mode(*, capability: str, free_plan: bool, input_text: str, 
     return "balanced"
 
 
-def research_source_instruction(*, source_count: int) -> str:
+def research_source_instruction(*, source_count: int, official_only: bool = False) -> str:
     if source_count <= 0:
+        if official_only:
+            return (
+                "The user requires official/primary sources, but no qualifying official source was verified. "
+                "State 'Not Verified' for claims that require that evidence. Do not substitute blogs, aggregators, "
+                "third-party pages, guessed URLs or invented citations. You may still provide clearly labeled general reasoning."
+            )
         return (
             "Do not invent citations or claim live evidence that was not supplied. "
             "Clearly distinguish general reasoning from verified source-backed findings."
         )
+    official_rule = (
+        "The user requested official/primary sources only. Treat every supplied WEB SOURCE as qualifying official evidence; "
+        "do not add or imply third-party evidence. "
+        if official_only
+        else ""
+    )
     return (
-        "The supplied LIVE PUBLIC WEB EVIDENCE uses numbered WEB SOURCE blocks. "
+        official_rule
+        + "The supplied LIVE PUBLIC WEB EVIDENCE uses numbered WEB SOURCE blocks. "
         "For factual claims derived from that evidence, cite the matching source inline as [1], [2], etc. "
         "Never fabricate a source number, URL, quotation, publication detail, or evidence not present in the supplied blocks. "
-        "If sources conflict or do not support a claim, say so."
+        "If sources conflict or do not support a claim, say so. For time-sensitive claims, identify that the evidence was checked in this run."
     )
 
 

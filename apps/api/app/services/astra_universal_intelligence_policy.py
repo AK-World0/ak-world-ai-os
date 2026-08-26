@@ -49,6 +49,22 @@ _SELF_CONTAINED_ACTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+_OFFICIAL_ONLY_RE = re.compile(
+    r"(?:"
+    r"\b(?:official|primary|first[-\s]?party|government)\s+"
+    r"(?:sources?|websites?|docs?|documentation)\b|"
+    r"\b(?:sources?|websites?|docs?|documentation)\s+"
+    r"(?:must\s+be\s+)?official\b|"
+    r"\b(?:only|just)\s+(?:use\s+)?official\s+(?:sources?|websites?|docs?)\b|"
+    r"\b(?:sirf|صرف)\s+official\s+(?:sources?|websites?|docs?)\b|"
+    r"official\s+(?:sources?|websites?|docs?).{0,16}(?:hi|only|sirf|صرف)|"
+    r"(?:केवल|सिर्फ).{0,12}(?:आधिकारिक|official).{0,12}(?:स्रोत|sources?)|"
+    r"(?:صرف|فقط).{0,12}(?:سرکاری|آفیشل|official).{0,12}(?:ذرائع|sources?)"
+    r")",
+    re.IGNORECASE,
+)
+
+
 _STRUCTURED_OUTPUT_RE = re.compile(
     r"(?:"
     r"\b(?:table|matrix|schedule|timeline|checklist|schema)\b|"
@@ -67,6 +83,10 @@ def user_explicitly_forbids_web(request: str) -> bool:
 
 def user_explicitly_requests_web(request: str) -> bool:
     return bool(_EXPLICIT_WEB_RE.search(request or ""))
+
+
+def user_requires_official_sources(request: str) -> bool:
+    return bool(_OFFICIAL_ONLY_RE.search(request or ""))
 
 
 def request_is_self_contained_reasoning(request: str) -> bool:
