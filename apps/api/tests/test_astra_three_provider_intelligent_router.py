@@ -35,13 +35,15 @@ def test_all_astra_customer_model_preferences_use_only_owner_approved_providers(
 def test_strong_models_are_mapped_to_the_work_they_fit() -> None:
     assert ASTRA_ROUTE_MODEL_PREFERENCES["pro"][0].model_key == "gpt-5.6-sol"
     assert ASTRA_ROUTE_MODEL_PREFERENCES["coding"][0].model_key == "claude-opus-4-8"
-    assert ASTRA_ROUTE_MODEL_PREFERENCES["fast"][0].model_key == "nvidia/llama-3.3-nemotron-super-49b-v1"
+    assert ASTRA_ROUTE_MODEL_PREFERENCES["fast"][0].model_key == "claude-opus-4-8"
     assert ASTRA_ROUTE_MODEL_PREFERENCES["vision"][0].model_key == "nvidia/nemotron-nano-12b-v2-vl"
     assert any(
         item.model_key == "gpt-5.6-sol"
         for item in ASTRA_ROUTE_MODEL_PREFERENCES["smart"]
     )
     known_unusable = {
+        "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "nvidia/llama-3.3-nemotron-super-49b-v1.5",
         "qwen/qwen3.5-397b-a17b",
         "qwen/qwen3-next-80b-a3b-instruct",
         "qwen/qwen3-coder-480b-a35b-instruct",
@@ -104,7 +106,7 @@ def test_quality_retry_steps_up_instead_of_rotating_through_cheap_models() -> No
         },
         has_images=False,
     ) == "recovery"
-    assert ASTRA_ROUTE_MODEL_PREFERENCES["recovery"][0].model_key == "claude-opus-4-8"
+    assert ASTRA_ROUTE_MODEL_PREFERENCES["recovery"][0].model_key == "gpt-5.6-sol"
 
 
 def test_discovered_model_metadata_marks_curated_and_vision_models() -> None:
