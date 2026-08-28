@@ -269,7 +269,7 @@ const ASTRA_SPECIALIST_GROUPS: Array<{ label: string; options: AstraModeOption<A
     label: "Research",
     options: [
       { key: "research", label: "Research Agent", description: "Evidence-aware research · useful Free preview" },
-      { key: "research_deep", label: "Deep Research", description: "Paid · verified multi-source research", premium: true },
+      { key: "research_deep", label: "Deep Research", description: "Paid · verified multi-source research · Astra Pro+", premium: true },
     ],
   },
   {
@@ -1626,6 +1626,18 @@ export function AstraChat() {
       await stopGeneration();
       return;
     }
+
+    if (
+      specialistMode === "files_analyze"
+      && attachments.length === 0
+    ) {
+      setError(
+        "Analyze Files needs an uploaded file. Choose a file, then send your request.",
+      );
+      fileInputRef.current?.click();
+      return;
+    }
+
     const input = composer.trim() || (attachments.length ? "Analyze the attached file carefully and explain the important findings." : "");
     await sendPrompt(input);
   }
@@ -2730,6 +2742,16 @@ export function AstraChat() {
     setSpecialistMode(option.key);
     setSpecialistToolsOpen(false);
     setModelMenu(false);
+
+    if (
+      option.key === "files_analyze"
+      && attachments.length === 0
+    ) {
+      setError(
+        "Choose a file for Analyze Files.",
+      );
+      fileInputRef.current?.click();
+    }
   }
 
   return (
