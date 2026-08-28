@@ -3678,6 +3678,25 @@ def execute_workspace_turn(
         mode = "smart"
     turn_metadata["agent_mode"] = mode
     turn_metadata["agent_mode_requested"] = requested_mode
+
+    coding_specialist_profiles = {
+        "coding": "coding",
+        "coding_quick_fix": "coding",
+        "coding_build": "builder",
+        "coding_debug": "coding",
+        "coding_architect": "coding",
+    }
+    coding_specialist_mode = mode in coding_specialist_profiles
+
+    if coding_specialist_mode:
+        # Explicit specialist selection is request authority.
+        # Creative/image heuristics and prior poster context may not
+        # replace a coding/build request with a visual generation route.
+        turn_metadata["astra_selected_specialist_locked"] = True
+        turn_metadata["astra_route_profile_override"] = (
+            coding_specialist_profiles[mode]
+        )
+
     if mode == "business":
         # Explicit Business Agent selection is authoritative and must not be
         # reclassified into a generic route by downstream capability heuristics.
@@ -3917,8 +3936,24 @@ def execute_workspace_turn(
             ),
         )
     )
-    explicit_image_request = bool(is_astra and poster_action != "none")
-    poster_details_needed = poster_action in {"wait", "collect_details", "collect_revision"}
+    if coding_specialist_mode:
+        poster_action = "none"
+        poster_request_text = ""
+        turn_metadata["image_generation_requested"] = False
+
+    explicit_image_request = bool(
+        is_astra
+        and not coding_specialist_mode
+        and poster_action != "none"
+    )
+    poster_details_needed = bool(
+        not coding_specialist_mode
+        and poster_action in {
+            "wait",
+            "collect_details",
+            "collect_revision",
+        }
+    )
     reference_website_intent = bool(
         is_astra
         and (
