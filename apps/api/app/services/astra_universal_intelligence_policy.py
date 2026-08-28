@@ -79,12 +79,44 @@ _STRUCTURED_OUTPUT_RE = re.compile(
 )
 
 
+_ROMAN_URDU_NO_WEB_RE = re.compile(
+    r"(?:"
+    r"\b(?:web|internet|search|browse|browsing|sources?|citations?)\b"
+    r".{0,96}?"
+    r"\b(?:"
+    r"(?:use\s+)?mat\s+(?:karo|karna|do)|"
+    r"(?:nahi|nahin|na)\s+(?:karo|karna|chahiye)"
+    r")\b"
+    r"|"
+    r"\b(?:"
+    r"(?:use\s+)?mat\s+(?:karo|karna|do)|"
+    r"(?:nahi|nahin|na)\s+(?:karo|karna|chahiye)"
+    r")\b"
+    r".{0,96}?"
+    r"\b(?:web|internet|search|browse|browsing|sources?|citations?)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def user_explicitly_forbids_web(request: str) -> bool:
-    return bool(_EXPLICIT_NO_WEB_RE.search(request or ""))
+    value = request or ""
+
+    return bool(
+        _EXPLICIT_NO_WEB_RE.search(value)
+        or _ROMAN_URDU_NO_WEB_RE.search(value)
+    )
 
 
 def user_explicitly_requests_web(request: str) -> bool:
-    return bool(_EXPLICIT_WEB_RE.search(request or ""))
+    value = request or ""
+
+    # Explicit negative web authority always wins. A positive keyword such
+    # as "search" inside "web search mat karo" must not reactivate retrieval.
+    if user_explicitly_forbids_web(value):
+        return False
+
+    return bool(_EXPLICIT_WEB_RE.search(value))
 
 
 def user_requires_official_sources(request: str) -> bool:

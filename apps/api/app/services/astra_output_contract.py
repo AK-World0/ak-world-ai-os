@@ -37,6 +37,14 @@ _MAX_WORDS_RE = re.compile(
     r"\b(?:max(?:imum)?|up\s+to|no\s+more\s+than)\s+(\d{1,4})\s+words?\b",
     re.IGNORECASE,
 )
+
+_PER_LINE_MAX_WORDS_RE = re.compile(
+    r"\b(?:each|every|per|har)\s+lines?\b"
+    r".{0,32}?"
+    r"\b(?:max(?:imum)?|up\s+to|no\s+more\s+than)\s+"
+    r"(\d{1,4})\s+words?\b",
+    re.IGNORECASE,
+)
 _MARKDOWN_RE = re.compile(
     r"(?m)(?:^#{1,6}\s|^>\s|```|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__)"
 )
@@ -52,6 +60,7 @@ class ExplicitOutputContract:
     exact_bullet_count: int | None = None
     numbered_list_required: bool = False
     global_max_words: int | None = None
+    per_line_max_words: int | None = None
     required_line_labels: tuple[str, ...] = ()
     label_max_words: tuple[tuple[str, int], ...] = ()
     plain_text_only: bool = False
@@ -69,6 +78,7 @@ class ExplicitOutputContract:
                 self.exact_line_count is not None,
                 self.exact_bullet_count is not None,
                 self.global_max_words is not None,
+                self.per_line_max_words is not None,
                 bool(self.required_line_labels),
                 bool(self.label_max_words),
                 self.plain_text_only,
@@ -168,8 +178,37 @@ def _astra_base_infer_explicit_output_contract(request: str) -> ExplicitOutputCo
     # Field placeholders can carry per-field limits. Remove them before looking
     # for a true answer-wide maximum.
     global_view = _TEMPLATE_LINE_RE.sub("", value)
-    global_word_match = _MAX_WORDS_RE.search(global_view)
-    global_max_words = int(global_word_match.group(1)) if global_word_match else None
+
+    per_line_match = _PER_LINE_MAX_WORDS_RE.search(
+        global_view
+    )
+
+    per_line_max_words = (
+        int(per_line_match.group(1))
+        if per_line_match
+        else None
+    )
+
+    global_word_view = global_view
+
+    if per_line_match:
+        start, end = per_line_match.span()
+
+        global_word_view = (
+            global_view[:start]
+            + (" " * (end - start))
+            + global_view[end:]
+        )
+
+    global_word_match = _MAX_WORDS_RE.search(
+        global_word_view
+    )
+
+    global_max_words = (
+        int(global_word_match.group(1))
+        if global_word_match
+        else None
+    )
 
     lower = value.casefold()
     roman_negative = (
@@ -208,6 +247,7 @@ def _astra_base_infer_explicit_output_contract(request: str) -> ExplicitOutputCo
         exact_line_count=exact_line_count,
         exact_bullet_count=exact_bullet_count,
         global_max_words=global_max_words,
+        per_line_max_words=per_line_max_words,
         required_line_labels=tuple(labels),
         label_max_words=tuple(label_limits),
         plain_text_only=plain_text_only,
@@ -231,7 +271,16 @@ def _astra_base_render_explicit_output_contract(contract: ExplicitOutputContract
     if contract.exact_bullet_count is not None:
         rules.append(f"exactly {contract.exact_bullet_count} bullet/items")
     if contract.global_max_words is not None:
-        rules.append(f"no more than {contract.global_max_words} words total")
+        rules.append(
+            f"no more than {contract.global_max_words} words total"
+        )
+
+    if contract.per_line_max_words is not None:
+        rules.append(
+            f"no more than {contract.per_line_max_words} "
+            "words per non-empty line"
+        )
+
     if contract.required_line_labels:
         rules.append(
             "required line labels in order: "
@@ -318,7 +367,26 @@ def _astra_base_validate_explicit_output_contract(
         contract.global_max_words is not None
         and len(_words(value)) > contract.global_max_words
     ):
-        issues.append(f"answer exceeds {contract.global_max_words} words")
+        issues.append(
+            f"answer exceeds {contract.global_max_words} words"
+        )
+
+    if contract.per_line_max_words is not None:
+        for index, line in enumerate(lines, 1):
+            body = re.sub(
+                r"^\s*(?:[-*+]\s+|\d+[.)]\s+)",
+                "",
+                line,
+            )
+
+            if (
+                len(_words(body))
+                > contract.per_line_max_words
+            ):
+                issues.append(
+                    f"line {index} exceeds "
+                    f"{contract.per_line_max_words} words"
+                )
 
     if contract.required_line_labels:
         for index, label in enumerate(contract.required_line_labels):

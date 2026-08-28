@@ -1264,6 +1264,160 @@ def select_astra_route_candidates(
             if len(candidates) >= minimum_candidate_count:
                 break
 
+    # ASTRA BUILDER BOUNDED HALF-OPEN AVAILABILITY
+    #
+    # A foreground Build request must not fail immediately merely because all
+    # otherwise approved Builder models are temporarily cooling down after
+    # transient transport failures. If the normal governed selector produced
+    # zero candidates, allow exactly one preferred Builder model to receive a
+    # half-open probe.
+    #
+    # This does NOT change the route matrix, provider catalog or provider order.
+    # It never bypasses authentication, quota, rate-limit, model-retirement,
+    # permanent model/configuration failures, and it never applies to Smart,
+    # Fast, Think, Business, Research, Coding or image routes.
+    if (
+        not candidates
+        and profile == "builder"
+        and not image_inputs
+    ):
+        builder_half_open: list[
+            tuple[
+                datetime,
+                int,
+                AIModelCatalog,
+                AIProvider,
+            ]
+        ] = []
+
+        now = utc_now()
+
+        for preference_index, preference in enumerate(
+            route_preferences(profile)
+        ):
+            if (
+                preference.provider_key
+                not in ASTRA_APPROVED_PROVIDER_KEYS
+            ):
+                continue
+
+            provider = db.scalar(
+                select(AIProvider).where(
+                    AIProvider.provider_key
+                    == preference.provider_key,
+                    AIProvider.status == "active",
+                )
+            )
+
+            if provider is None:
+                continue
+
+            model = db.scalar(
+                select(AIModelCatalog).where(
+                    AIModelCatalog.provider_id
+                    == provider.id,
+                    AIModelCatalog.model_key
+                    == preference.model_key,
+                    AIModelCatalog.status == "active",
+                )
+            )
+
+            if model is None:
+                continue
+
+            if not _model_circuit_open(
+                model,
+                now=now,
+            ):
+                # A healthy preferred model would already have been selected
+                # by the normal path. Do not duplicate it here.
+                continue
+
+            circuit = _model_runtime_circuit(
+                model
+            )
+
+            failure_kind = str(
+                circuit.get(
+                    "last_failure_kind"
+                )
+                or ""
+            ).strip()
+
+            if failure_kind not in {
+                "timeout",
+                "connection",
+                "model_transport",
+            }:
+                continue
+
+            cooldown_until = _parse_utc_datetime(
+                circuit.get(
+                    "cooldown_until"
+                )
+            )
+
+            if (
+                cooldown_until is None
+                or cooldown_until <= now
+            ):
+                continue
+
+            try:
+                configured_adapter_for_route(
+                    db,
+                    provider=provider,
+                    model=model,
+                )
+            except Exception:
+                continue
+
+            key = (
+                provider.provider_key,
+                model.model_key,
+            )
+
+            if key in seen:
+                continue
+
+            builder_half_open.append(
+                (
+                    cooldown_until,
+                    preference_index,
+                    model,
+                    provider,
+                )
+            )
+
+        if builder_half_open:
+            (
+                _cooldown_until,
+                _preference_index,
+                half_open_model,
+                half_open_provider,
+            ) = min(
+                builder_half_open,
+                key=lambda item: (
+                    item[0],
+                    item[1],
+                ),
+            )
+
+            seen.add(
+                (
+                    half_open_provider.provider_key,
+                    half_open_model.model_key,
+                )
+            )
+
+            candidates.append(
+                (
+                    policy,
+                    half_open_model,
+                    half_open_provider,
+                )
+            )
+
     return profile, candidates
 
 

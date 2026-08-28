@@ -1404,16 +1404,56 @@ def _balanced_delimiter_issue(code: str, language: str) -> str | None:
 
 
 def _css_token_issue(code: str) -> str | None:
-    cleaned = re.sub(r"/\*.*?\*/", "", code, flags=re.DOTALL)
-    cleaned = re.sub(r"(['\"])(?:\\.|(?!\1).)*\1", "", cleaned)
+    cleaned = re.sub(
+        r"/\*.*?\*/",
+        "",
+        code,
+        flags=re.DOTALL,
+    )
+
+    cleaned = re.sub(
+        r"(['\"])(?:\\.|(?!\1).)*\1",
+        "",
+        cleaned,
+    )
+
     unit_word = re.compile(
-        r"(?<![-\w])[A-Za-z]{2,}(?:rem|px|em|vh|vw|vmin|vmax|cm|mm|in|pt|pc|ch|ex)\b",
+        r"(?<![-\w])[A-Za-z]{2,}"
+        r"(?:rem|px|em|vh|vw|vmin|vmax|cm|mm|in|pt|pc|ch|ex)\b",
         re.IGNORECASE,
     )
-    for match in re.finditer(r":\s*([^;{}]+)(?:;|})", cleaned):
-        invalid = unit_word.search(match.group(1))
+
+    # Normal CSS declaration values.
+    value_regions = [
+        match.group(1)
+        for match in re.finditer(
+            r":\s*([^;{}]+)(?:;|})",
+            cleaned,
+        )
+    ]
+
+    # CSS dimensions also occur in at-rule conditions, e.g.
+    # @media (max-width: 40rem), @supports (...), @container (...).
+    # These are outside normal declaration-value syntax and therefore
+    # require an explicit validation region.
+    value_regions.extend(
+        match.group(1)
+        for match in re.finditer(
+            r"@(?:media|supports|container)\b([^{}]+)\{",
+            cleaned,
+            re.IGNORECASE,
+        )
+    )
+
+    for region in value_regions:
+        invalid = unit_word.search(region)
+
         if invalid:
-            return f"invalid CSS dimension token {invalid.group(0)!r}"
+            return (
+                "invalid CSS dimension token "
+                f"{invalid.group(0)!r}"
+            )
+
     return None
 
 
@@ -1457,14 +1497,79 @@ def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
         except (json.JSONDecodeError, TypeError) as exc:
             return f"invalid JSON: {exc}"
         return None
-    if language == "html":
-        if len(re.findall(r"<html(?:\s|>)", code, re.IGNORECASE)) > 1:
-            return "multiple HTML document roots"
-        return _html_balance_issue(code)
+
     if language == "css":
-        return _balanced_delimiter_issue(code, language) or _css_token_issue(code)
+        return (
+            _balanced_delimiter_issue(
+                code,
+                "css",
+            )
+            or _css_token_issue(code)
+        )
+
     if language == "javascript":
-        return _balanced_delimiter_issue(code, language) or _javascript_syntax_issue(code)
+        return (
+            _balanced_delimiter_issue(
+                code,
+                "javascript",
+            )
+            or _javascript_syntax_issue(code)
+        )
+
+    if language == "html":
+        if len(
+            re.findall(
+                r"<html(?:\s|>)",
+                code,
+                re.IGNORECASE,
+            )
+        ) > 1:
+            return "multiple HTML document roots"
+
+        html_issue = _html_balance_issue(code)
+
+        if html_issue:
+            return html_issue
+
+        for match in re.finditer(
+            r"(?is)<style\b[^>]*>(.*?)</style\s*>",
+            code,
+        ):
+            issue = _block_issue(
+                "css",
+                match.group(1),
+                True,
+            )
+
+            if issue:
+                return f"embedded CSS: {issue}"
+
+        for match in re.finditer(
+            r"(?is)<script\b([^>]*)>(.*?)</script\s*>",
+            code,
+        ):
+            attrs = match.group(1)
+            script_code = match.group(2)
+
+            if re.search(
+                r"(?i)\btype\s*=\s*[\"']"
+                r"(?:application/(?:ld\+json|json)|importmap)"
+                r"[\"']",
+                attrs,
+            ):
+                continue
+
+            issue = _block_issue(
+                "javascript",
+                script_code,
+                True,
+            )
+
+            if issue:
+                return f"embedded JavaScript: {issue}"
+
+        return None
+
     if language in {"typescript", "jsx", "tsx"}:
         return _balanced_delimiter_issue(code, language)
     return None
@@ -1561,7 +1666,36 @@ def _safe_completion_boundary(language: str) -> str:
 def _answer_completion_issues(original_request: str, answer: str) -> list[dict[str, Any]]:
     issues: list[dict[str, Any]] = []
     blocks = list(_CODE_FENCE_PATTERN.finditer(answer))
-    observed = {_normalize_code_language(match.group(1)) for match in blocks}
+    observed = {
+        _normalize_code_language(
+            match.group(1)
+        )
+        for match in blocks
+    }
+
+    for match in blocks:
+        if (
+            _normalize_code_language(
+                match.group(1)
+            )
+            != "html"
+        ):
+            continue
+
+        html_code = match.group(2)
+
+        if re.search(
+            r"(?is)<style\b[^>]*>.*?</style\s*>",
+            html_code,
+        ):
+            observed.add("css")
+
+        if re.search(
+            r"(?is)<script\b[^>]*>.*?</script\s*>",
+            html_code,
+        ):
+            observed.add("javascript")
+
     for language in _requested_code_languages(original_request):
         if language not in observed and not (language == "javascript" and "typescript" in observed):
             issues.append({"kind": "missing", "language": language})
@@ -1942,7 +2076,7 @@ def _complete_astra_answer(
         raise AstraGenerationCancelled("Generation stopped by the user")
 
     repair_executions: list[Any] = []
-    if plan_code != "astra_free" and requested_code and _answer_completion_issues(original_request, combined):
+    if requested_code and _answer_completion_issues(original_request, combined):
         try:
             combined, repair_executions = _repair_code_answer(
                 db,
@@ -2052,10 +2186,17 @@ _PUBLIC_ORCHESTRATION_MARKERS = {
 
 
 _PUBLIC_FINALIZER_LINE_RE = re.compile(
-    r"^(?:the\s+provided\s+.+?\s+is\s+already\s+complete;?\s*)?"
-    r"(?:no\s+(?:further\s+)?continuation\s+is\s+required|"
+    r"^(?:\d+[.)]\s*)?"
+    r"(?:the\s+provided\s+.+?\s+is\s+already\s+complete;?\s*)?"
+    r"(?:"
+    r"no\s+(?:further\s+)?continuation\s+is\s+required|"
     r"no\s+continuation\s+is\s+needed|"
-    r"continuation\s+is\s+not\s+required)\.?$",
+    r"continuation\s+is\s+not\s+required|"
+    r"(?:mazeed\s+)?continuation\s+ki\s+"
+    r"(?:zarurat|zaroorat)\s+"
+    r"(?:nahi|nahin)(?:\s+hai)?"
+    r")"
+    r"(?:\s*[.;,:—-].*)?$",
     re.IGNORECASE,
 )
 
@@ -3732,6 +3873,16 @@ def execute_workspace_turn(
         reused_attachment_ids
     )
 
+    if (
+        is_astra
+        and mode == "files_analyze"
+        and not effective_attachment_ids
+    ):
+        raise ResearchIntelligenceError(
+            "Analyze Files needs at least one uploaded file. "
+            "Attach the file and try again."
+        )
+
     semantic_image_state = (
         None
         if bool(
@@ -3887,14 +4038,26 @@ def execute_workspace_turn(
         quality_mode=quality_mode,
         input_text=content,
     )
+    free_research_preview = bool(
+        is_astra
+        and free_plan
+        and mode == "research"
+    )
+
     milestone_mode = bool(
         free_plan
+        and not free_research_preview
         and not explicit_image_request
-        and (turn_metadata.get("free_project_milestone") or free_reference_preview_requested)
+        and (
+            turn_metadata.get(
+                "free_project_milestone"
+            )
+            or free_reference_preview_requested
+        )
     )
-    # Free heavy/project work returns a useful milestone/preview instead of trying
-    # to impersonate paid completion. This also gives quality fallback a safe,
-    # customer-facing preview path rather than exposing internal QA wording.
+    # Free Research Agent is itself a bounded useful research surface.
+    # Do not replace its substantive answer with the generic heavy-project
+    # milestone copy. Other heavy Free work retains the existing milestone gate.
     blueprint_only = milestone_mode
     task_envelope = build_task_envelope(
         text=content,
@@ -4296,6 +4459,22 @@ def execute_workspace_turn(
             emit_run_event(run_id, code="memory_context", label="Reviewing relevant context", category="context")
             context_sections.append(f"RELEVANT ASTRA USER MEMORY:\n{memory}")
             context_metadata["astra_memory_used"] = True
+
+    if free_research_preview:
+        context_sections.append(
+            "FREE RESEARCH AGENT AUTHORITY:\n"
+            "This is a real bounded Free research preview, not an upgrade-only "
+            "message. Deliver useful evidence-based research now within the "
+            "available Free research budget. Give concrete findings, clearly "
+            "separate verified evidence from uncertainty, and include the most "
+            "useful next action. Do not merely promise that a preview is "
+            "available. If broader multi-source Deep Research would materially "
+            "improve the result, say briefly after the useful preview that "
+            "Deep Research requires Astra Pro or higher."
+        )
+        context_metadata[
+            "astra_free_research_preview"
+        ] = True
 
     if is_astra and effective_attachment_ids:
         specialist_agents.append("Document Analysis Agent")
