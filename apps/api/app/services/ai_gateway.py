@@ -2566,7 +2566,16 @@ def execute_safe_text_analysis(
                     provider.provider_key
                     == "bluesminds-adapter"
                 ):
-                    attempt_cap_seconds = 3.5
+                    if (
+                        model.model_key
+                        == "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+                    ):
+                        # Qualified emergency text fallback. Reliability takes
+                        # precedence over the generic 3.5s BluesMinds Fast cap
+                        # while AgentRouter is unavailable.
+                        attempt_cap_seconds = 15.0
+                    else:
+                        attempt_cap_seconds = 3.5
                 elif (
                     provider.provider_key
                     == "agentrouter-adapter"
