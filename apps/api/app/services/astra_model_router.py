@@ -36,31 +36,35 @@ class AstraModelPreference:
 # the two approved providers. The order is intentional: the first healthy
 # model wins, then the gateway falls through only within this approved set.
 #
-# AgentRouter's Claude/Codex transports are independently verified. Claude Opus 5
-# is a real-execution-qualified emergency text fallback behind the primary 4.8/5.6
-# routes. BluesMinds remains owner-approved and catalogued, but no currently
-# qualified BluesMinds text model is placed in the customer text matrix. Vision
-# routing remains independent and unchanged.
+# AgentRouter's Claude/Codex transports remain the primary qualified text routes.
+# BluesMinds nvidia/nemotron-3-nano-omni-30b-a3b-reasoning is a real-execution-qualified emergency
+# general-text fallback behind AgentRouter. It is intentionally limited to the
+# governed Fast/Smart/Reasoning/Pro/Business/Recovery profiles. Coding, Builder,
+# Research, Creative, Vision and Quality Judge routing remain unchanged.
 ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     "fast": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
     "smart": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
     "reasoning": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
     "pro": (
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
     "coding": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
@@ -81,6 +85,7 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
     "creative": (
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
@@ -99,6 +104,7 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
         AstraModelPreference("agentrouter-adapter", "gpt-5.6-sol"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-4-8"),
         AstraModelPreference("agentrouter-adapter", "claude-opus-5"),
+        AstraModelPreference("bluesminds-adapter", "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"),
     ),
 }
 
