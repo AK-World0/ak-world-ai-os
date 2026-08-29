@@ -166,23 +166,90 @@ def _record_model_runtime_failure(model: AIModelCatalog, error: str) -> None:
     model.model_metadata = metadata
 
 
-def _record_provider_runtime_failure(provider: AIProvider, error: str) -> None:
-    kind, health, quota = classify_provider_failure(error)
-    if kind not in {"quota", "authentication", "configuration"}:
-        return
+def _provider_runtime_deferred(
+    provider: AIProvider,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    metadata = dict(provider.provider_metadata or {})
+    deferred_until = _parse_utc_datetime(
+        metadata.get("runtime_deferred_until")
+    )
+    return bool(
+        deferred_until
+        and deferred_until > (now or utc_now())
+    )
+
+
+def _record_provider_runtime_success(
+    provider: AIProvider,
+) -> None:
     metadata = dict(provider.provider_metadata or {})
     metadata.update({
-        "last_test_status": "failed",
-        "last_error": str(error or "")[:1000],
-        "health_state": health,
-        "quota_state": quota,
-        "failure_kind": kind,
-        "consecutive_failures": int(metadata.get("consecutive_failures") or 0) + 1,
-        "routing_ready": False,
-        "runtime_deferred_at": utc_now().isoformat(),
+        "runtime_health_state": "healthy",
+        "runtime_quota_state": "available",
+        "runtime_failure_kind": "",
+        "runtime_consecutive_failures": 0,
+        "runtime_last_error": "",
+        "runtime_deferred_at": "",
+        "runtime_deferred_until": "",
+        "runtime_last_success_at": utc_now().isoformat(),
     })
     provider.provider_metadata = metadata
-    provider.status = "disabled"
+
+
+def _record_provider_runtime_failure(
+    provider: AIProvider,
+    error: str,
+) -> None:
+    kind, health, quota = classify_provider_failure(error)
+
+    if kind not in {
+        "quota",
+        "authentication",
+        "configuration",
+    }:
+        return
+
+    metadata = dict(provider.provider_metadata or {})
+    consecutive_failures = (
+        int(
+            metadata.get(
+                "runtime_consecutive_failures"
+            )
+            or 0
+        )
+        + 1
+    )
+
+    if kind == "quota":
+        cooldown_seconds = min(
+            900,
+            120 * max(1, consecutive_failures),
+        )
+    else:
+        cooldown_seconds = min(
+            1800,
+            300 * max(1, consecutive_failures),
+        )
+
+    now = utc_now()
+
+    metadata.update({
+        "runtime_health_state": health,
+        "runtime_quota_state": quota,
+        "runtime_failure_kind": kind,
+        "runtime_consecutive_failures": consecutive_failures,
+        "runtime_last_error": str(error or "")[:1000],
+        "runtime_deferred_at": now.isoformat(),
+        "runtime_deferred_until": (
+            now + timedelta(
+                seconds=cooldown_seconds
+            )
+        ).isoformat(),
+    })
+
+    provider.provider_metadata = metadata
 
 
 def estimate_tokens(text: str) -> int:
@@ -1143,7 +1210,10 @@ def select_astra_route_candidates(
                 AIProvider.status == "active",
             )
         )
-        if provider is None:
+        if (
+            provider is None
+            or _provider_runtime_deferred(provider)
+        ):
             continue
         model = db.scalar(
             select(AIModelCatalog).where(
@@ -1223,6 +1293,7 @@ def select_astra_route_candidates(
             if (
                 provider is None
                 or provider.status != "active"
+                or _provider_runtime_deferred(provider)
                 or provider.provider_key
                 not in ASTRA_APPROVED_PROVIDER_KEYS
             ):
@@ -1316,7 +1387,13 @@ def select_astra_route_candidates(
                 )
             )
 
-            if provider is None:
+            if (
+                provider is None
+                or _provider_runtime_deferred(
+                    provider,
+                    now=now,
+                )
+            ):
                 continue
 
             model = db.scalar(
@@ -1635,6 +1712,7 @@ def _execute_safe_text_analysis_once(
             stream_callback=stream_callback,
         )
         _record_model_runtime_success(model)
+        _record_provider_runtime_success(provider)
         cost = calculate_cost_microusd(
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,

@@ -540,6 +540,34 @@ class AgentRouterClaudeCodeAdapter:
                 return payload
         raise ProviderAdapterError("AgentRouter Claude Code returned invalid JSON output")
 
+
+    def _failure_detail(
+        self,
+        *,
+        stdout: str,
+        stderr: str,
+        exit_code: int,
+    ) -> str:
+        structured = ""
+
+        try:
+            payload = self._payload(stdout or "")
+            structured = str(
+                payload.get("result")
+                or payload.get("error")
+                or ""
+            ).strip()
+        except ProviderAdapterError:
+            structured = ""
+
+        return self._redact(
+            structured
+            or (stderr or "").strip()
+            or (stdout or "").strip()
+            or f"exit code {exit_code}"
+        )
+
+
     def execute(
         self,
         *,
@@ -652,10 +680,10 @@ class AgentRouterClaudeCodeAdapter:
                 ) from exc
 
         if completed.returncode != 0:
-            detail = self._redact(
-                (completed.stderr or "").strip()
-                or (completed.stdout or "").strip()
-                or f"exit code {completed.returncode}"
+            detail = self._failure_detail(
+                stdout=completed.stdout or "",
+                stderr=completed.stderr or "",
+                exit_code=completed.returncode,
             )
             raise ProviderAdapterError(
                 f"{self.provider_name} Claude Code request failed: {detail}"
@@ -794,6 +822,35 @@ class AgentRouterCodexResponsesAdapter:
             "usage": usage,
             "errors": errors,
         }
+
+
+    def _failure_detail(
+        self,
+        *,
+        stdout: str,
+        stderr: str,
+        exit_code: int,
+    ) -> str:
+        _text, metadata = self._parse_jsonl(
+            stdout or ""
+        )
+
+        structured = "; ".join(
+            str(value).strip()
+            for value in (
+                metadata.get("errors")
+                or []
+            )
+            if str(value).strip()
+        )
+
+        return self._redact(
+            structured
+            or (stderr or "").strip()
+            or (stdout or "").strip()
+            or f"exit code {exit_code}"
+        )
+
 
     def execute(
         self,
@@ -939,10 +996,10 @@ class AgentRouterCodexResponsesAdapter:
                 ) from exc
 
         if completed.returncode != 0:
-            detail = self._redact(
-                (completed.stderr or "").strip()
-                or (completed.stdout or "").strip()
-                or f"exit code {completed.returncode}"
+            detail = self._failure_detail(
+                stdout=completed.stdout or "",
+                stderr=completed.stderr or "",
+                exit_code=completed.returncode,
             )
             raise ProviderAdapterError(
                 f"{self.provider_name} Codex Responses request failed: {detail}"
