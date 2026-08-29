@@ -1490,8 +1490,12 @@ export function AstraChat() {
           id: `assistant-partial-${clientTurnKey}`,
           role: "assistant",
           text: partial,
-          metadata: { partial_recovery: true, surface: "astra-ai", manual_continuation_required: !complete },
-          truncated: !complete,
+          metadata: {
+            partial_recovery: true,
+            surface: "astra-ai",
+            manual_continuation_required: false,
+          },
+          truncated: false,
         };
         responseFinalizedRef.current = true;
         setResponseFinalized(true);

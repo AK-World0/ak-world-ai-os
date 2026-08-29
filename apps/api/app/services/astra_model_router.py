@@ -102,6 +102,7 @@ ASTRA_ROUTE_MODEL_PREFERENCES: dict[str, tuple[AstraModelPreference, ...]] = {
     ),
 }
 
+
 def astra_route_profile(
     *,
     task_type: str,
@@ -109,43 +110,84 @@ def astra_route_profile(
     has_images: bool,
 ) -> str:
     metadata = dict(request_metadata or {})
-    override = str(metadata.get("astra_route_profile_override") or "").strip().lower()
-    if override in ASTRA_ROUTE_MODEL_PREFERENCES:
-        return override
+
+    override = str(
+        metadata.get("astra_route_profile_override") or ""
+    ).strip().lower()
+
+    capability = str(
+        metadata.get("astra_capability") or "chat"
+    ).strip().lower()
+
+    mode = str(
+        metadata.get("agent_mode")
+        or metadata.get("astra_agent_mode")
+        or "smart"
+    ).strip().lower()
+
+    lightweight = bool(
+        metadata.get("astra_lightweight_conversation")
+    )
+
     if has_images:
         return "vision"
+
+    # Internal QA must own its route instead of inheriting a stale/root override.
     if metadata.get("internal_quality_judge"):
         return "quality_judge"
-    if metadata.get("internal_quality_revision") or metadata.get("internal_quality_retry"):
-        # A retry should be an actual quality step-up, not merely the next cheap provider.
+
+    if (
+        metadata.get("internal_quality_revision")
+        or metadata.get("internal_quality_retry")
+        or metadata.get("internal_numeric_verification")
+    ):
         return "recovery"
 
-    capability = str(metadata.get("astra_capability") or "chat").strip().lower()
-    mode = str(metadata.get("agent_mode") or metadata.get("astra_agent_mode") or "smart").strip().lower()
-    lightweight = bool(metadata.get("astra_lightweight_conversation"))
-
-    if task_type == "text.builder_blueprint" or capability in {"software_builder", "website_builder"}:
-        return "builder"
-    if capability == "research" or task_type == "text.deep_research" or mode.startswith("research"):
-        return "research"
-    if capability == "company_ops" or task_type in {
-        "text.company_operating_plan",
-        "text.executive_analysis",
-        "text.finance_operating_summary",
-        "text.agent_operational_review",
-    } or mode == "business":
-        return "business"
-    if mode.startswith("coding"):
-        return "coding"
-    if capability in {"image", "video"}:
-        return "creative"
-    if lightweight or mode == "smart_fast":
+    # Explicit user-selected specialist modes are immutable routing authority.
+    if mode == "smart_fast":
         return "fast"
     if mode == "smart_think":
         return "reasoning"
     if mode == "smart_pro":
         return "pro"
+    if mode == "business":
+        return "business"
+    if mode.startswith("research"):
+        return "research"
+    if mode.startswith("coding"):
+        if override in {"coding", "builder"}:
+            return override
+        return "coding"
+
+    # Smart/non-specialist mode can still use a governed semantic override.
+    if override in ASTRA_ROUTE_MODEL_PREFERENCES:
+        return override
+
+    if (
+        task_type == "text.builder_blueprint"
+        or capability in {"software_builder", "website_builder"}
+    ):
+        return "builder"
+
+    if capability == "research" or task_type == "text.deep_research":
+        return "research"
+
+    if capability == "company_ops" or task_type in {
+        "text.company_operating_plan",
+        "text.executive_analysis",
+        "text.finance_operating_summary",
+        "text.agent_operational_review",
+    }:
+        return "business"
+
+    if capability in {"image", "video"}:
+        return "creative"
+
+    if lightweight:
+        return "fast"
+
     return "smart"
+
 
 
 def model_profile_metadata(provider_key: str, model_key: str) -> dict[str, Any]:

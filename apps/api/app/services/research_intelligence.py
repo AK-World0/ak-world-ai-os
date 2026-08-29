@@ -1403,58 +1403,185 @@ def _balanced_delimiter_issue(code: str, language: str) -> str | None:
     return None
 
 
+
 def _css_token_issue(code: str) -> str | None:
-    cleaned = re.sub(
-        r"/\*.*?\*/",
-        "",
-        code,
-        flags=re.DOTALL,
-    )
+    valid_units = {
+        "%",
+        "px",
+        "em",
+        "rem",
+        "ex",
+        "ch",
+        "cap",
+        "ic",
+        "lh",
+        "rlh",
+        "vw",
+        "vh",
+        "vmin",
+        "vmax",
+        "svw",
+        "svh",
+        "lvw",
+        "lvh",
+        "dvw",
+        "dvh",
+        "cm",
+        "mm",
+        "q",
+        "in",
+        "pt",
+        "pc",
+        "fr",
+        "deg",
+        "grad",
+        "rad",
+        "turn",
+        "s",
+        "ms",
+        "hz",
+        "khz",
+        "dpi",
+        "dpcm",
+        "dppx",
+        "x",
+    }
 
-    cleaned = re.sub(
-        r"(['\"])(?:\\.|(?!\1).)*\1",
-        "",
-        cleaned,
-    )
+    value = code or ""
 
-    unit_word = re.compile(
-        r"(?<![-\w])[A-Za-z]{2,}"
-        r"(?:rem|px|em|vh|vw|vmin|vmax|cm|mm|in|pt|pc|ch|ex)\b",
-        re.IGNORECASE,
-    )
+    # Numeric malformed dimensions such as 480p.
+    for match in re.finditer(
+        r"(?<![\w.#-])"
+        r"(?:\d+(?:\.\d+)?|\.\d+)"
+        r"(?P<unit>[A-Za-z%]+)\b",
+        value,
+    ):
+        unit = (
+            match.group("unit")
+            or ""
+        ).casefold()
 
-    # Normal CSS declaration values.
-    value_regions = [
-        match.group(1)
-        for match in re.finditer(
-            r":\s*([^;{}]+)(?:;|})",
-            cleaned,
-        )
-    ]
-
-    # CSS dimensions also occur in at-rule conditions, e.g.
-    # @media (max-width: 40rem), @supports (...), @container (...).
-    # These are outside normal declaration-value syntax and therefore
-    # require an explicit validation region.
-    value_regions.extend(
-        match.group(1)
-        for match in re.finditer(
-            r"@(?:media|supports|container)\b([^{}]+)\{",
-            cleaned,
-            re.IGNORECASE,
-        )
-    )
-
-    for region in value_regions:
-        invalid = unit_word.search(region)
-
-        if invalid:
+        if unit not in valid_units:
             return (
                 "invalid CSS dimension token "
-                f"{invalid.group(0)!r}"
+                f"{match.group(0)!r}"
+            )
+
+    # Word-based malformed dimensions must only be inspected inside
+    # properties that semantically expect lengths. This preserves valid CSS
+    # keywords such as `display: flex` while still rejecting values such as
+    # `max-width: twentyrem`.
+    dimension_property_re = re.compile(
+        r"(?i)"
+        r"(?:"
+        r"(?:min-|max-)?(?:width|height)"
+        r"|top|right|bottom|left"
+        r"|(?:margin|padding)(?:-(?:top|right|bottom|left))?"
+        r"|(?:row-|column-)?gap"
+        r"|font-size"
+        r"|letter-spacing"
+        r"|word-spacing"
+        r"|text-indent"
+        r"|outline-width"
+        r"|border-width"
+        r"|border-(?:top|right|bottom|left)-width"
+        r"|border-radius"
+        r")"
+        r"\s*:\s*"
+        r"(?P<property_value>[^;}{)]+)"
+    )
+
+    valid_dimension_keywords = {
+        "auto",
+        "inherit",
+        "initial",
+        "unset",
+        "revert",
+        "revert-layer",
+        "normal",
+        "none",
+        "thin",
+        "medium",
+        "thick",
+        "min-content",
+        "max-content",
+        "fit-content",
+        "stretch",
+    }
+
+    suffix_units = tuple(
+        sorted(
+            {
+                "rem",
+                "px",
+                "em",
+                "vw",
+                "vh",
+                "vmin",
+                "vmax",
+                "svw",
+                "svh",
+                "lvw",
+                "lvh",
+                "dvw",
+                "dvh",
+                "cm",
+                "mm",
+                "pt",
+                "pc",
+                "fr",
+            },
+            key=len,
+            reverse=True,
+        )
+    )
+
+    suffix_pattern = (
+        r"(?i)^[A-Za-z][A-Za-z0-9_-]*?"
+        r"(?:"
+        + "|".join(
+            re.escape(unit)
+            for unit in suffix_units
+        )
+        + r")$"
+    )
+
+    for declaration in dimension_property_re.finditer(
+        value
+    ):
+        property_value = (
+            declaration.group(
+                "property_value"
+            )
+            or ""
+        ).strip()
+
+        # Only a simple bare token is classified here. Functions such as
+        # calc(), clamp() and var() are left to the CSS engine/parser.
+        if not re.fullmatch(
+            r"[A-Za-z][A-Za-z0-9_-]*",
+            property_value,
+        ):
+            continue
+
+        lowered = property_value.casefold()
+
+        if lowered in valid_dimension_keywords:
+            continue
+
+        if re.fullmatch(
+            suffix_pattern,
+            property_value,
+        ):
+            return (
+                "invalid CSS dimension token "
+                f"{property_value!r}"
             )
 
     return None
+
+
+
 
 
 def _javascript_syntax_issue(code: str) -> str | None:
@@ -1469,11 +1596,60 @@ def _javascript_syntax_issue(code: str) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if result.returncode == 0:
-        return None
-    detail = " ".join((result.stderr or result.stdout or "JavaScript syntax error").split())
-    match = re.search(r"SyntaxError:\s*([^\n]+)", detail, re.IGNORECASE)
-    return f"JavaScript syntax error: {(match.group(1) if match else detail)[:240]}"
+
+    if result.returncode != 0:
+        detail = " ".join(
+            (
+                result.stderr
+                or result.stdout
+                or "JavaScript syntax error"
+            ).split()
+        )
+        match = re.search(
+            r"SyntaxError:\s*([^\n]+)",
+            detail,
+            re.IGNORECASE,
+        )
+        return (
+            "JavaScript syntax error: "
+            + (match.group(1) if match else detail)[:240]
+        )
+
+    # node --check validates grammar only. Detect a common deterministic runtime
+    # failure without executing generated browser code: reassignment of const.
+    for declaration in re.finditer(
+        r"\bconst\s+(?P<name>[A-Za-z_$][\w$]*)\s*=",
+        code or "",
+    ):
+        name = declaration.group("name")
+        tail = (code or "")[declaration.end():]
+
+        # Skip the declaration initializer itself before scanning later code.
+        terminators = [
+            pos
+            for pos in (tail.find(";"), tail.find("\n"))
+            if pos >= 0
+        ]
+        if terminators:
+            tail = tail[min(terminators) + 1 :]
+        else:
+            tail = ""
+
+        escaped = re.escape(name)
+        if re.search(
+            rf"(?<![\w$]){escaped}\s*(?:=(?!=)|\+=|-=|\*=|/=|%=|\*\*=|\+\+|--)",
+            tail,
+        ) or re.search(
+            rf"(?:\+\+|--)\s*{escaped}\b",
+            tail,
+        ):
+            return (
+                "JavaScript runtime error: "
+                f"const variable {name!r} is reassigned"
+            )
+
+    return None
+
 
 
 def _block_issue(language_label: str, code: str, closed: bool) -> str | None:
@@ -1816,6 +1992,40 @@ def _continuation_prompt(original_request: str, combined_answer: str, segment_in
     )
 
 
+
+
+_NUMERIC_REASONING_INTENT_RE = re.compile(
+    r"\b(?:"
+    r"calculate|calculation|verify|verification|total|sum|average|mean|"
+    r"difference|remaining|left|sellable|damaged|defective|rate|per|each|"
+    r"every|hour|hours|percent|percentage|multiply|times|minus|subtract|"
+    r"divide|profit|cost|quantity|kul|baqi|bacha|bache|har|ghanta|ghante"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _should_run_numeric_verification(
+    original_request: str,
+    answer: str,
+) -> bool:
+    request = original_request or ""
+    numbers = re.findall(
+        r"(?<![\w.])-?\d+(?:\.\d+)?",
+        request,
+    )
+    if len(numbers) < 2:
+        return False
+    if not _NUMERIC_REASONING_INTENT_RE.search(request):
+        return False
+    return bool(
+        re.search(
+            r"(?<![\w.])-?\d+(?:\.\d+)?",
+            answer or "",
+        )
+    )
+
+
 def _repair_code_answer(
     db: Session,
     *,
@@ -1833,22 +2043,47 @@ def _repair_code_answer(
     settings = get_settings()
     if not settings.astra_code_repair_enabled:
         return answer, []
+
+    plan_code = current_plan_code(db, tenant_id)
+
+    if (
+        plan_code == "astra_free"
+        and turn_metadata.get("astra_free_code_repair_used")
+    ):
+        return answer, []
+
+    max_attempts = (
+        1
+        if plan_code == "astra_free"
+        else settings.astra_code_repair_max_attempts
+    )
+
     repaired = answer
     repair_executions: list[Any] = []
-    for attempt in range(1, settings.astra_code_repair_max_attempts + 1):
+
+    for attempt in range(1, max_attempts + 1):
         issues = _answer_completion_issues(original_request, repaired)
         if not issues:
             break
+
+        if plan_code == "astra_free":
+            # Mark before provider execution so a failed optional repair cannot
+            # silently trigger another Free repair later in the same turn.
+            turn_metadata["astra_free_code_repair_used"] = True
+
         if is_cancel_requested(run_id):
             raise AstraGenerationCancelled("Generation stopped by the user")
+
         issue = issues[0]
         language = str(issue.get("language") or "code")
+
         emit_run_event(
             run_id,
             code=f"code_repair_{attempt}",
             label=f"Validating and completing {language} code",
             category="coding",
         )
+
         if issue.get("kind") == "missing":
             repair_header = (
                 f"The original request requires a complete {language} file, but it is missing. "
@@ -1865,6 +2100,7 @@ def _repair_code_answer(
             )
             repair_label = "INCOMPLETE CODE"
             repair_payload = str(issue.get("code") or "")
+
         repair_prompt = _bounded_prompt(
             header=repair_header,
             original_request=original_request,
@@ -1872,14 +2108,22 @@ def _repair_code_answer(
             payload=repair_payload,
             max_chars=settings.ai_max_input_chars,
         )
+
         execution, _model, _provider = execute_safe_text_analysis(
             db,
             tenant_id=tenant_id,
             user_id=user_id,
             task_type=task_type,
             input_text=repair_prompt,
-            instruction=instruction + " This is an internal code-completion repair. Output only the requested complete code file.",
-            idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, 100 + attempt),
+            instruction=(
+                instruction
+                + " This is an internal code-completion repair. Output only the requested complete code file."
+            ),
+            idempotency_key=_continuation_idempotency_key(
+                idempotency_key,
+                root_execution.id,
+                100 + attempt,
+            ),
             max_output_tokens=settings.astra_code_repair_max_output_tokens,
             request_metadata={
                 **turn_metadata,
@@ -1891,18 +2135,31 @@ def _repair_code_answer(
                 "external_actions": False,
             },
         )
+
         repair_executions.append(execution)
         replacement_match = _CODE_FENCE_PATTERN.search(execution.output_text or "")
-        replacement_code = (replacement_match.group(2) if replacement_match else (execution.output_text or "")).strip()
+        replacement_code = (
+            replacement_match.group(2)
+            if replacement_match
+            else (execution.output_text or "")
+        ).strip()
         replacement = f"```{language}\n{replacement_code}\n```"
+
         if issue.get("kind") == "missing":
             repaired = f"{repaired.rstrip()}\n\n### {language.title()} file\n\n{replacement}"
         elif isinstance(issue.get("start"), int) and isinstance(issue.get("end"), int):
-            repaired = repaired[: int(issue["start"])] + replacement + repaired[int(issue["end"]):]
+            repaired = (
+                repaired[: int(issue["start"])]
+                + replacement
+                + repaired[int(issue["end"]) :]
+            )
         else:
             repaired = f"{repaired.rstrip()}\n\n{replacement}"
+
         set_run_partial_text(run_id, repaired)
+
     return repaired, repair_executions
+
 
 
 def _mark_failed(db: Session, executions: list[Any], message: str) -> None:
@@ -1950,6 +2207,7 @@ def _merge_continuation_text(previous: str, continuation: str) -> str:
     return f"{left}\n\n{right}".strip()
 
 
+
 def _complete_astra_answer(
     db: Session,
     *,
@@ -1963,6 +2221,7 @@ def _complete_astra_answer(
     turn_metadata: dict[str, Any],
     run_id: str | None,
 ) -> tuple[str, bool, list[Any], int, int]:
+    # No plan/payment/upgrade copy is appended; completion remains non-commercial.
     settings = get_settings()
     mode = normalize_agent_mode(turn_metadata.get("agent_mode"))
     requested_code = bool(_requested_code_languages(original_request))
@@ -1977,7 +2236,11 @@ def _complete_astra_answer(
     executions = [root_execution]
     total_tokens = int(root_execution.total_tokens or 0)
     total_cost = int(root_execution.cost_microusd or 0)
-    continuation_reason = _provider_continuation_reason(root_execution, combined, original_request)
+    continuation_reason = _provider_continuation_reason(
+        root_execution,
+        combined,
+        original_request,
+    )
     segment_index = 1
     continuation_warning: str | None = None
 
@@ -1990,6 +2253,7 @@ def _complete_astra_answer(
         if is_cancel_requested(run_id):
             _mark_cancelled(db, executions)
             raise AstraGenerationCancelled("Generation stopped by the user")
+
         segment_index += 1
         emit_run_event(
             run_id,
@@ -1998,6 +2262,7 @@ def _complete_astra_answer(
             category="generation",
             detail="Finishing the answer without repeating completed material",
         )
+
         try:
             continuation, _model, _provider = execute_safe_text_analysis(
                 db,
@@ -2015,7 +2280,11 @@ def _complete_astra_answer(
                     + " This is an internal continuation of the same customer response. "
                     + "Output only the missing continuation, finish the requested work, and stop once it is complete."
                 ),
-                idempotency_key=_continuation_idempotency_key(idempotency_key, root_execution.id, segment_index),
+                idempotency_key=_continuation_idempotency_key(
+                    idempotency_key,
+                    root_execution.id,
+                    segment_index,
+                ),
                 max_output_tokens=(
                     settings.astra_code_repair_max_output_tokens
                     if requested_code
@@ -2031,11 +2300,13 @@ def _complete_astra_answer(
                     "response_plan_code": plan_code,
                     "external_actions": False,
                 },
-                stream_callback=None,  # Internal continuation drafts are never customer-streamed before QA.
+                stream_callback=None,
             )
         except Exception as exc:
             db.rollback()
-            continuation_warning = f"Optional continuation stopped safely: {type(exc).__name__}"
+            continuation_warning = (
+                f"Optional continuation stopped safely: {type(exc).__name__}"
+            )
             emit_run_event(
                 run_id,
                 code="continuation_preserved",
@@ -2045,24 +2316,25 @@ def _complete_astra_answer(
             )
             break
 
-        segment_text = _strip_continuation_marker(continuation.output_text or "").strip()
+        segment_text = _strip_continuation_marker(
+            continuation.output_text or ""
+        ).strip()
         previous = _strip_continuation_marker(combined).strip()
         executions.append(continuation)
         total_tokens += int(continuation.total_tokens or 0)
         total_cost += int(continuation.cost_microusd or 0)
-        if not segment_text or segment_text == previous or segment_text in previous[-max(len(segment_text) * 2, 2000):]:
+
+        if (
+            not segment_text
+            or segment_text == previous
+            or segment_text
+            in previous[-max(len(segment_text) * 2, 2000) :]
+        ):
             continuation_reason = None
             break
+
         combined = _merge_continuation_text(previous, segment_text)
-
-        # Keep the customer on one progressive assistant response. Internal
-        # continuation segments update the same durable run partial instead of
-        # becoming separate public assistant turns.
-        set_run_partial_text(
-            run_id,
-            combined,
-        )
-
+        set_run_partial_text(run_id, combined)
         continuation_reason = _provider_continuation_reason(
             continuation,
             continuation.output_text or "",
@@ -2070,7 +2342,15 @@ def _complete_astra_answer(
         )
 
     combined = _strip_continuation_marker(combined)
+
+    if requested_code:
+        combined = _sanitize_code_only_response(
+            combined,
+            original_request,
+        )
+
     provider_still_incomplete = continuation_reason is not None
+
     if is_cancel_requested(run_id):
         _mark_cancelled(db, executions)
         raise AstraGenerationCancelled("Generation stopped by the user")
@@ -2093,7 +2373,9 @@ def _complete_astra_answer(
             )
         except Exception as exc:
             db.rollback()
-            continuation_warning = continuation_warning or f"Code validation stopped safely: {type(exc).__name__}"
+            continuation_warning = continuation_warning or (
+                f"Code validation stopped safely: {type(exc).__name__}"
+            )
             emit_run_event(
                 run_id,
                 code="code_validation_preserved",
@@ -2102,11 +2384,105 @@ def _complete_astra_answer(
                 detail="The answer was saved even though an optional repair pass could not finish",
             )
 
+    if requested_code:
+        combined = _sanitize_code_only_response(
+            combined,
+            original_request,
+        )
+
     executions.extend(repair_executions)
-    total_tokens += sum(int(item.total_tokens or 0) for item in repair_executions)
-    total_cost += sum(int(item.cost_microusd or 0) for item in repair_executions)
-    completion_issues = _answer_completion_issues(original_request, combined)
+    total_tokens += sum(
+        int(item.total_tokens or 0)
+        for item in repair_executions
+    )
+    total_cost += sum(
+        int(item.cost_microusd or 0)
+        for item in repair_executions
+    )
+
+    # One prompt-independent arithmetic/numeric self-check. The draft is
+    # explicitly untrusted and the checker is routed through recovery authority.
+    if (
+        not requested_code
+        and not turn_metadata.get("astra_numeric_verification_ran")
+        and _should_run_numeric_verification(original_request, combined)
+    ):
+        turn_metadata["astra_numeric_verification_ran"] = True
+        turn_metadata["astra_numeric_verification_accepted"] = False
+
+        emit_run_event(
+            run_id,
+            code="numeric_verification",
+            label="Verifying calculations",
+            category="quality",
+        )
+
+        try:
+            numeric_execution, _numeric_model, _numeric_provider = (
+                execute_safe_text_analysis(
+                    db,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    task_type=task_type,
+                    input_text=_bounded_prompt(
+                        header=(
+                            "Independently recompute every numeric claim from the CURRENT USER REQUEST. "
+                            "Treat the existing draft as untrusted. Correct arithmetic, totals, rates, "
+                            "differences, averages, percentages and unit consistency. Preserve every "
+                            "explicit line, list, language and formatting constraint. Return only the "
+                            "corrected customer-facing answer."
+                        ),
+                        original_request=original_request,
+                        payload_label="UNTRUSTED DRAFT",
+                        payload=combined,
+                        max_chars=settings.ai_max_input_chars,
+                    ),
+                    instruction=(
+                        instruction
+                        + " This is one bounded internal numeric verification pass. "
+                        + "Recalculate independently and return only the corrected final answer."
+                    ),
+                    idempotency_key=(
+                        f"{(idempotency_key or root_execution.id)[:130]}:numeric-verification"
+                    )[:180],
+                    max_output_tokens=settings.astra_personal_max_output_tokens,
+                    request_metadata={
+                        **turn_metadata,
+                        "surface": "astra-ai",
+                        "internal_numeric_verification": True,
+                        "internal_quality_retry": True,
+                        "billable_credit": False,
+                        "root_execution_id": root_execution.id,
+                        "external_actions": False,
+                    },
+                    stream_callback=None,
+                )
+            )
+
+            numeric_candidate = (numeric_execution.output_text or "").strip()
+            numeric_incomplete = _provider_continuation_reason(
+                numeric_execution,
+                numeric_candidate,
+                original_request,
+            )
+
+            if numeric_candidate and numeric_incomplete is None:
+                combined = numeric_candidate
+                executions.append(numeric_execution)
+                total_tokens += int(numeric_execution.total_tokens or 0)
+                total_cost += int(numeric_execution.cost_microusd or 0)
+                turn_metadata["astra_numeric_verification_accepted"] = True
+                set_run_partial_text(run_id, combined)
+        except Exception as exc:
+            db.rollback()
+            turn_metadata["astra_numeric_verification_error"] = type(exc).__name__
+
+    completion_issues = _answer_completion_issues(
+        original_request,
+        combined,
+    )
     completion_fallback_applied = False
+
     if provider_still_incomplete or completion_issues:
         safe_answer = _strip_dangling_tail(combined)
         if safe_answer:
@@ -2117,9 +2493,6 @@ def _complete_astra_answer(
             combined,
         )
 
-    # Never disguise an interrupted/truncated generation as complete.
-    # Preserve the useful partial and keep Continue/Resume available.
-    # No plan/payment/upgrade copy is appended to normal chat.
     manual_resume_required = bool(
         provider_still_incomplete
         or completion_issues
@@ -2138,6 +2511,12 @@ def _complete_astra_answer(
         "completion_validation_passed": not manual_resume_required,
         "completion_issues": completion_issues[:10],
         "code_repair_count": len(repair_executions),
+        "numeric_verification_ran": bool(
+            turn_metadata.get("astra_numeric_verification_ran")
+        ),
+        "numeric_verification_accepted": bool(
+            turn_metadata.get("astra_numeric_verification_accepted")
+        ),
         "provider_continuation_incomplete": provider_still_incomplete,
         "completion_fallback_applied": completion_fallback_applied,
         "continuation_warning": continuation_warning,
@@ -2150,6 +2529,7 @@ def _complete_astra_answer(
     return combined, manual_resume_required, executions, total_tokens, total_cost
 
 
+
 _CODE_ONLY_REQUEST_RE = re.compile(
     r"(?:\bcode\s+only\b|\bonly\s+code\b|\bno\s+commentary\b|\bnothing\s+else\b|"
     r"\bonly\s+(?:the\s+)?(?:html|css|javascript|typescript|python|json)\b|"
@@ -2158,20 +2538,56 @@ _CODE_ONLY_REQUEST_RE = re.compile(
 )
 
 
-def _sanitize_code_only_response(answer: str, original_request: str) -> str:
-    if not _CODE_ONLY_REQUEST_RE.search(original_request or ""):
-        return answer
-    blocks = list(_CODE_FENCE_PATTERN.finditer(answer or ""))
-    if len(blocks) == 1:
-        return blocks[0].group(0).strip()
 
-    requested = set(_requested_code_languages(original_request))
+def _sanitize_code_only_response(answer: str, original_request: str) -> str:
+    request = original_request or ""
+
+    explicit_code_only = bool(
+        _CODE_ONLY_REQUEST_RE.search(request)
+        or re.search(
+            r"\b(?:single|one|exactly\s+one)\b[^\n]{0,60}"
+            r"\b(?:html|css|javascript|typescript|python|json|code)\b[^\n]{0,60}"
+            r"\b(?:file|artifact)\b",
+            request,
+            re.IGNORECASE,
+        )
+        or re.search(
+            r"\b(?:no|without)\s+(?:extra\s+)?(?:explanation|commentary|prose)\b",
+            request,
+            re.IGNORECASE,
+        )
+    )
+
+    if not explicit_code_only:
+        return answer
+
     value = (answer or "").strip()
+    blocks = list(_CODE_FENCE_PATTERN.finditer(value))
+    requested = _requested_code_languages(request)
+
+    for preferred in requested:
+        for match in blocks:
+            language = _normalize_code_language(match.group(1))
+            if language != preferred:
+                continue
+            code = (match.group(2) or "").strip()
+            closed = match.group(3) == "```"
+            if _block_issue(language, code, closed) is None:
+                return f"```{language}\n{code}\n```"
+
     if "html" in requested:
-        match = re.search(r"</html\s*>", value, re.IGNORECASE)
-        if match and re.search(r"<(?:!doctype\s+html|html)(?:\s|>)", value, re.IGNORECASE):
-            return value[:match.end()].strip()
+        start_match = re.search(
+            r"(?is)<(?:!doctype\s+html|html)(?:\s|>)",
+            value,
+        )
+        end_match = re.search(r"(?is)</html\s*>", value)
+        if start_match and end_match and end_match.end() > start_match.start():
+            html = value[start_match.start() : end_match.end()].strip()
+            if _block_issue("html", html, True) is None:
+                return html
+
     return answer
+
 
 
 _PUBLIC_ORCHESTRATION_MARKERS = {
@@ -3678,6 +4094,25 @@ def execute_workspace_turn(
         mode = "smart"
     turn_metadata["agent_mode"] = mode
     turn_metadata["agent_mode_requested"] = requested_mode
+
+    coding_specialist_profiles = {
+        "coding": "coding",
+        "coding_quick_fix": "coding",
+        "coding_build": "builder",
+        "coding_debug": "coding",
+        "coding_architect": "coding",
+    }
+    coding_specialist_mode = mode in coding_specialist_profiles
+
+    if coding_specialist_mode:
+        # Explicit specialist selection is request authority.
+        # Creative/image heuristics and prior poster context may not
+        # replace a coding/build request with a visual generation route.
+        turn_metadata["astra_selected_specialist_locked"] = True
+        turn_metadata["astra_route_profile_override"] = (
+            coding_specialist_profiles[mode]
+        )
+
     if mode == "business":
         # Explicit Business Agent selection is authoritative and must not be
         # reclassified into a generic route by downstream capability heuristics.
@@ -3917,8 +4352,24 @@ def execute_workspace_turn(
             ),
         )
     )
-    explicit_image_request = bool(is_astra and poster_action != "none")
-    poster_details_needed = poster_action in {"wait", "collect_details", "collect_revision"}
+    if coding_specialist_mode:
+        poster_action = "none"
+        poster_request_text = ""
+        turn_metadata["image_generation_requested"] = False
+
+    explicit_image_request = bool(
+        is_astra
+        and not coding_specialist_mode
+        and poster_action != "none"
+    )
+    poster_details_needed = bool(
+        not coding_specialist_mode
+        and poster_action in {
+            "wait",
+            "collect_details",
+            "collect_revision",
+        }
+    )
     reference_website_intent = bool(
         is_astra
         and (

@@ -535,6 +535,7 @@ ExplicitOutputContract.enforceable = property(
 )
 
 
+
 def infer_explicit_output_contract(
     request: str,
 ) -> ExplicitOutputContract:
@@ -545,6 +546,61 @@ def infer_explicit_output_contract(
     base = _astra_base_infer_explicit_output_contract(
         value
     )
+
+    number_words = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+        "ek": 1,
+        "do": 2,
+        "teen": 3,
+        "char": 4,
+        "chaar": 4,
+        "paanch": 5,
+        "panch": 5,
+        "che": 6,
+        "chhe": 6,
+        "saat": 7,
+        "aath": 8,
+        "nau": 9,
+        "das": 10,
+    }
+
+    count_pattern = "|".join(
+        sorted(number_words, key=len, reverse=True)
+    )
+
+    flexible_line_match = re.search(
+        rf"\bexactly\s+(?P<count>\d{{1,2}}|{count_pattern})\b"
+        r"(?P<between>[^\n]{0,80}?)\blines?\b",
+        value,
+        re.IGNORECASE,
+    )
+
+    flexible_line_count: int | None = None
+    flexible_numbered = False
+
+    if flexible_line_match:
+        raw_count = flexible_line_match.group("count").casefold()
+        flexible_line_count = (
+            int(raw_count)
+            if raw_count.isdigit()
+            else number_words.get(raw_count)
+        )
+        flexible_numbered = bool(
+            re.search(
+                r"\bnumbered\b",
+                flexible_line_match.group("between"),
+                re.IGNORECASE,
+            )
+        )
 
     numbered_match = _EXACT_NUMBERED_ITEMS_RE.search(
         value
@@ -567,11 +623,24 @@ def infer_explicit_output_contract(
             )
         )
 
+    if flexible_numbered and flexible_line_count is not None:
+        numbered_required = True
+        if exact_count is None:
+            exact_count = flexible_line_count
+
+    exact_line_count = (
+        base.exact_line_count
+        if base.exact_line_count is not None
+        else flexible_line_count
+    )
+
     return _replace(
         base,
+        exact_line_count=exact_line_count,
         exact_bullet_count=exact_count,
         numbered_list_required=numbered_required,
     )
+
 
 
 def render_explicit_output_contract(

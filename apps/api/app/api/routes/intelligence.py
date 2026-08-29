@@ -468,9 +468,34 @@ def create_conversation_message(
         is_platform_admin=access.user.is_platform_admin,
     )
     language = detect_language(payload.content)
+
+    requested_agent_mode = str(
+        payload.metadata.get("agent_mode")
+        or "smart"
+    ).strip().lower()
+
+    coding_specialist_selected = requested_agent_mode in {
+        "coding",
+        "coding_quick_fix",
+        "coding_build",
+        "coding_debug",
+        "coding_architect",
+        "quick_fix",
+        "quickfix",
+        "build",
+        "debug",
+        "review",
+        "architect",
+    }
+
     image_generation_requested = bool(
-        payload.metadata.get("image_generation_requested")
-        or is_explicit_image_generation_request(payload.content)
+        not coding_specialist_selected
+        and (
+            payload.metadata.get("image_generation_requested")
+            or is_explicit_image_generation_request(
+                payload.content
+            )
+        )
     )
     category = classify_usage_category(
         content=payload.content,
