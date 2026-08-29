@@ -1194,11 +1194,18 @@ def select_astra_route_candidates(
             ):
                 continue
 
-            # Do not silently promote unproven vision-only routes into
-            # the public Fast text lane.
+            model_profiles = {
+                str(value).strip().lower()
+                for value in (metadata.get("astra_route_profiles") or [])
+                if str(value).strip()
+            }
+
+            # Text fallback may borrow another curated text profile, but never
+            # a model whose only governed Astra route is Vision.
             if (
-                profile == "fast"
-                and bool(metadata.get("astra_supports_vision"))
+                not image_inputs
+                and model_profiles
+                and model_profiles <= {"vision"}
             ):
                 continue
 
