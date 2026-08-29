@@ -44,6 +44,7 @@ def classify_provider_failure(message: str) -> tuple[str, str, str]:
         "insufficient credits", "payment required", "top up your balance",
         "top up", "insufficient balance", "weekly usage limit",
         "quota exceeded", "usage limit", "insufficient quota",
+        "budget pool quota", "quota has been exhausted", "402 payment required",
     )):
         return "quota", "degraded", "exhausted"
     if any(token in value for token in (
