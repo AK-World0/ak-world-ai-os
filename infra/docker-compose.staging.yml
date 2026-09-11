@@ -515,7 +515,7 @@ services:
       - "${AK_HTTPS_PORT:-443}:443"
       - "${AK_HTTPS_PORT:-443}:443/udp"
     volumes:
-      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/ak-shared-edge/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
