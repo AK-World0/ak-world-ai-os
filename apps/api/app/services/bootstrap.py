@@ -50,6 +50,10 @@ PERMISSIONS: dict[str, str] = {
     "inbox.manage": "Create and update internal inbox records and governed reply drafts without external delivery.",
     "prompts.view": "View tenant-scoped built-in and custom prompt templates.",
     "prompts.manage": "Create, update and remove custom tenant-scoped prompt templates.",
+    "devices.view": "View trusted Executive Companion devices, pairing state and capability grants.",
+    "devices.pair": "Create one-time secure Executive Companion pairing sessions.",
+    "devices.manage": "Revoke devices and rotate trusted device credentials.",
+    "devices.capabilities.manage": "Manage per-device capability grants and approval requirements.",
 }
 
 ROLE_PERMISSION_CODES: dict[str, set[str]] = {

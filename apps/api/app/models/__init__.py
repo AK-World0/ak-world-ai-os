@@ -188,3 +188,15 @@ __all__ = [
     "WorkTask",
     "role_permissions",
 ]
+
+# Executive Companion device foundation
+from app.models.devices import DeviceCapabilityGrant, DeviceCredential, DevicePairingSession, ExecutiveDevice
+
+__all__.extend(
+    [
+        "DeviceCapabilityGrant",
+        "DeviceCredential",
+        "DevicePairingSession",
+        "ExecutiveDevice",
+    ]
+)

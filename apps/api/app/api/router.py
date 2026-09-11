@@ -64,3 +64,9 @@ api_router.include_router(workforce.router)
 api_router.include_router(ai.router)
 api_router.include_router(developer_api.router)
 api_router.include_router(developer_api.public_router)
+
+# Executive Companion device foundation
+from app.api.routes import devices as executive_devices_routes
+
+api_router.include_router(executive_devices_routes.router)
+api_router.include_router(executive_devices_routes.public_router)
