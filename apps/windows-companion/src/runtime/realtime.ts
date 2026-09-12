@@ -1,0 +1,195 @@
+import WebSocket from "ws";
+import { RECONNECT_MAX_MS, RECONNECT_MIN_MS, realtimeUrl } from "./config";
+import type {
+  CommandAck,
+  CommandResult,
+  CompanionStatus,
+  DeviceCommandEvent,
+  StoredIdentity,
+} from "./types";
+import { executeDeviceAction } from "./actions";
+
+type StatusListener = (status: CompanionStatus, error?: string) => void;
+
+export class RealtimeClient {
+  private socket: WebSocket | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+  private reconnectMs = RECONNECT_MIN_MS;
+  private stopped = true;
+  private heartbeatIntervalSeconds = 20;
+  private executionQueue: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly identity: StoredIdentity,
+    private readonly secret: string,
+    private readonly onStatus: StatusListener,
+  ) {}
+
+  start(): void {
+    this.stopped = false;
+    this.connect();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.heartbeatTimer = null;
+    this.reconnectTimer = null;
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type: "disconnect" }));
+    }
+    this.socket?.close();
+    this.socket = null;
+    this.onStatus("offline");
+  }
+
+  private connect(): void {
+    if (this.stopped) return;
+    this.onStatus("connecting");
+    const socket = new WebSocket(realtimeUrl(this.identity.apiBaseUrl), {
+      headers: { "X-AK-Device-Secret": this.secret },
+      handshakeTimeout: 15_000,
+      maxPayload: 16_384,
+    });
+    this.socket = socket;
+
+    socket.on("open", () => {
+      this.reconnectMs = RECONNECT_MIN_MS;
+    });
+
+    socket.on("message", (raw) => {
+      void this.handleMessage(raw.toString());
+    });
+
+    socket.on("close", (code, reason) => {
+      this.clearHeartbeat();
+      if (this.stopped) return;
+      const text = reason.toString();
+      if (code === 4401) {
+        this.stopped = true;
+        this.onStatus("error", "Device credential was rejected or revoked.");
+        return;
+      }
+      this.onStatus("offline", text || `Realtime closed (${code}).`);
+      this.scheduleReconnect();
+    });
+
+    socket.on("error", (error) => {
+      this.onStatus("error", error.message);
+    });
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) return;
+    const delay = this.reconnectMs;
+    this.reconnectMs = Math.min(RECONNECT_MAX_MS, this.reconnectMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, delay);
+  }
+
+  private send(payload: CommandAck | CommandResult | Record<string, unknown>): void {
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify(payload));
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  private startHeartbeat(): void {
+    this.clearHeartbeat();
+    const milliseconds = Math.max(5, this.heartbeatIntervalSeconds) * 1000;
+    this.heartbeatTimer = setInterval(() => {
+      this.send({ type: "heartbeat", presence_state: "idle" });
+    }, milliseconds);
+  }
+
+  private async handleMessage(raw: string): Promise<void> {
+    let message: any;
+    try {
+      message = JSON.parse(raw);
+    } catch {
+      return;
+    }
+
+    if (message?.type === "presence.ready") {
+      this.heartbeatIntervalSeconds = Number(message.heartbeat_interval_seconds || 20);
+      this.startHeartbeat();
+      this.onStatus("online");
+      this.send({ type: "heartbeat", presence_state: "idle" });
+      return;
+    }
+
+    if (message?.type !== "device.command" || !message.payload?.command_id) return;
+    const event = message as DeviceCommandEvent;
+
+    this.executionQueue = this.executionQueue.then(async () => {
+      if (this.socket?.readyState !== WebSocket.OPEN) return;
+
+      if (!event.payload.ack_required || event.payload.protocol_version !== 1) {
+        this.send({
+          type: "command.ack",
+          command_id: event.payload.command_id,
+          accepted: false,
+          note: "Unsupported command protocol.",
+        });
+        return;
+      }
+
+      this.send({
+        type: "command.ack",
+        command_id: event.payload.command_id,
+        accepted: true,
+        note: "Windows Companion V1 accepted command for local policy evaluation.",
+      });
+
+      // The server grants a single execution lease by returning command.state execute=true.
+      // Actual execution is deferred until that state message arrives.
+      const lease = await this.waitForExecutionLease(event.payload.command_id);
+      if (!lease) return;
+
+      const result = await executeDeviceAction(event);
+      this.send({
+        type: "command.result",
+        command_id: event.payload.command_id,
+        outcome: result.outcome,
+        result: result.result,
+        verification: result.verification,
+        error_message: result.errorMessage,
+      });
+    }).catch((error) => {
+      this.onStatus("error", error instanceof Error ? error.message : "Command queue failed.");
+    });
+  }
+
+  private waitForExecutionLease(commandId: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const socket = this.socket;
+      if (!socket) return resolve(false);
+
+      const timeout = setTimeout(() => {
+        socket.off("message", listener);
+        resolve(false);
+      }, 10_000);
+
+      const listener = (raw: WebSocket.RawData) => {
+        try {
+          const message = JSON.parse(raw.toString());
+          if (message?.type === "command.state" && message.command_id === commandId) {
+            clearTimeout(timeout);
+            socket.off("message", listener);
+            resolve(message.status === "acknowledged" && message.execute === true);
+          }
+        } catch {
+          // Ignore unrelated malformed frames here; main handler owns diagnostics.
+        }
+      };
+      socket.on("message", listener);
+    });
+  }
+}

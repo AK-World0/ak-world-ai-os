@@ -32,7 +32,12 @@
     "staging:down": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml down",
     "staging:logs": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml logs -f --tail=200",
     "staging:smoke": "python scripts/smoke_staging.py",
-    "staging:backup": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml --profile maintenance run --rm backup"
+    "staging:backup": "docker compose --env-file .env.staging -f infra/docker-compose.staging.yml --profile maintenance run --rm backup",
+    "windows:typecheck": "npm --workspace @ak-world/windows-companion run typecheck",
+    "windows:test": "npm --workspace @ak-world/windows-companion run test",
+    "windows:build": "npm --workspace @ak-world/windows-companion run build",
+    "windows:quality": "npm run windows:typecheck && npm run windows:test",
+    "windows:dist": "npm --workspace @ak-world/windows-companion run dist"
   },
   "engines": {
     "node": ">=20"

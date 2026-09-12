@@ -1,0 +1,16 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+contextBridge.exposeInMainWorld("akCompanion", {
+  getSnapshot: () => ipcRenderer.invoke("companion:get-snapshot"),
+  claimPairing: (pairingToken: string) =>
+    ipcRenderer.invoke("companion:claim-pairing", pairingToken),
+  disconnect: () => ipcRenderer.invoke("companion:disconnect"),
+  setAutostart: (enabled: boolean) =>
+    ipcRenderer.invoke("companion:set-autostart", enabled),
+  showApp: () => ipcRenderer.invoke("companion:show"),
+  onSnapshot: (listener: (snapshot: unknown) => void) => {
+    const handler = (_event: unknown, snapshot: unknown) => listener(snapshot);
+    ipcRenderer.on("companion:snapshot", handler);
+    return () => ipcRenderer.removeListener("companion:snapshot", handler);
+  },
+});
