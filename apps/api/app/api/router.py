@@ -70,3 +70,8 @@ from app.api.routes import devices as executive_devices_routes
 
 api_router.include_router(executive_devices_routes.router)
 api_router.include_router(executive_devices_routes.public_router)
+
+# Executive Companion realtime / presence gateway
+from app.api.routes import device_realtime as executive_device_realtime_routes
+
+api_router.include_router(executive_device_realtime_routes.router)
