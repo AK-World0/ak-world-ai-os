@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AK World Executive Companion</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div class="brand-mark">AK</div>
+      <div>
+        <p class="eyebrow">AK WORLD</p>
+        <h1>Executive Companion</h1>
+      </div>
+      <span id="status-pill" class="pill">Loading</span>
+    </header>
+
+    <section class="hero">
+      <div class="orb">
+        <div class="orb-core"></div>
+      </div>
+      <p class="hero-title">Your secure Windows presence</p>
+      <p class="muted">Paired to AK World Cloud Brain with governed device actions.</p>
+    </section>
+
+    <section id="pairing-card" class="card">
+      <h2>Pair this Windows PC</h2>
+      <p class="muted">Create a pairing token from the Owner Control Center, then paste it here.</p>
+      <label for="pairing-token">Pairing token</label>
+      <input id="pairing-token" type="password" autocomplete="off" spellcheck="false"
+             placeholder="pair_…" />
+      <button id="pair-button" class="primary">Securely pair device</button>
+    </section>
+
+    <section id="device-card" class="card hidden">
+      <div class="row">
+        <div>
+          <span class="label">Device</span>
+          <strong id="device-id">—</strong>
+        </div>
+        <div>
+          <span class="label">Credential</span>
+          <strong id="secret-prefix">—</strong>
+        </div>
+      </div>
+
+      <div class="setting">
+        <div>
+          <strong>Start with Windows</strong>
+          <p class="muted">Keep the Companion available in the background.</p>
+        </div>
+        <label class="switch">
+          <input id="autostart" type="checkbox" />
+          <span></span>
+        </label>
+      </div>
+
+      <button id="disconnect-button" class="secondary">Unpair this device</button>
+    </section>
+
+    <section class="card compact">
+      <div class="row">
+        <div>
+          <span class="label">Cloud endpoint</span>
+          <strong id="api-base">—</strong>
+        </div>
+      </div>
+      <p id="error" class="error hidden"></p>
+    </section>
+
+    <footer>
+      <span>Secure credential stays encrypted on this PC.</span>
+      <span>V1</span>
+    </footer>
+  </main>
+  <script src="./renderer.js"></script>
+</body>
+</html>
