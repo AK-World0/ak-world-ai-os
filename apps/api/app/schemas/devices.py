@@ -96,3 +96,13 @@ class DeviceCredentialRotated(BaseModel):
     device_id: str
     device_secret: str
     secret_prefix: str
+
+
+class DevicePresenceRead(BaseModel):
+    device_id: str
+    connection_state: str
+    presence_state: str
+    active_sessions: int
+    last_seen_at: datetime | None
+    heartbeat_interval_seconds: int
+    stale_after_seconds: int

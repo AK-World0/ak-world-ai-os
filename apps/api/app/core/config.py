@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     queue_prefix: str = "ak-world-ai-os"
     default_queue: str = "default"
+    device_realtime_enabled: bool = True
+    device_realtime_heartbeat_seconds: int = Field(default=20, ge=5, le=120)
+    device_realtime_stale_seconds: int = Field(default=60, ge=15, le=600)
+    device_realtime_max_message_bytes: int = Field(default=16384, ge=1024, le=131072)
     worker_poll_seconds: float = 1.0
     worker_heartbeat_seconds: int = 10
     worker_stale_seconds: int = 45
@@ -480,6 +484,8 @@ class Settings(BaseSettings):
                 raise ValueError("Selected AI primary text provider requires explicit positive input/output pricing rates")
         if self.openai_enabled and (not self.openai_api_key or not self.openai_model or not self.openai_free_model):
             raise ValueError("OPENAI_ENABLED requires OPENAI_API_KEY, OPENAI_MODEL and OPENAI_FREE_MODEL")
+        if self.device_realtime_stale_seconds < self.device_realtime_heartbeat_seconds * 2:
+            raise ValueError("DEVICE_REALTIME_STALE_SECONDS must be at least twice the heartbeat interval")
         if self.astra_realtime_enabled:
             if not self.openai_enabled or not self.openai_api_key:
                 raise ValueError("ASTRA_REALTIME_ENABLED requires OPENAI_ENABLED and OPENAI_API_KEY")
