@@ -9,13 +9,20 @@ from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import ExecutiveDevice
-from app.schemas.devices import DevicePresenceRead
+from app.schemas.devices import DeviceCommandAckMessage, DeviceCommandResultMessage, DevicePresenceRead
+from app.services.device_commands import (
+    acknowledge_device_command,
+    dispatch_pending_device_commands,
+    expire_active_device_commands,
+    record_device_command_result,
+)
 from app.services.device_realtime import (
     DevicePresenceBroker,
     DeviceRealtimeAuthError,
@@ -53,11 +60,13 @@ async def _forward_device_events(
     tenant_id: str,
     device_id: str,
     send_lock: asyncio.Lock,
+    ready_event: asyncio.Event,
 ) -> None:
     pubsub = broker.open_pubsub()
     channel = broker.event_channel(tenant_id, device_id)
     try:
         await asyncio.to_thread(pubsub.subscribe, channel)
+        ready_event.set()
         while True:
             message = await asyncio.to_thread(
                 pubsub.get_message,
@@ -135,6 +144,7 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
         return
 
     await websocket.accept()
+    forward_ready = asyncio.Event()
     forward_task = asyncio.create_task(
         _forward_device_events(
             websocket,
@@ -142,8 +152,18 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
             tenant_id=auth.tenant_id,
             device_id=auth.device_id,
             send_lock=send_lock,
+            ready_event=forward_ready,
         )
     )
+    try:
+        await asyncio.wait_for(forward_ready.wait(), timeout=2)
+    except TimeoutError:
+        forward_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await forward_task
+        await websocket.close(code=1013, reason="Could not subscribe device event channel")
+        return
+
     last_db_touch = monotonic()
 
     await _send_json(
@@ -162,6 +182,15 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
             "server_time": datetime.now(UTC).isoformat(),
         },
     )
+
+    with SessionLocal() as db:
+        dispatch_pending_device_commands(
+            db,
+            tenant_id=auth.tenant_id,
+            device_id=auth.device_id,
+            broker=broker,
+        )
+        db.commit()
 
     try:
         while True:
@@ -196,7 +225,14 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                 continue
 
             message_type = str(message.get("type") or "").strip().lower()
-            if message_type not in {"heartbeat", "presence.update", "pong", "disconnect"}:
+            if message_type not in {
+                "heartbeat",
+                "presence.update",
+                "pong",
+                "disconnect",
+                "command.ack",
+                "command.result",
+            }:
                 await _send_json(
                     websocket,
                     send_lock,
@@ -230,6 +266,131 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                     await websocket.close(code=1000, reason="Device disconnected")
                 break
 
+            if message_type == "command.ack":
+                try:
+                    command_message = DeviceCommandAckMessage.model_validate(message)
+                    with SessionLocal() as db:
+                        command, execution_granted = acknowledge_device_command(
+                            db,
+                            tenant_id=auth.tenant_id,
+                            device_id=auth.device_id,
+                            command_id=command_message.command_id,
+                            session_id=session_id,
+                            accepted=command_message.accepted,
+                            note=command_message.note,
+                        )
+                        db.commit()
+                        command_status = command.status
+                except ValidationError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_command_ack",
+                            "message": "Invalid command acknowledgement payload",
+                        },
+                    )
+                    continue
+                except LookupError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "command_not_found",
+                            "message": "Device command was not found for this device",
+                        },
+                    )
+                    continue
+                except ValueError as exc:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_command_state",
+                            "message": str(exc),
+                        },
+                    )
+                    continue
+
+                await _send_json(
+                    websocket,
+                    send_lock,
+                    {
+                        "type": "command.state",
+                        "command_id": command_message.command_id,
+                        "status": command_status,
+                        "execute": execution_granted,
+                        "server_time": datetime.now(UTC).isoformat(),
+                    },
+                )
+                continue
+
+            if message_type == "command.result":
+                try:
+                    result_message = DeviceCommandResultMessage.model_validate(message)
+                    with SessionLocal() as db:
+                        command = record_device_command_result(
+                            db,
+                            tenant_id=auth.tenant_id,
+                            device_id=auth.device_id,
+                            command_id=result_message.command_id,
+                            session_id=session_id,
+                            outcome=result_message.outcome,
+                            result=result_message.result,
+                            verification=result_message.verification,
+                            error_message=result_message.error_message,
+                        )
+                        db.commit()
+                        command_status = command.status
+                except ValidationError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_command_result",
+                            "message": "Invalid command result payload",
+                        },
+                    )
+                    continue
+                except LookupError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "command_not_found",
+                            "message": "Device command was not found for this device",
+                        },
+                    )
+                    continue
+                except ValueError as exc:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_command_state",
+                            "message": str(exc),
+                        },
+                    )
+                    continue
+
+                await _send_json(
+                    websocket,
+                    send_lock,
+                    {
+                        "type": "command.state",
+                        "command_id": result_message.command_id,
+                        "status": command_status,
+                        "server_time": datetime.now(UTC).isoformat(),
+                    },
+                )
+                continue
+
             if message_type in {"heartbeat", "presence.update"}:
                 try:
                     presence_state = normalize_presence_state(message.get("presence_state"))
@@ -252,6 +413,21 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                 session_id=session_id,
                 presence_state=presence_state,
             )
+
+            with SessionLocal() as db:
+                expired = expire_active_device_commands(
+                    db,
+                    tenant_id=auth.tenant_id,
+                    device_id=auth.device_id,
+                )
+                dispatched = dispatch_pending_device_commands(
+                    db,
+                    tenant_id=auth.tenant_id,
+                    device_id=auth.device_id,
+                    broker=broker,
+                )
+                if expired or dispatched:
+                    db.commit()
 
             if monotonic() - last_db_touch >= min(60, settings.device_realtime_stale_seconds // 2):
                 with SessionLocal() as db:

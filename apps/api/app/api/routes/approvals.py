@@ -7,11 +7,11 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
-from app.models import ApprovalRequest, JobRun
-from app.services.job_runtime import append_job_event
+from app.models import ApprovalRequest, DeviceCommand, JobRun
 from app.schemas.governance import ApprovalCreate, ApprovalDecision, ApprovalRead
 from app.services.audit import record_audit_event
-
+from app.services.device_commands import attempt_dispatch_device_command
+from app.services.job_runtime import append_job_event
 
 router = APIRouter(prefix="/workspaces/{workspace}/approvals", tags=["approvals"])
 
@@ -98,7 +98,19 @@ def decide_approval(
     if item is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found")
     if item.status != "pending":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval request is already resolved")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Approval request is already resolved",
+        )
+    if (
+        item.required_permission
+        and not access.user.is_platform_admin
+        and item.required_permission not in access.permission_codes
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Approval requires permission: {item.required_permission}",
+        )
 
     item.status = payload.decision
     item.resolved_by_user_id = access.user.id
@@ -115,11 +127,57 @@ def decide_approval(
             job.status = "queued"
             job.next_run_at = datetime.now(UTC)
             job.last_enqueued_at = None
-            append_job_event(db, job, event_type="approval_granted", message="Human approval granted; job released to queue.")
+            append_job_event(
+                db,
+                job,
+                event_type="approval_granted",
+                message="Human approval granted; job released to queue.",
+            )
         elif payload.decision == "rejected" and job.status == "waiting_approval":
             job.status = "cancelled"
             job.completed_at = datetime.now(UTC)
-            append_job_event(db, job, event_type="approval_rejected", level="warning", message="Human approval rejected; job cancelled.")
+            append_job_event(
+                db,
+                job,
+                event_type="approval_rejected",
+                level="warning",
+                message="Human approval rejected; job cancelled.",
+            )
+
+    linked_commands = db.scalars(
+        select(DeviceCommand).where(
+            DeviceCommand.tenant_id == access.membership.tenant_id,
+            DeviceCommand.approval_request_id == item.id,
+        )
+    ).all()
+    for command in linked_commands:
+        if payload.decision == "approved" and command.status == "waiting_approval":
+            command.status = "queued"
+            command.error_message = None
+            record_audit_event(
+                db,
+                tenant_id=access.membership.tenant_id,
+                actor_user_id=access.user.id,
+                action="device.command.approval_granted",
+                resource_type="device_command",
+                resource_id=command.id,
+                metadata={"approval_request_id": item.id},
+            )
+        elif payload.decision == "rejected" and command.status == "waiting_approval":
+            command.status = "cancelled"
+            command.completed_at = datetime.now(UTC)
+            command.error_message = "Human approval rejected."
+            record_audit_event(
+                db,
+                tenant_id=access.membership.tenant_id,
+                actor_user_id=access.user.id,
+                action="device.command.approval_rejected",
+                resource_type="device_command",
+                resource_id=command.id,
+                outcome="warning",
+                metadata={"approval_request_id": item.id},
+            )
+
     record_audit_event(
         db,
         tenant_id=access.membership.tenant_id,
@@ -127,8 +185,19 @@ def decide_approval(
         action=f"approval.{payload.decision}",
         resource_type="approval",
         resource_id=item.id,
-        metadata={"note": payload.note or "", "linked_job_ids": [job.id for job in linked_jobs]},
+        metadata={
+            "note": payload.note or "",
+            "linked_job_ids": [job.id for job in linked_jobs],
+            "linked_device_command_ids": [command.id for command in linked_commands],
+        },
     )
     db.commit()
+
+    for command in linked_commands:
+        if payload.decision == "approved" and command.status == "queued":
+            attempt_dispatch_device_command(db, command)
+    if linked_commands:
+        db.commit()
+
     db.refresh(item)
     return serialize_approval(item)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -106,3 +106,68 @@ class DevicePresenceRead(BaseModel):
     last_seen_at: datetime | None
     heartbeat_interval_seconds: int
     stale_after_seconds: int
+
+class DeviceActionCatalogItem(BaseModel):
+    action_type: str
+    capability: str
+    risk_level: str
+    approval_required: bool
+    description: str
+
+
+class DeviceCommandCreate(BaseModel):
+    action_type: str = Field(min_length=3, max_length=140)
+    idempotency_key: str = Field(min_length=8, max_length=180)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    timeout_seconds: int = Field(default=120, ge=5, le=3600)
+    requested_by_agent_id: str | None = Field(default=None, max_length=120)
+    correlation_id: str | None = Field(default=None, max_length=120)
+
+
+class DeviceCommandCancel(BaseModel):
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class DeviceCommandRead(BaseModel):
+    id: str
+    device_id: str
+    requested_by_user_id: str | None
+    requested_by_agent_id: str | None
+    action_type: str
+    capability: str
+    risk_level: str
+    status: str
+    idempotency_key: str
+    correlation_id: str | None
+    approval_required: bool
+    approval_request_id: str | None
+    timeout_seconds: int
+    expires_at: datetime
+    dispatch_attempts: int
+    dispatched_at: datetime | None
+    last_dispatched_at: datetime | None
+    acknowledged_at: datetime | None
+    execution_session_id: str | None
+    completed_at: datetime | None
+    payload: dict[str, Any]
+    result: dict[str, Any]
+    verification: dict[str, Any]
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DeviceCommandAckMessage(BaseModel):
+    type: Literal["command.ack"]
+    command_id: str = Field(min_length=1, max_length=36)
+    accepted: bool = True
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class DeviceCommandResultMessage(BaseModel):
+    type: Literal["command.result"]
+    command_id: str = Field(min_length=1, max_length=36)
+    outcome: Literal["success", "failed", "cancelled"]
+    result: dict[str, Any] = Field(default_factory=dict)
+    verification: dict[str, Any] = Field(default_factory=dict)
+    error_message: str | None = Field(default=None, max_length=2000)

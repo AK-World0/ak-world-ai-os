@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -11,7 +12,6 @@ from app.services.entitlements import ensure_plan_catalog, ensure_tenant_subscri
 from app.services.integrations import ensure_provider_catalog
 from app.services.operating_team import ensure_ak_world_operating_team
 from app.services.prompt_templates import ensure_prompt_template_catalog
-
 
 PERMISSIONS: dict[str, str] = {
     "workspace.view": "View a tenant workspace and its core context.",
@@ -47,13 +47,17 @@ PERMISSIONS: dict[str, str] = {
     "cx.view": "View customer identities, support cases, SLA state, escalations and customer history.",
     "cx.manage": "Create and update governed customer-experience records, cases and escalation state.",
     "inbox.view": "View tenant-scoped channels, conversations, messages and reply drafts.",
-    "inbox.manage": "Create and update internal inbox records and governed reply drafts without external delivery.",
+    "inbox.manage": (
+        "Create and update internal inbox records and governed reply drafts without external delivery."
+    ),
     "prompts.view": "View tenant-scoped built-in and custom prompt templates.",
     "prompts.manage": "Create, update and remove custom tenant-scoped prompt templates.",
     "devices.view": "View trusted Executive Companion devices, pairing state and capability grants.",
     "devices.pair": "Create one-time secure Executive Companion pairing sessions.",
     "devices.manage": "Revoke devices and rotate trusted device credentials.",
     "devices.capabilities.manage": "Manage per-device capability grants and approval requirements.",
+    "devices.commands.view": "View governed Executive Companion device commands and execution evidence.",
+    "devices.commands.manage": "Create and cancel governed Executive Companion device commands.",
 }
 
 ROLE_PERMISSION_CODES: dict[str, set[str]] = {

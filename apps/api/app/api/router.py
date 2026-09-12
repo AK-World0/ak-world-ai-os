@@ -1,32 +1,35 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
-    ai,
     agents,
+    ai,
     approvals,
     astra,
-    billing,
-    builders,
     audit,
     auth,
+    billing,
     brain,
+    builders,
     command_center,
     commercial_admin,
-    customer_experience,
     core_runtime,
+    customer_experience,
     developer_api,
     health,
     integrations,
     intelligence,
+    jobs,
     marketing_runtime,
     media_runtime,
-    jobs,
     projects,
     prompt_templates,
     revenue,
     workforce,
     workspaces,
 )
+from app.api.routes import device_commands as executive_device_command_routes
+from app.api.routes import device_realtime as executive_device_realtime_routes
+from app.api.routes import devices as executive_devices_routes
 
 api_router = APIRouter()
 api_router.include_router(health.router)
@@ -66,12 +69,14 @@ api_router.include_router(developer_api.router)
 api_router.include_router(developer_api.public_router)
 
 # Executive Companion device foundation
-from app.api.routes import devices as executive_devices_routes
 
 api_router.include_router(executive_devices_routes.router)
 api_router.include_router(executive_devices_routes.public_router)
 
 # Executive Companion realtime / presence gateway
-from app.api.routes import device_realtime as executive_device_realtime_routes
 
 api_router.include_router(executive_device_realtime_routes.router)
+
+# Executive Companion governed device command / action broker
+
+api_router.include_router(executive_device_command_routes.router)
