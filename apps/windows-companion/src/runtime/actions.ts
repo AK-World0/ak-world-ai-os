@@ -51,6 +51,12 @@ async function executeAppLaunch(payload: Record<string, unknown>): Promise<Actio
     detached: true,
     stdio: "ignore",
   });
+
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+
   child.unref();
   return {
     outcome: "success",
