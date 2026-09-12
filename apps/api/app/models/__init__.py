@@ -1,3 +1,8 @@
+from app.models.access import Membership, Permission, Role, Tenant, User, role_permissions
+from app.models.ai import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger
+from app.models.astra import AstraAttachment, AstraGuestUsage, AstraSsoTicket, AstraUserMemory
+from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
+from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
 from app.models.commercial import (
     ExternalIdentity,
     FraudRiskEvent,
@@ -6,24 +11,13 @@ from app.models.commercial import (
     PlatformSetting,
     SettlementTransfer,
 )
-from app.models.billing import PlanEntitlement, SubscriptionEvent, SubscriptionPlan, TenantSubscription
-from app.models.astra import AstraAttachment, AstraGuestUsage, AstraSsoTicket, AstraUserMemory
-from app.models.builders import BuilderArtifact, BuilderProject, BuilderRevision
-from app.models.marketing_runtime import CreativeAsset, MarketingCampaign, MarketingContentItem, SocialPublishRequest
-from app.models.media_runtime import MediaArtifact, MediaProductionPackage, MediaProject, MediaRenderRequest
-from app.models.integrations import (
-    IntegrationAttachmentMetadata,
-    IntegrationConnection,
-    IntegrationCredential,
-    IntegrationHealthCheck,
-    IntegrationOAuthSession,
-    IntegrationProvider,
-    IntegrationSyncRun,
-    IntegrationWebhookEndpoint,
-    IntegrationWebhookReceipt,
-    CalendarEventMirror,
-    IntegrationRoutingRule,
-    IntegrationRouteDecision,
+from app.models.core_runtime import (
+    CompanyActionRequest,
+    CompanyOperatingCycle,
+    CoreCommunicationRequest,
+    CoreRuntimeArtifact,
+    FinancePaymentRequest,
+    FinanceRecord,
 )
 from app.models.customer_experience import (
     AIReplyDraft,
@@ -35,8 +29,36 @@ from app.models.customer_experience import (
     CustomerMessage,
     SupportCase,
 )
-from app.models.ai import AIExecution, AIModelCatalog, AIProvider, AIRoutePolicy, AIUsageLedger
 from app.models.developer_api import DeveloperAPIKey, DeveloperAPIRequest
+from app.models.devices import (
+    DeviceCapabilityGrant,
+    DeviceCommand,
+    DeviceCredential,
+    DevicePairingSession,
+    ExecutiveDevice,
+)
+from app.models.governance import (
+    ApprovalRequest,
+    AuditEvent,
+    JobRun,
+    JobRunEvent,
+    JobSchedule,
+    WorkerHeartbeat,
+)
+from app.models.integrations import (
+    CalendarEventMirror,
+    IntegrationAttachmentMetadata,
+    IntegrationConnection,
+    IntegrationCredential,
+    IntegrationHealthCheck,
+    IntegrationOAuthSession,
+    IntegrationProvider,
+    IntegrationRouteDecision,
+    IntegrationRoutingRule,
+    IntegrationSyncRun,
+    IntegrationWebhookEndpoint,
+    IntegrationWebhookReceipt,
+)
 from app.models.intelligence import (
     AIWorkspaceConversation,
     AIWorkspaceMessage,
@@ -45,15 +67,6 @@ from app.models.intelligence import (
     ResearchCitation,
     ResearchSession,
     ResearchSource,
-)
-from app.models.access import Membership, Permission, Role, Tenant, User, role_permissions
-from app.models.governance import (
-    ApprovalRequest,
-    AuditEvent,
-    JobRun,
-    JobRunEvent,
-    JobSchedule,
-    WorkerHeartbeat,
 )
 from app.models.knowledge import (
     KnowledgeChunk,
@@ -64,6 +77,13 @@ from app.models.knowledge import (
     KnowledgeRetrieval,
     KnowledgeSource,
 )
+from app.models.marketing_runtime import (
+    CreativeAsset,
+    MarketingCampaign,
+    MarketingContentItem,
+    SocialPublishRequest,
+)
+from app.models.media_runtime import MediaArtifact, MediaProductionPackage, MediaProject, MediaRenderRequest
 from app.models.projects import Project, WorkTask
 from app.models.prompt_templates import PromptTemplate
 from app.models.revenue import (
@@ -78,15 +98,6 @@ from app.models.revenue import (
     RevenueSignal,
 )
 from app.models.workforce import AIEmployee, Department, HumanEmployee, OrganizationRelation, WorkHandoff
-
-from app.models.core_runtime import (
-    CompanyActionRequest,
-    CompanyOperatingCycle,
-    CoreCommunicationRequest,
-    CoreRuntimeArtifact,
-    FinancePaymentRequest,
-    FinanceRecord,
-)
 
 __all__ = [
     "ExternalIdentity",
@@ -186,17 +197,13 @@ __all__ = [
     "WorkerHeartbeat",
     "WorkHandoff",
     "WorkTask",
+    "CalendarEventMirror",
+    "IntegrationRouteDecision",
+    "IntegrationRoutingRule",
+    "DeviceCapabilityGrant",
+    "DeviceCommand",
+    "DeviceCredential",
+    "DevicePairingSession",
+    "ExecutiveDevice",
     "role_permissions",
 ]
-
-# Executive Companion device foundation
-from app.models.devices import DeviceCapabilityGrant, DeviceCredential, DevicePairingSession, ExecutiveDevice
-
-__all__.extend(
-    [
-        "DeviceCapabilityGrant",
-        "DeviceCredential",
-        "DevicePairingSession",
-        "ExecutiveDevice",
-    ]
-)
