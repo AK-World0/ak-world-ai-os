@@ -207,3 +207,9 @@ __all__ = [
     "ExecutiveDevice",
     "role_permissions",
 ]
+
+from app.models.notifications import (
+    NotificationDelivery,
+    NotificationEscalationRule,
+    OperatingNotification,
+)
