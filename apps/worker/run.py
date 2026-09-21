@@ -22,6 +22,7 @@ from app.services.job_runtime import (  # noqa: E402
     upsert_worker_heartbeat,
 )
 from app.services.queue_broker import RedisQueueBroker  # noqa: E402
+from app.services.notifications import process_due_notifications  # noqa: E402
 from app.services.astra_attachments import cleanup_expired_astra_attachments  # noqa: E402
 
 
@@ -38,6 +39,7 @@ def main() -> None:
             with SessionLocal() as db:
                 materialize_due_schedules(db)
                 promote_due_jobs(db)
+                process_due_notifications(db)
                 if time.monotonic() - last_attachment_cleanup >= 60:
                     deleted = cleanup_expired_astra_attachments(db)
                     if deleted:

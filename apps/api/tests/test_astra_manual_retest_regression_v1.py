@@ -256,6 +256,7 @@ class _BuilderFakeDB:
             id="provider-test",
             provider_key="agentrouter-adapter",
             status="active",
+            provider_metadata={},
         )
 
         runtime_circuit = (

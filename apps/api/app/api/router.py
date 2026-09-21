@@ -31,6 +31,8 @@ from app.api.routes import device_commands as executive_device_command_routes
 from app.api.routes import device_realtime as executive_device_realtime_routes
 from app.api.routes import devices as executive_devices_routes
 
+from app.api.routes import notifications as notification_routes
+
 api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
@@ -80,3 +82,4 @@ api_router.include_router(executive_device_realtime_routes.router)
 # Executive Companion governed device command / action broker
 
 api_router.include_router(executive_device_command_routes.router)
+api_router.include_router(notification_routes.router)
