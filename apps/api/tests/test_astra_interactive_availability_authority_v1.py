@@ -32,6 +32,10 @@ def test_fast_uses_current_agentrouter_fallback_chain() -> None:
             "agentrouter-adapter",
             "claude-opus-5",
         ),
+        (
+            "bluesminds-adapter",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        ),
     ]
 
 
@@ -58,6 +62,10 @@ def test_smart_uses_current_agentrouter_fallback_chain() -> None:
         (
             "agentrouter-adapter",
             "claude-opus-5",
+        ),
+        (
+            "bluesminds-adapter",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
         ),
     ]
 
