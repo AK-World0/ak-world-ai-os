@@ -171,3 +171,11 @@ class DeviceCommandResultMessage(BaseModel):
     result: dict[str, Any] = Field(default_factory=dict)
     verification: dict[str, Any] = Field(default_factory=dict)
     error_message: str | None = Field(default=None, max_length=2000)
+
+class DeviceNotificationAckMessage(BaseModel):
+    type: Literal["notification.ack"]
+    delivery_id: str
+    notification_id: str
+    displayed: bool = True
+    note: str | None = None
+    protocol_version: Literal[1] = 1

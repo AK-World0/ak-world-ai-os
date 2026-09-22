@@ -16,12 +16,21 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.dependencies import DbSession, WorkspaceAccess, require_permission
 from app.models import ExecutiveDevice
-from app.schemas.devices import DeviceCommandAckMessage, DeviceCommandResultMessage, DevicePresenceRead
+from app.schemas.devices import (
+    DeviceCommandAckMessage,
+    DeviceCommandResultMessage,
+    DeviceNotificationAckMessage,
+    DevicePresenceRead,
+)
 from app.services.device_commands import (
     acknowledge_device_command,
     dispatch_pending_device_commands,
     expire_active_device_commands,
     record_device_command_result,
+)
+from app.services.notification_device_delivery import (
+    acknowledge_notification_delivery,
+    dispatch_pending_notification_deliveries,
 )
 from app.services.device_realtime import (
     DevicePresenceBroker,
@@ -190,6 +199,12 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
             device_id=auth.device_id,
             broker=broker,
         )
+        dispatch_pending_notification_deliveries(
+            db,
+            tenant_id=auth.tenant_id,
+            device_id=auth.device_id,
+            broker=broker,
+        )
         db.commit()
 
     try:
@@ -232,6 +247,7 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                 "disconnect",
                 "command.ack",
                 "command.result",
+                "notification.ack",
             }:
                 await _send_json(
                     websocket,
@@ -265,6 +281,69 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                 with suppress(Exception):
                     await websocket.close(code=1000, reason="Device disconnected")
                 break
+
+            if message_type == "notification.ack":
+                try:
+                    notification_message = DeviceNotificationAckMessage.model_validate(message)
+                    with SessionLocal() as db:
+                        delivery = acknowledge_notification_delivery(
+                            db,
+                            tenant_id=auth.tenant_id,
+                            device_id=auth.device_id,
+                            delivery_id=notification_message.delivery_id,
+                            notification_id=notification_message.notification_id,
+                            session_id=session_id,
+                            displayed=notification_message.displayed,
+                            note=notification_message.note,
+                        )
+                        db.commit()
+                        delivery_status = delivery.status
+                except ValidationError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_notification_ack",
+                            "message": "Invalid notification acknowledgement payload",
+                        },
+                    )
+                    continue
+                except LookupError:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "notification_delivery_not_found",
+                            "message": "Notification delivery was not found for this device",
+                        },
+                    )
+                    continue
+                except ValueError as exc:
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "type": "error",
+                            "code": "invalid_notification_delivery_state",
+                            "message": str(exc),
+                        },
+                    )
+                    continue
+
+                await _send_json(
+                    websocket,
+                    send_lock,
+                    {
+                        "type": "notification.state",
+                        "delivery_id": notification_message.delivery_id,
+                        "notification_id": notification_message.notification_id,
+                        "status": delivery_status,
+                        "server_time": datetime.now(UTC).isoformat(),
+                    },
+                )
+                continue
 
             if message_type == "command.ack":
                 try:
@@ -426,7 +505,13 @@ async def device_realtime_connect(websocket: WebSocket) -> None:
                     device_id=auth.device_id,
                     broker=broker,
                 )
-                if expired or dispatched:
+                notification_changes = dispatch_pending_notification_deliveries(
+                    db,
+                    tenant_id=auth.tenant_id,
+                    device_id=auth.device_id,
+                    broker=broker,
+                )
+                if expired or dispatched or notification_changes:
                     db.commit()
 
             if monotonic() - last_db_touch >= min(60, settings.device_realtime_stale_seconds // 2):
