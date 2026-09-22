@@ -50,6 +50,31 @@ export interface CommandAck {
   note?: string;
 }
 
+export interface DeviceNotificationEvent {
+  type: "notification.deliver";
+  payload: {
+    delivery_id: string;
+    notification_id: string;
+    category: string;
+    priority: "P1" | "P2" | "P3" | "P4";
+    title: string;
+    message: string;
+    escalation_stage: number;
+    created_at: string;
+    ack_required: true;
+    protocol_version: 1;
+  };
+}
+
+export interface NotificationAck {
+  type: "notification.ack";
+  delivery_id: string;
+  notification_id: string;
+  displayed: true;
+  note?: string;
+  protocol_version: 1;
+}
+
 export interface CommandResult {
   type: "command.result";
   command_id: string;

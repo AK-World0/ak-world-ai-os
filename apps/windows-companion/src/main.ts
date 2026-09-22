@@ -1,10 +1,11 @@
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, Tray } from "electron";
 import { claimPairing } from "./runtime/api";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
+import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
-import type { CompanionSnapshot, CompanionStatus, StoredIdentity } from "./runtime/types";
+import type { CompanionSnapshot, CompanionStatus, DeviceNotificationEvent, StoredIdentity } from "./runtime/types";
 
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -47,6 +48,22 @@ function setStatus(next: CompanionStatus, error?: string): void {
   publishSnapshot();
 }
 
+async function showExecutiveNotification(event: DeviceNotificationEvent): Promise<boolean> {
+  if (!Notification.isSupported()) return false;
+  const content = notificationDisplayText(event);
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    let timeout: NodeJS.Timeout;
+    const finish = (value: boolean) => { if (settled) return; settled = true; clearTimeout(timeout); resolve(value); };
+    const notification = new Notification({ title: content.title, body: content.body, silent: false });
+    timeout = setTimeout(() => finish(false), 5000);
+    notification.once("show", () => finish(true));
+    notification.once("failed", () => finish(false));
+    notification.on("click", () => { mainWindow?.show(); mainWindow?.focus(); });
+    try { notification.show(); } catch { finish(false); }
+  });
+}
+
 async function startRealtime(): Promise<void> {
   realtime?.stop();
   realtime = null;
@@ -59,7 +76,7 @@ async function startRealtime(): Promise<void> {
     setStatus("error", "Secure device credential is unavailable. Pair this device again.");
     return;
   }
-  realtime = new RealtimeClient(identity, secret, setStatus);
+  realtime = new RealtimeClient(identity, secret, setStatus, showExecutiveNotification);
   realtime.start();
 }
 
@@ -116,6 +133,7 @@ declare global {
 
 app.whenReady().then(async () => {
   app.setName(APP_NAME);
+  if (process.platform === "win32") app.setAppUserModelId("com.akworld.executivecompanion");
   identityStore = new IdentityStore(app.getPath("userData"));
   identity = await identityStore.loadIdentity();
 

@@ -5,11 +5,15 @@ import type {
   CommandResult,
   CompanionStatus,
   DeviceCommandEvent,
+  DeviceNotificationEvent,
+  NotificationAck,
   StoredIdentity,
 } from "./types";
 import { executeDeviceAction } from "./actions";
+import { parseDeviceNotificationEvent } from "./notifications";
 
 type StatusListener = (status: CompanionStatus, error?: string) => void;
+type NotificationListener = (event: DeviceNotificationEvent) => Promise<boolean> | boolean;
 
 export class RealtimeClient {
   private socket: WebSocket | null = null;
@@ -19,11 +23,13 @@ export class RealtimeClient {
   private stopped = true;
   private heartbeatIntervalSeconds = 20;
   private executionQueue: Promise<void> = Promise.resolve();
+  private readonly displayedNotificationIds = new Set<string>();
 
   constructor(
     private readonly identity: StoredIdentity,
     private readonly secret: string,
     private readonly onStatus: StatusListener,
+    private readonly onNotification: NotificationListener = async () => false,
   ) {}
 
   start(): void {
@@ -91,7 +97,7 @@ export class RealtimeClient {
     }, delay);
   }
 
-  private send(payload: CommandAck | CommandResult | Record<string, unknown>): void {
+  private send(payload: CommandAck | CommandResult | NotificationAck | Record<string, unknown>): void {
     if (this.socket?.readyState !== WebSocket.OPEN) return;
     this.socket.send(JSON.stringify(payload));
   }
@@ -122,6 +128,24 @@ export class RealtimeClient {
       this.startHeartbeat();
       this.onStatus("online");
       this.send({ type: "heartbeat", presence_state: "idle" });
+      return;
+    }
+
+    const notificationEvent = parseDeviceNotificationEvent(message);
+    if (notificationEvent) {
+      const deliveryId = notificationEvent.payload.delivery_id;
+      const sendAck = () => this.send({ type: "notification.ack", delivery_id: deliveryId, notification_id: notificationEvent.payload.notification_id, displayed: true, note: "Windows Executive Companion displayed the OS notification.", protocol_version: 1 });
+      if (this.displayedNotificationIds.has(deliveryId)) { sendAck(); return; }
+      let displayed = false;
+      try { displayed = await this.onNotification(notificationEvent); } catch { displayed = false; }
+      if (displayed) {
+        this.displayedNotificationIds.add(deliveryId);
+        if (this.displayedNotificationIds.size > 500) {
+          const oldest = this.displayedNotificationIds.values().next().value;
+          if (typeof oldest === "string") this.displayedNotificationIds.delete(oldest);
+        }
+        sendAck();
+      }
       return;
     }
 
