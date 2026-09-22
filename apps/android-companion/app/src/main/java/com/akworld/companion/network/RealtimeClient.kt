@@ -5,6 +5,7 @@ import com.akworld.companion.runtime.ActionExecutor
 import com.akworld.companion.runtime.CompanionConfig
 import com.akworld.companion.runtime.CompanionConnectionStatus
 import com.akworld.companion.runtime.CompanionState
+import com.akworld.companion.runtime.ExecutiveAlertNotifier
 import com.akworld.companion.security.StoredIdentity
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,6 +43,8 @@ class RealtimeClient(
     @Volatile
     private var reconnectMs = RECONNECT_MIN_MS
 
+    private val alertNotifier = ExecutiveAlertNotifier(context)
+    private val displayedNotificationIds = LinkedHashSet<String>()
     private var heartbeatFuture: ScheduledFuture<*>? = null
 
     fun start() {
@@ -117,6 +120,7 @@ class RealtimeClient(
                 startHeartbeat(heartbeatSeconds)
             }
 
+            "notification.deliver" -> handleNotification(message)
             "device.command" -> handleCommand(message)
             "command.state" -> handleCommandState(message)
 
@@ -127,6 +131,47 @@ class RealtimeClient(
                 )
             }
         }
+    }
+
+    private fun handleNotification(message: JSONObject) {
+        val payload = message.optJSONObject("payload") ?: return
+        val deliveryId = payload.optString("delivery_id").trim()
+        val notificationId = payload.optString("notification_id").trim()
+
+        if (deliveryId.isBlank() || notificationId.isBlank()) return
+
+        fun acknowledgeDisplayed() {
+            send(
+                JSONObject()
+                    .put("type", "notification.ack")
+                    .put("delivery_id", deliveryId)
+                    .put("notification_id", notificationId)
+                    .put("displayed", true)
+                    .put("note", "Android Executive Companion posted the visible local alert.")
+                    .put("protocol_version", 1),
+            )
+        }
+
+        if (displayedNotificationIds.contains(deliveryId)) {
+            acknowledgeDisplayed()
+            return
+        }
+
+        val shown = alertNotifier.show(message) ?: return
+        if (shown.deliveryId != deliveryId || shown.notificationId != notificationId) return
+
+        displayedNotificationIds.add(deliveryId)
+        while (displayedNotificationIds.size > MAX_DISPLAYED_NOTIFICATION_IDS) {
+            val iterator = displayedNotificationIds.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            } else {
+                break
+            }
+        }
+
+        acknowledgeDisplayed()
     }
 
     private fun handleCommand(message: JSONObject) {
@@ -240,5 +285,6 @@ class RealtimeClient(
     companion object {
         private const val RECONNECT_MIN_MS = 1_000L
         private const val RECONNECT_MAX_MS = 30_000L
+        private const val MAX_DISPLAYED_NOTIFICATION_IDS = 500
     }
 }
