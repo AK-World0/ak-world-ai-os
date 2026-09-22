@@ -173,6 +173,7 @@ def ensure_delivery(
         delivered_at=now if status == "delivered" else None,
         delivery_metadata={
             **(metadata or {}),
+            "stage": stage,
             "external_delivery": False,
         },
     )
@@ -350,7 +351,7 @@ def transition_notification(
             .where(
                 NotificationDelivery.tenant_id == item.tenant_id,
                 NotificationDelivery.notification_id == item.id,
-                NotificationDelivery.status == "pending",
+                NotificationDelivery.status.in_(("pending", "fanout")),
             )
             .values(
                 status="cancelled",
