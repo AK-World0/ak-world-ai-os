@@ -233,7 +233,35 @@ def execute_provider_backed_operating_review(
             "Quality mode requires more AI calls than AI_AGENT_MAX_CALLS_PER_RUN permits"
         )
 
+    # Preserve an already-valid external operating-agent route across catalog
+    # reconciliation. Unit tests intentionally pass db=None with the gateway
+    # mocked; production execution always supplies a real Session.
+    _preserve_external_route = False
+    _policy_before_refresh = None
+    _primary_model_id_before_refresh = None
+    _fallback_model_ids_before_refresh: list[str] = []
+    _capability_class_before_refresh = ""
+    if db is not None:
+        _policy_before_refresh, _model_before_refresh, _provider_before_refresh = select_route(
+            db,
+            tenant_id=tenant.id,
+            task_type="text.agent_operational_review",
+        )
+        _preserve_external_route = bool(_provider_before_refresh.external_execution)
+        if _preserve_external_route:
+            _primary_model_id_before_refresh = _model_before_refresh.id
+            _fallback_model_ids_before_refresh = list(
+                _policy_before_refresh.fallback_model_ids or []
+            )
+            _capability_class_before_refresh = _policy_before_refresh.capability_class
+
     ensure_ai_catalog(db, tenant)
+
+    if _preserve_external_route and _policy_before_refresh is not None:
+        _policy_before_refresh.primary_model_id = _primary_model_id_before_refresh
+        _policy_before_refresh.fallback_model_ids = _fallback_model_ids_before_refresh
+        _policy_before_refresh.capability_class = _capability_class_before_refresh
+        db.flush()
     prompt = build_operating_review_prompt(
         review_type=review_type,
         evidence=evidence,
