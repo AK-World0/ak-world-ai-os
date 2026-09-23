@@ -260,6 +260,8 @@ def acknowledge_notification_delivery(
     session_id: str,
     displayed: bool,
     note: str | None = None,
+    transport: str = "realtime",
+    external_delivery: bool = False,
 ) -> NotificationDelivery:
     if not displayed:
         raise ValueError("Notification delivery can only be acknowledged after visible display")
@@ -298,7 +300,8 @@ def acknowledge_notification_delivery(
         "displayed": True,
         "acknowledged_at": now.isoformat(),
         "ack_session_id": session_id,
-        "external_delivery": False,
+        "ack_transport": transport,
+        "external_delivery": external_delivery,
     }
 
     record_audit_event(
@@ -313,7 +316,8 @@ def acknowledge_notification_delivery(
             "device_id": device_id,
             "displayed": True,
             "session_id": session_id,
-            "external_delivery": False,
+            "transport": transport,
+            "external_delivery": external_delivery,
         },
     )
     return delivery

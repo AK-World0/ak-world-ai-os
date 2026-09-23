@@ -21,6 +21,7 @@ from app.services.job_runtime import (  # noqa: E402
     promote_due_jobs,
     upsert_worker_heartbeat,
 )
+from app.services.device_push import process_pending_push_fallbacks  # noqa: E402
 from app.services.queue_broker import RedisQueueBroker  # noqa: E402
 from app.services.notifications import process_due_notifications  # noqa: E402
 from app.services.astra_attachments import cleanup_expired_astra_attachments  # noqa: E402
@@ -39,6 +40,9 @@ def main() -> None:
             with SessionLocal() as db:
                 materialize_due_schedules(db)
                 promote_due_jobs(db)
+                push_changes = process_pending_push_fallbacks(db, settings=settings)
+                if push_changes:
+                    db.commit()
                 process_due_notifications(db)
                 if time.monotonic() - last_attachment_cleanup >= 60:
                     deleted = cleanup_expired_astra_attachments(db)

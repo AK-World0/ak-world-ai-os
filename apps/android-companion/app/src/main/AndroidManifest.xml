@@ -24,6 +24,14 @@
         </activity>
 
         <service
+            android:name=".push.ExecutiveFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".runtime.CompanionService"
             android:exported="false"
             android:foregroundServiceType="specialUse">

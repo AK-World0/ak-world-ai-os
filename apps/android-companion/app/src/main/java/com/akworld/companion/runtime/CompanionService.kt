@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.akworld.companion.network.RealtimeClient
+import com.akworld.companion.push.PushApi
 import com.akworld.companion.security.SecureIdentityStore
 
 class CompanionService : Service() {
@@ -45,6 +46,7 @@ class CompanionService : Service() {
             return START_NOT_STICKY
         }
 
+        PushApi.registerCurrentToken(this)
         if (realtime == null) {
             realtime = RealtimeClient(this, identity, secret).also { it.start() }
         }

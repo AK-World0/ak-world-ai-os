@@ -29,6 +29,7 @@ from app.api.routes import (
 )
 from app.api.routes import device_commands as executive_device_command_routes
 from app.api.routes import device_realtime as executive_device_realtime_routes
+from app.api.routes import device_push as executive_device_push_routes
 from app.api.routes import devices as executive_devices_routes
 
 from app.api.routes import notifications as notification_routes
@@ -78,6 +79,7 @@ api_router.include_router(executive_devices_routes.public_router)
 # Executive Companion realtime / presence gateway
 
 api_router.include_router(executive_device_realtime_routes.router)
+api_router.include_router(executive_device_push_routes.router)
 
 # Executive Companion governed device command / action broker
 
