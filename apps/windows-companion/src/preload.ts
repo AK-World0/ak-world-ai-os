@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("akCompanion", {
+  voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
+  voiceProfileUpdate: (payload: unknown) => ipcRenderer.invoke("companion:voice-profile-update", payload),
+  voiceTranscribe: (payload: unknown) => ipcRenderer.invoke("companion:voice-transcribe", payload),
+  voiceTurn: (payload: unknown) => ipcRenderer.invoke("companion:voice-turn", payload),
   getSnapshot: () => ipcRenderer.invoke("companion:get-snapshot"),
   claimPairing: (pairingToken: string) =>
     ipcRenderer.invoke("companion:claim-pairing", pairingToken),
