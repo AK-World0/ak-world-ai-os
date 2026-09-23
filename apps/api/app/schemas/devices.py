@@ -179,3 +179,23 @@ class DeviceNotificationAckMessage(BaseModel):
     displayed: bool = True
     note: str | None = None
     protocol_version: Literal[1] = 1
+
+class DevicePushRegister(BaseModel):
+    provider: Literal["fcm"] = "fcm"
+    token: str = Field(min_length=20, max_length=4096)
+    app_version: str | None = Field(default=None, max_length=80)
+
+
+class DevicePushRegistrationRead(BaseModel):
+    device_id: str
+    provider: Literal["fcm"]
+    token_hash_prefix: str
+    registered_at: datetime
+
+
+class DevicePushAck(BaseModel):
+    delivery_id: str = Field(min_length=1, max_length=36)
+    notification_id: str = Field(min_length=1, max_length=36)
+    displayed: bool = True
+    note: str | None = Field(default=None, max_length=280)
+    protocol_version: Literal[1] = 1

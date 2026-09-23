@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "815360133258",
+    "project_id": "ak-world-executive-companion",
+    "storage_bucket": "ak-world-executive-companion.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:815360133258:android:03f224928755618e550573",
+        "android_client_info": {
+          "package_name": "com.akworld.executivecompanion"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAhiakSOISw9NIZpye6y0daqe4r7Vlb39Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

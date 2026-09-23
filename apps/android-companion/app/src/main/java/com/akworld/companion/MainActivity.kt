@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.lifecycleScope
 import com.akworld.companion.network.PairingApi
+import com.akworld.companion.push.PushApi
 import com.akworld.companion.runtime.CompanionConnectionStatus
 import com.akworld.companion.runtime.CompanionService
 import com.akworld.companion.runtime.CompanionState
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (identity?.paired == true) {
+            PushApi.registerCurrentToken(this)
             startCompanionWithPermission()
         }
     }
@@ -93,6 +95,7 @@ class MainActivity : ComponentActivity() {
                 )
                 pairingToken = ""
                 identity = store.readIdentity()
+                PushApi.registerCurrentToken(this@MainActivity)
                 startCompanionWithPermission()
             } catch (error: Exception) {
                 CompanionState.update(

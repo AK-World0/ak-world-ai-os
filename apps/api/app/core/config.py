@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     device_realtime_heartbeat_seconds: int = Field(default=20, ge=5, le=120)
     device_realtime_stale_seconds: int = Field(default=60, ge=15, le=600)
     device_realtime_max_message_bytes: int = Field(default=16384, ge=1024, le=131072)
+    fcm_relay_enabled: bool = False
+    fcm_relay_url: str = ""
+    fcm_relay_hmac_file: str = "/run/secrets/ak_fcm_relay_hmac"
+    fcm_relay_timeout_seconds: int = Field(default=10, ge=2, le=30)
+    fcm_fallback_after_seconds: int = Field(default=30, ge=15, le=300)
     worker_poll_seconds: float = 1.0
     worker_heartbeat_seconds: int = 10
     worker_stale_seconds: int = 45

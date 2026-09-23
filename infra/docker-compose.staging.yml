@@ -14,6 +14,11 @@ x-api-environment: &api-environment
   DEVICE_REALTIME_HEARTBEAT_SECONDS: ${DEVICE_REALTIME_HEARTBEAT_SECONDS:-20}
   DEVICE_REALTIME_STALE_SECONDS: ${DEVICE_REALTIME_STALE_SECONDS:-60}
   DEVICE_REALTIME_MAX_MESSAGE_BYTES: ${DEVICE_REALTIME_MAX_MESSAGE_BYTES:-16384}
+  FCM_RELAY_ENABLED: ${FCM_RELAY_ENABLED:-false}
+  FCM_RELAY_URL: ${FCM_RELAY_URL:-}
+  FCM_RELAY_HMAC_FILE: ${FCM_RELAY_HMAC_FILE:-/run/secrets/ak_fcm_relay_hmac}
+  FCM_RELAY_TIMEOUT_SECONDS: ${FCM_RELAY_TIMEOUT_SECONDS:-10}
+  FCM_FALLBACK_AFTER_SECONDS: ${FCM_FALLBACK_AFTER_SECONDS:-30}
   JWT_SECRET: ${JWT_SECRET}
   INTEGRATION_SECRET_KEY: ${INTEGRATION_SECRET_KEY}
   CORS_ORIGINS: https://${AK_STAGING_HOST},https://${ASTRA_AI_HOST:-astraai.pro},https://www.${ASTRA_AI_HOST:-astraai.pro}
@@ -440,6 +445,8 @@ services:
     environment:
       <<: *api-environment
       API_WORKERS: ${API_WORKERS:-2}
+    secrets:
+      - ak_fcm_relay_hmac
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -466,6 +473,8 @@ services:
       <<: *api-environment
       WORKER_KEY: staging-worker-01
       WORKER_QUEUE: default
+    secrets:
+      - ak_fcm_relay_hmac
     depends_on:
       bootstrap:
         condition: service_completed_successfully
@@ -584,3 +593,7 @@ networks:
   frontend:
   backend:
     internal: true
+
+secrets:
+  ak_fcm_relay_hmac:
+    file: /root/ak-world-fcm-relay/hmac-secret
