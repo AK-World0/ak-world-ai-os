@@ -26,6 +26,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.akworld.companion.runtime.CompanionConnectionStatus
 import com.akworld.companion.security.StoredIdentity
+import com.akworld.companion.voice.VoiceExperience
 
 private val Deep = Color(0xFF07111F)
 private val Card = Color(0xFF0D1C2F)
@@ -144,9 +145,13 @@ fun CompanionScreen(
                     )
                 }
 
+                if (identity.paired) {
+                    VoiceExperience(identity = identity)
+                }
+
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Android V1: secure pairing, Keystore-protected credential, realtime presence, governed command lease, and allowlisted Settings launch. No raw shell, Accessibility automation, SMS, WhatsApp, camera, or microphone control.",
+                    "Android V1: secure pairing, Keystore-protected credential, realtime presence, governed command lease, and allowlisted Settings launch. No raw shell, Accessibility automation, SMS, WhatsApp, or camera control. Microphone is available only for user-started voice turns and is never captured in the background.",
                     color = Muted,
                     style = MaterialTheme.typography.bodySmall,
                 )

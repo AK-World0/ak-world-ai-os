@@ -5,6 +5,7 @@ import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
+import { deviceVoiceRequest } from "./runtime/voice";
 import type { CompanionSnapshot, CompanionStatus, DeviceNotificationEvent, StoredIdentity } from "./runtime/types";
 
 let mainWindow: BrowserWindow | null = null;
@@ -82,8 +83,8 @@ async function startRealtime(): Promise<void> {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 460,
-    height: 650,
+    width: 560,
+    height: 820,
     minWidth: 420,
     minHeight: 600,
     show: false,
@@ -169,6 +170,28 @@ app.whenReady().then(async () => {
     app.setLoginItemSettings({ openAtLogin: value });
     publishSnapshot();
     return snapshot();
+  });
+
+
+  ipcMain.handle("companion:voice-profile", async () => {
+    const secret = await identityStore.loadSecret();
+    if (!secret) throw new Error("Secure device credential is unavailable.");
+    return deviceVoiceRequest(identity, secret, "profile", "GET");
+  });
+  ipcMain.handle("companion:voice-profile-update", async (_event, payload: unknown) => {
+    const secret = await identityStore.loadSecret();
+    if (!secret) throw new Error("Secure device credential is unavailable.");
+    return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
+  });
+  ipcMain.handle("companion:voice-transcribe", async (_event, payload: unknown) => {
+    const secret = await identityStore.loadSecret();
+    if (!secret) throw new Error("Secure device credential is unavailable.");
+    return deviceVoiceRequest(identity, secret, "transcribe", "POST", payload);
+  });
+  ipcMain.handle("companion:voice-turn", async (_event, payload: unknown) => {
+    const secret = await identityStore.loadSecret();
+    if (!secret) throw new Error("Secure device credential is unavailable.");
+    return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
   });
 
   ipcMain.handle("companion:show", () => mainWindow?.show());

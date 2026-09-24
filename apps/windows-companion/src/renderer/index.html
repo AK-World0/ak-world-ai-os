@@ -7,6 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AK World Executive Companion</title>
   <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./voice.css" />
 </head>
 <body>
   <main class="shell">
@@ -78,5 +79,18 @@
     </footer>
   </main>
   <script src="./renderer.js"></script>
+
+  <section id="ak-voice-companion" class="voice-companion">
+    <div class="voice-avatar-wrap"><div class="voice-avatar idle" aria-label="Female Executive Companion avatar"></div></div>
+    <div class="voice-head"><h3>Executive Companion</h3><p>Private voice · Company Brain ready · user-started microphone only</p></div>
+    <div class="voice-controls">
+      <select id="ak-voice-language" aria-label="Voice language"><option value="roman_ur">Roman Urdu</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option></select>
+      <button id="ak-voice-record" type="button">Talk to Companion</button>
+    </div>
+    <div class="voice-output"><div><div class="voice-label">You</div><div id="ak-voice-transcript" class="voice-bubble">Tap Talk to begin.</div></div><div><div class="voice-label">Companion</div><div id="ak-voice-reply" class="voice-bubble">Ready.</div></div></div>
+    <div id="ak-voice-error" class="voice-error"></div>
+    <div class="voice-privacy">Raw microphone audio is sent only for the initiated turn and is not stored by AK World voice relay.</div>
+  </section>
+  <script src="./voice.js"></script>
 </body>
 </html>
