@@ -1,6 +1,6 @@
 {
   "name": "@ak-world/windows-companion",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "dist/main.js",
   "scripts": {
@@ -35,7 +35,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "AK-World-Executive-Companion-${version}-${arch}.${ext}"

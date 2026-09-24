@@ -4,37 +4,128 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.ArrayDeque
+import kotlin.math.sqrt
 
 class PcmRecorder {
-    private val recording = AtomicBoolean(false)
-    private var recorder: AudioRecord? = null
-    private var thread: Thread? = null
-    private val output = ByteArrayOutputStream()
+    @Volatile
+    private var cancelRequested = false
 
-    fun start() {
-        if (recording.get()) return
-        output.reset()
-        val min = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        require(min > 0) { "Microphone audio format is unavailable." }
-        val r = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min * 2, 4096))
-        recorder = r
-        recording.set(true)
-        r.startRecording()
-        thread = Thread {
-            val buffer = ByteArray(maxOf(min, 2048))
-            while (recording.get()) {
-                val n = r.read(buffer, 0, buffer.size)
-                if (n > 0 && output.size() < 6_000_000) output.write(buffer, 0, n)
-            }
-        }.apply { name = "ak-voice-recorder"; start() }
+    @Volatile
+    private var recorder: AudioRecord? = null
+
+    fun cancel() {
+        cancelRequested = true
+        runCatching { recorder?.stop() }
     }
 
-    fun stop(): ByteArray {
-        if (!recording.getAndSet(false)) return ByteArray(0)
-        runCatching { recorder?.stop() }
-        runCatching { thread?.join(1200) }
-        recorder?.release(); recorder = null; thread = null
-        return output.toByteArray()
+    fun captureUtterance(): ByteArray {
+        cancelRequested = false
+
+        val min = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+        require(min > 0) { "Microphone audio format is unavailable." }
+
+        val active = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(min * 2, 4096),
+        )
+        recorder = active
+
+        val buffer = ByteArray(maxOf(min, 2048))
+        val output = ByteArrayOutputStream()
+        val preRoll = ArrayDeque<ByteArray>()
+        var noiseFloor = 0.008
+        var loudFrames = 0
+        var speechStarted = false
+        var speechStartedAt = 0L
+        var lastLoudAt = 0L
+        val captureStartedAt = System.currentTimeMillis()
+
+        try {
+            active.startRecording()
+
+            while (!cancelRequested &&
+                System.currentTimeMillis() - captureStartedAt < MAX_WAIT_MS
+            ) {
+                val n = active.read(buffer, 0, buffer.size)
+                if (n <= 0) continue
+
+                val now = System.currentTimeMillis()
+                val rms = rms(buffer, n)
+                val threshold = maxOf(MIN_THRESHOLD, noiseFloor * 2.8)
+                val loud = rms > threshold
+
+                if (!speechStarted) {
+                    noiseFloor = (noiseFloor * 0.985 + rms * 0.015)
+                        .coerceIn(0.003, 0.02)
+
+                    preRoll.addLast(buffer.copyOf(n))
+                    while (preRoll.size > PRE_ROLL_BUFFERS) preRoll.removeFirst()
+
+                    loudFrames = if (loud) loudFrames + 1 else 0
+                    if (loudFrames >= START_LOUD_FRAMES) {
+                        speechStarted = true
+                        speechStartedAt = now
+                        lastLoudAt = now
+                        preRoll.forEach { output.write(it) }
+                        preRoll.clear()
+                    }
+                    continue
+                }
+
+                if (output.size() < MAX_BYTES) output.write(buffer, 0, n)
+                if (loud) lastLoudAt = now
+
+                val speechDuration = now - speechStartedAt
+                val silenceDuration = now - lastLoudAt
+
+                if ((speechDuration >= MIN_SPEECH_MS && silenceDuration >= END_SILENCE_MS) ||
+                    speechDuration >= MAX_UTTERANCE_MS
+                ) {
+                    break
+                }
+            }
+        } finally {
+            runCatching { active.stop() }
+            active.release()
+            recorder = null
+        }
+
+        return if (speechStarted && !cancelRequested) output.toByteArray() else ByteArray(0)
+    }
+
+    private fun rms(data: ByteArray, length: Int): Double {
+        var sum = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < length) {
+            val low = data[i].toInt() and 0xFF
+            val high = data[i + 1].toInt()
+            val sample = ((high shl 8) or low).toShort().toInt()
+            val normalized = sample / 32768.0
+            sum += normalized * normalized
+            count += 1
+            i += 2
+        }
+        return if (count == 0) 0.0 else sqrt(sum / count)
+    }
+
+    companion object {
+        private const val SAMPLE_RATE = 16000
+        private const val PRE_ROLL_BUFFERS = 5
+        private const val START_LOUD_FRAMES = 3
+        private const val MIN_THRESHOLD = 0.018
+        private const val MIN_SPEECH_MS = 350L
+        private const val END_SILENCE_MS = 900L
+        private const val MAX_UTTERANCE_MS = 16_000L
+        private const val MAX_WAIT_MS = 30_000L
+        private const val MAX_BYTES = 6_000_000
     }
 }

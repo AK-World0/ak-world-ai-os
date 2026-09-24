@@ -6,10 +6,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.lifecycle.lifecycleScope
 import com.akworld.companion.network.PairingApi
 import com.akworld.companion.push.PushApi
@@ -33,9 +33,7 @@ class MainActivity : ComponentActivity() {
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            if (store.readIdentity().paired) {
-                CompanionService.start(this)
-            }
+            if (store.readIdentity().paired) CompanionService.start(this)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,8 +56,6 @@ class MainActivity : ComponentActivity() {
                 error = error,
                 onPairingTokenChange = { pairingToken = it },
                 onPair = { pairDevice() },
-                onStart = { startCompanionWithPermission() },
-                onStop = { CompanionService.stop(this) },
                 onClearLocalPairing = {
                     CompanionService.stop(this)
                     store.clearLocalPairing()
@@ -82,9 +78,7 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    pairingApi.claim(pairingToken)
-                }
+                val result = withContext(Dispatchers.IO) { pairingApi.claim(pairingToken) }
                 val current = store.readIdentity()
                 store.savePairing(
                     deviceId = result.deviceId,

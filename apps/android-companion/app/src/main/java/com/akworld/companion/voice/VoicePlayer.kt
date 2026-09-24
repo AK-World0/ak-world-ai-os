@@ -4,16 +4,73 @@ import android.content.Context
 import android.media.MediaPlayer
 import android.util.Base64
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 object VoicePlayer {
-    fun play(context: Context, base64: String, onDone: () -> Unit) {
-        if (base64.isBlank()) { onDone(); return }
-        val file = File.createTempFile("ak-voice-", ".mp3", context.cacheDir)
-        file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
-        val player = MediaPlayer()
-        player.setDataSource(file.absolutePath)
-        player.setOnCompletionListener { it.release(); file.delete(); onDone() }
-        player.setOnErrorListener { p, _, _ -> p.release(); file.delete(); onDone(); true }
-        player.prepare(); player.start()
+    private val lock = Any()
+    private var current: MediaPlayer? = null
+    private var currentFile: File? = null
+
+    suspend fun play(context: Context, base64: String) {
+        if (base64.isBlank()) return
+
+        suspendCancellableCoroutine { continuation ->
+            val file = File.createTempFile("ak-voice-", ".mp3", context.cacheDir)
+            file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
+            val player = MediaPlayer()
+
+            synchronized(lock) {
+                stopLocked()
+                current = player
+                currentFile = file
+            }
+
+            var finished = false
+            fun finish() {
+                if (finished) return
+                finished = true
+                synchronized(lock) {
+                    if (current === player) {
+                        runCatching { player.release() }
+                        current = null
+                        currentFile?.delete()
+                        currentFile = null
+                    }
+                }
+                if (continuation.isActive) continuation.resume(Unit)
+            }
+
+            player.setOnCompletionListener { finish() }
+            player.setOnErrorListener { _, _, _ -> finish(); true }
+
+            continuation.invokeOnCancellation {
+                synchronized(lock) {
+                    if (current === player) stopLocked()
+                }
+            }
+
+            runCatching {
+                player.setDataSource(file.absolutePath)
+                player.prepare()
+                player.start()
+            }.onFailure {
+                finish()
+            }
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) { stopLocked() }
+    }
+
+    private fun stopLocked() {
+        current?.let { player ->
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+        current = null
+        currentFile?.delete()
+        currentFile = null
     }
 }

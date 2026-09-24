@@ -5,9 +5,8 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AK World Executive Companion</title>
+  <title>AK World Executive Companion Settings</title>
   <link rel="stylesheet" href="./styles.css" />
-  <link rel="stylesheet" href="./voice.css" />
 </head>
 <body>
   <main class="shell">
@@ -21,53 +20,44 @@
     </header>
 
     <section class="hero">
-      <div class="orb">
-        <div class="orb-core"></div>
-      </div>
-      <p class="hero-title">Your secure Windows presence</p>
-      <p class="muted">Paired to AK World Cloud Brain with governed device actions.</p>
+      <div class="orb"><div class="orb-core"></div></div>
+      <p class="hero-title">Companion settings</p>
+      <p class="muted">The Executive Companion lives separately from this settings window and stays connected to AK World Cloud Brain.</p>
     </section>
 
     <section id="pairing-card" class="card">
       <h2>Pair this Windows PC</h2>
       <p class="muted">Create a pairing token from the Owner Control Center, then paste it here.</p>
       <label for="pairing-token">Pairing token</label>
-      <input id="pairing-token" type="password" autocomplete="off" spellcheck="false"
-             placeholder="pair_…" />
+      <input id="pairing-token" type="password" autocomplete="off" spellcheck="false" placeholder="pair_…" />
       <button id="pair-button" class="primary">Securely pair device</button>
     </section>
 
     <section id="device-card" class="card hidden">
       <div class="row">
         <div>
-          <span class="label">Device</span>
-          <strong id="device-id">—</strong>
-        </div>
-        <div>
-          <span class="label">Credential</span>
-          <strong id="secret-prefix">—</strong>
+          <span class="label">Secure presence</span>
+          <strong>Connected to AK World Cloud Brain</strong>
         </div>
       </div>
-
       <div class="setting">
         <div>
           <strong>Start with Windows</strong>
-          <p class="muted">Keep the Companion available in the background.</p>
+          <p class="muted">Keep the Executive Companion available after sign-in.</p>
         </div>
         <label class="switch">
           <input id="autostart" type="checkbox" />
           <span></span>
         </label>
       </div>
-
-      <button id="disconnect-button" class="secondary">Unpair this device</button>
+      <button id="disconnect-button" class="secondary">Reset secure pairing</button>
     </section>
 
     <section class="card compact">
       <div class="row">
         <div>
-          <span class="label">Cloud endpoint</span>
-          <strong id="api-base">—</strong>
+          <span class="label">Cloud status</span>
+          <strong id="api-base">AK World secure cloud</strong>
         </div>
       </div>
       <p id="error" class="error hidden"></p>
@@ -75,22 +65,9 @@
 
     <footer>
       <span>Secure credential stays encrypted on this PC.</span>
-      <span>V1</span>
+      <span>Companion Runtime</span>
     </footer>
   </main>
   <script src="./renderer.js"></script>
-
-  <section id="ak-voice-companion" class="voice-companion">
-    <div class="voice-avatar-wrap"><div class="voice-avatar idle" aria-label="Female Executive Companion avatar"></div></div>
-    <div class="voice-head"><h3>Executive Companion</h3><p>Private voice · Company Brain ready · user-started microphone only</p></div>
-    <div class="voice-controls">
-      <select id="ak-voice-language" aria-label="Voice language"><option value="roman_ur">Roman Urdu</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option></select>
-      <button id="ak-voice-record" type="button">Talk to Companion</button>
-    </div>
-    <div class="voice-output"><div><div class="voice-label">You</div><div id="ak-voice-transcript" class="voice-bubble">Tap Talk to begin.</div></div><div><div class="voice-label">Companion</div><div id="ak-voice-reply" class="voice-bubble">Ready.</div></div></div>
-    <div id="ak-voice-error" class="voice-error"></div>
-    <div class="voice-privacy">Raw microphone audio is sent only for the initiated turn and is not stored by AK World voice relay.</div>
-  </section>
-  <script src="./voice.js"></script>
 </body>
 </html>
