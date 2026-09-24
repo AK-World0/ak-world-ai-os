@@ -17,4 +17,9 @@ contextBridge.exposeInMainWorld("akCompanion", {
     ipcRenderer.on("companion:snapshot", handler);
     return () => ipcRenderer.removeListener("companion:snapshot", handler);
   },
+  onAvatarMotion: (listener: (state: string) => void) => {
+    const handler = (_event: unknown, state: unknown) => listener(String(state || "idle"));
+    ipcRenderer.on("companion:avatar-motion", handler);
+    return () => ipcRenderer.removeListener("companion:avatar-motion", handler);
+  },
 });
