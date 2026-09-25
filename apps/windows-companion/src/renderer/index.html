@@ -5,7 +5,7 @@
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AK World Executive Companion Settings</title>
+  <title>AK World Executive Companion — Owner Dashboard</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -21,8 +21,8 @@
 
     <section class="hero">
       <div class="orb"><div class="orb-core"></div></div>
-      <p class="hero-title">Companion settings</p>
-      <p class="muted">The Executive Companion lives separately from this settings window and stays connected to AK World Cloud Brain.</p>
+      <p class="hero-title">Owner Dashboard</p>
+      <p class="muted">Control the Companion identity, presence and conversation behavior. The visible agent remains separate from this dashboard.</p>
     </section>
 
     <section id="pairing-card" class="card">
@@ -53,6 +53,66 @@
       <button id="disconnect-button" class="secondary">Reset secure pairing</button>
     </section>
 
+    <section id="agent-owner-controls" class="card hidden">
+      <h2>Agent identity & presence</h2>
+      <p class="muted">These settings control how this company's Executive Companion identifies itself on this device.</p>
+
+      <label for="agent-name">Agent name</label>
+      <input id="agent-name" type="text" maxlength="60" autocomplete="off" placeholder="Executive Companion" />
+
+      <label for="wake-name">Wake name</label>
+      <input id="wake-name" type="text" maxlength="40" autocomplete="off" placeholder="Astra" />
+      <p class="muted">When passive, the agent only starts a conversation after hearing this name.</p>
+
+      <label for="avatar-style">Avatar</label>
+      <select id="avatar-style">
+        <option value="corporate_female_suit">Corporate Female — Pant Coat</option>
+      </select>
+      <p class="muted">The real rigged 3D avatar pack will plug into this selector; no fake duplicate options are shown.</p>
+
+      <label for="avatar-scale">Avatar size <strong id="avatar-scale-value">100%</strong></label>
+      <input id="avatar-scale" type="range" min="55" max="180" step="5" value="100" />
+
+      <label for="personality-style">Personality baseline</label>
+      <select id="personality-style">
+        <option value="adaptive">Adaptive — match the user's conversation</option>
+        <option value="professional">Professional Executive</option>
+        <option value="warm">Warm & Caring</option>
+        <option value="calm">Calm</option>
+        <option value="concise">Concise Executive</option>
+      </select>
+
+      <label for="movement-level">Movement level</label>
+      <select id="movement-level">
+        <option value="subtle">Subtle</option>
+        <option value="normal">Normal</option>
+        <option value="expressive">Expressive</option>
+      </select>
+
+      <label for="preferred-language">Default language</label>
+      <select id="preferred-language">
+        <option value="roman_ur">Roman Urdu</option>
+        <option value="en">English</option>
+        <option value="ur">Urdu</option>
+        <option value="hi">Hindi</option>
+        <option value="zh">Chinese</option>
+      </select>
+
+      <div class="setting">
+        <div>
+          <strong>Proactive speech</strong>
+          <p class="muted">Disabled by default. The agent must not speak randomly; only real event triggers may use this later.</p>
+        </div>
+        <label class="switch">
+          <input id="proactive-speech" type="checkbox" />
+          <span></span>
+        </label>
+      </div>
+
+      <button id="save-agent-settings" class="primary">Save agent settings</button>
+      <p id="agent-settings-result" class="muted"></p>
+    </section>
+
     <section class="card compact">
       <div class="row">
         <div>
@@ -65,9 +125,11 @@
 
     <footer>
       <span>Secure credential stays encrypted on this PC.</span>
-      <span>Companion Runtime</span>
+      <span>Owner-controlled Companion Runtime</span>
     </footer>
   </main>
+
   <script src="./renderer.js"></script>
+  <script src="./agent-settings.js"></script>
 </body>
 </html>

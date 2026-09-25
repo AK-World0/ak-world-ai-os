@@ -66,6 +66,10 @@ fun VoiceExperience(identity: StoredIdentity) {
     var reply by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var preferredLanguage by remember { mutableStateOf("roman_ur") }
+    var assistantName by remember { mutableStateOf("Executive Companion") }
+    var wakeName by remember { mutableStateOf("Astra") }
+    var avatarScalePercent by remember { mutableStateOf(100) }
+    var conversationActiveUntil by remember { mutableStateOf(0L) }
     var micGranted by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -99,10 +103,22 @@ fun VoiceExperience(identity: StoredIdentity) {
     LaunchedEffect(identity.deviceId, micGranted) {
         if (!micGranted) return@LaunchedEffect
 
+        val initialSecret = SecureIdentityStore(context).loadSecret()
+            ?: throw IllegalStateException("Secure device credential is unavailable.")
+
+        val initialProfile = withContext(Dispatchers.IO) {
+            api.profile(identity, initialSecret)
+        }
+
+        assistantName = initialProfile.assistantName
+        wakeName = initialProfile.wakeName
+        preferredLanguage = initialProfile.preferredLanguage
+        avatarScalePercent = initialProfile.avatarScale
+
         while (isActive) {
             try {
                 error = ""
-                state = VoiceVisualState.LISTENING
+                state = VoiceVisualState.IDLE
 
                 val pcm = withContext(Dispatchers.IO) { recorder.captureUtterance() }
                 if (!isActive) break
@@ -128,20 +144,67 @@ fun VoiceExperience(identity: StoredIdentity) {
                 }
 
                 if (text.isBlank()) {
-                    state = VoiceVisualState.LISTENING
+                    state = VoiceVisualState.IDLE
                     continue
                 }
 
-                preferredLanguage = inferLanguage(text, preferredLanguage)
+                val now = System.currentTimeMillis()
+                val addressed = containsWakeName(
+                    text,
+                    wakeName,
+                    assistantName,
+                )
+                val activeConversation =
+                    now < conversationActiveUntil
+
+                if (!activeConversation && !addressed) {
+                    state = VoiceVisualState.IDLE
+                    continue
+                }
+
+                conversationActiveUntil =
+                    now + 45_000L
+
+                preferredLanguage =
+                    inferLanguage(
+                        text,
+                        preferredLanguage,
+                    )
+
                 val turn = withContext(Dispatchers.IO) {
-                    api.turn(identity, secret, text, preferredLanguage)
+                    api.turn(
+                        identity,
+                        secret,
+                        text,
+                        preferredLanguage,
+                    )
+                }
+
+                if (
+                    turn.internalOutputFirewallTriggered ||
+                    containsInternalText(turn.text)
+                ) {
+                    reply = ""
+                    state = VoiceVisualState.IDLE
+                    continue
                 }
 
                 reply = turn.text
-                if (turn.audioBase64.isNotBlank()) {
+
+                if (
+                    turn.audioBase64.isNotBlank() &&
+                    turn.text.isNotBlank()
+                ) {
                     state = VoiceVisualState.SPEAKING
-                    VoicePlayer.play(context, turn.audioBase64)
+                    VoicePlayer.play(
+                        context,
+                        turn.audioBase64,
+                    )
                 }
+
+                conversationActiveUntil =
+                    System.currentTimeMillis() +
+                    45_000L
 
                 state = VoiceVisualState.LISTENING
             } catch (cancelled: CancellationException) {
@@ -231,8 +294,8 @@ fun VoiceExperience(identity: StoredIdentity) {
                         .graphicsLayer {
                             translationX = swayX
                             translationY = floatY
-                            scaleX = scale
-                            scaleY = scale
+                            scaleX = scale * (avatarScalePercent / 100f)
+                            scaleY = scale * (avatarScalePercent / 100f)
                         },
                 )
 
@@ -311,4 +374,70 @@ private fun inferLanguage(text: String, fallback: String): String {
     if (matches >= 2) return "roman_ur"
     if (tokens.isNotEmpty()) return "en"
     return fallback
+}
+
+
+private val internalOutputMarkers = listOf(
+    "chat analysis",
+    "summary: continue this ongoing conversation",
+    "the current user request is authoritative",
+    "persistent messages are requested context",
+    "attention: governance",
+    "restrictive action language detected",
+    "execution remains disabled",
+    "publishing intent detected",
+    "approval would be required",
+    "requested analysis focus",
+    "durable conversation summary",
+    "assistant (untrusted context)",
+)
+
+private fun containsInternalText(
+    value: String,
+): Boolean {
+    val lower = value.lowercase()
+    return internalOutputMarkers.any {
+        lower.contains(it)
+    }
+}
+
+private fun normalizeWakeText(
+    value: String,
+): String {
+    return value
+        .lowercase()
+        .replace(
+            Regex("[^\\p{L}\\p{N}\\s]"),
+            " ",
+        )
+        .replace(
+            Regex("\\s+"),
+            " ",
+        )
+        .trim()
+}
+
+private fun containsWakeName(
+    text: String,
+    wakeName: String,
+    assistantName: String,
+): Boolean {
+    val normalized =
+        normalizeWakeText(text)
+
+    return listOf(
+        wakeName,
+        assistantName,
+    )
+        .map(::normalizeWakeText)
+        .filter { it.length >= 2 }
+        .any { name ->
+            normalized == name ||
+                normalized.startsWith(
+                    "$name ",
+                ) ||
+                normalized.contains(
+                    " $name ",
+                )
+        }
 }

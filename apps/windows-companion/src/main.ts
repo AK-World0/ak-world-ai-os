@@ -234,8 +234,10 @@ function roamAvatar(): void {
 }
 
 function scheduleAvatarRoam(): void {
+  // Deliberately disabled until the real rigged avatar engine owns locomotion.
+  // Sliding a static image across the desktop is not accepted as human movement.
   if (avatarRoamTimer) clearInterval(avatarRoamTimer);
-  avatarRoamTimer = setInterval(roamAvatar, 45_000);
+  avatarRoamTimer = null;
 }
 
 function createTray(): void {

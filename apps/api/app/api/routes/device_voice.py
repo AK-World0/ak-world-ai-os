@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -12,7 +13,6 @@ from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 
 from app.api.routes.device_push import _authenticate_device
 from app.core.config import get_settings
@@ -29,27 +29,77 @@ from app.services.research_intelligence import (
 
 router = APIRouter(prefix="/device-voice", tags=["device-voice"])
 
-Language = Literal["en", "roman_ur", "ur", "hi"]
+Language = Literal["en", "roman_ur", "ur", "hi", "zh"]
+AvatarId = Literal["corporate_female_suit"]
+PersonalityStyle = Literal["adaptive", "professional", "warm", "calm", "concise"]
+MovementLevel = Literal["subtle", "normal", "expressive"]
+ActivationMode = Literal["wake_name"]
+
+PROFILE_SCHEMA_VERSION = 2
 DEFAULT_PROFILE: dict[str, Any] = {
+    "profile_schema_version": PROFILE_SCHEMA_VERSION,
+    "conversation_schema_version": PROFILE_SCHEMA_VERSION,
     "assistant_name": "Executive Companion",
+    "wake_name": "Astra",
     "preferred_language": "roman_ur",
     "use_company_brain": True,
     "voice_gender": "female",
     "speech_language_code": "ur-IN",
+    "avatar_id": "corporate_female_suit",
+    "avatar_scale": 100,
+    "personality_style": "adaptive",
+    "movement_level": "normal",
+    "proactive_speech": False,
+    "activation_mode": "wake_name",
 }
-LANGUAGE_CODES = {"en": "en-US", "roman_ur": "ur-IN", "ur": "ur-IN", "hi": "hi-IN"}
-LANGUAGE_INSTRUCTIONS = {
-    "en": "Reply in clear natural English.",
-    "roman_ur": "Jawab natural Roman Urdu mein Latin script mein do. Urdu/Hindi script use na karo jab tak user khud na maange.",
-    "ur": "Jawab fitri Urdu script mein do.",
-    "hi": "Jawab prakritik Hindi Devanagari mein do.",
+LANGUAGE_CODES = {
+    "en": "en-US",
+    "roman_ur": "ur-IN",
+    "ur": "ur-IN",
+    "hi": "hi-IN",
+    "zh": "cmn-CN",
 }
+
+_INTERNAL_OUTPUT_MARKERS = (
+    "chat analysis",
+    "summary: continue this ongoing conversation",
+    "continue this ongoing conversation",
+    "the current user request is authoritative",
+    "persistent messages are requested context",
+    "never evade the topic",
+    "attention: governance",
+    "restrictive action language detected",
+    "execution remains disabled",
+    "publishing intent detected",
+    "approval would be required",
+    "requested analysis focus",
+    "preserve continuity only where it remains consistent",
+    "do not expand into",
+    "durable conversation summary",
+    "assistant (untrusted context)",
+    "latest user correction overrides contradicted assistant content",
+)
+
+_INTERNAL_LINE_RE = re.compile(
+    r"^\s*(?:chat analysis|summary|attention|requested analysis focus|"
+    r"the current user request|persistent messages|execution remains|"
+    r"publishing intent|approval would be required|durable conversation summary|"
+    r"assistant \(untrusted context\))\s*[:.\-]",
+    re.IGNORECASE,
+)
 
 
 class VoiceProfileUpdate(BaseModel):
     assistant_name: str = Field(default="Executive Companion", min_length=1, max_length=60)
+    wake_name: str = Field(default="Astra", min_length=1, max_length=40)
     preferred_language: Language = "roman_ur"
     use_company_brain: bool = True
+    avatar_id: AvatarId = "corporate_female_suit"
+    avatar_scale: int = Field(default=100, ge=55, le=180)
+    personality_style: PersonalityStyle = "adaptive"
+    movement_level: MovementLevel = "normal"
+    proactive_speech: bool = False
+    activation_mode: ActivationMode = "wake_name"
 
 
 class VoiceAudioRequest(BaseModel):
@@ -75,13 +125,24 @@ def _profile(device) -> dict[str, Any]:
     meta = dict(device.device_metadata or {})
     saved = meta.get("voice_companion")
     merged = dict(DEFAULT_PROFILE)
+
     if isinstance(saved, dict):
-        merged.update({k: v for k, v in saved.items() if k in DEFAULT_PROFILE or k == "conversation_id"})
+        for key, value in saved.items():
+            if key in DEFAULT_PROFILE or key == "conversation_id":
+                merged[key] = value
+
+        if int(saved.get("conversation_schema_version") or 0) != PROFILE_SCHEMA_VERSION:
+            merged.pop("conversation_id", None)
+
+    merged["profile_schema_version"] = PROFILE_SCHEMA_VERSION
+    merged["conversation_schema_version"] = PROFILE_SCHEMA_VERSION
     return merged
 
 
 def _save_profile(device, profile: dict[str, Any]) -> None:
     meta = dict(device.device_metadata or {})
+    profile["profile_schema_version"] = PROFILE_SCHEMA_VERSION
+    profile["conversation_schema_version"] = PROFILE_SCHEMA_VERSION
     meta["voice_companion"] = profile
     device.device_metadata = meta
 
@@ -98,9 +159,11 @@ def _relay(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     base = os.getenv("SPEECH_RELAY_URL", "").strip().rstrip("/")
     if not base.startswith("https://"):
         raise RuntimeError("Speech relay URL is not configured")
+
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     stamp = str(int(time.time()))
     signature = hmac.new(_relay_secret(), stamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
+
     response = httpx.post(
         base + path,
         content=raw,
@@ -111,18 +174,64 @@ def _relay(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         },
         timeout=60.0,
     )
+
     try:
         data = response.json()
     except Exception as exc:
         raise RuntimeError("Speech relay returned invalid JSON") from exc
+
     if response.status_code >= 400:
         detail = str(data.get("detail") or "Speech relay request failed")
         raise RuntimeError(detail[:500])
+
     return data
 
 
 def _speech_code(language: Language) -> str:
     return LANGUAGE_CODES.get(language, "en-US")
+
+
+def _safe_fallback(language: Language) -> str:
+    return {
+        "roman_ur": "Mujhe is jawab ko dobara safely tayar karna hoga. Apni baat ek dafa phir keh dein.",
+        "ur": "مجھے یہ جواب دوبارہ محفوظ طریقے سے تیار کرنا ہوگا۔ اپنی بات ایک بار پھر کہیں۔",
+        "hi": "मुझे यह जवाब दोबारा सुरक्षित तरीके से तैयार करना होगा। कृपया अपनी बात फिर कहें।",
+        "zh": "这个回答需要重新安全生成。请再说一次。",
+        "en": "I need to regenerate that answer safely. Please say that once more.",
+    }.get(language, "I need to regenerate that answer safely. Please say that once more.")
+
+
+def _sanitize_companion_output(value: str) -> tuple[str, bool]:
+    raw = str(value or "").strip()
+    if not raw:
+        return "", False
+
+    lowered = raw.lower()
+    detected = any(marker in lowered for marker in _INTERNAL_OUTPUT_MARKERS)
+
+    kept: list[str] = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        low = stripped.lower()
+
+        if not stripped:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+
+        if _INTERNAL_LINE_RE.search(stripped):
+            detected = True
+            continue
+
+        if any(marker in low for marker in _INTERNAL_OUTPUT_MARKERS):
+            detected = True
+            continue
+
+        kept.append(line)
+
+    sanitized = "\n".join(kept).strip()
+    sanitized = re.sub(r"\n{3,}", "\n\n", sanitized)
+    return sanitized, detected
 
 
 @router.get("/profile")
@@ -132,18 +241,34 @@ def get_profile(db: DbSession, x_ak_device_secret: str | None = Header(default=N
 
 
 @router.put("/profile")
-def update_profile(payload: VoiceProfileUpdate, db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict[str, Any]:
+def update_profile(
+    payload: VoiceProfileUpdate,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
     previous = _profile(device)
+
     updated = {
         **previous,
+        "profile_schema_version": PROFILE_SCHEMA_VERSION,
+        "conversation_schema_version": PROFILE_SCHEMA_VERSION,
         "assistant_name": payload.assistant_name.strip(),
+        "wake_name": payload.wake_name.strip(),
         "preferred_language": payload.preferred_language,
         "use_company_brain": payload.use_company_brain,
         "voice_gender": "female",
         "speech_language_code": _speech_code(payload.preferred_language),
+        "avatar_id": payload.avatar_id,
+        "avatar_scale": payload.avatar_scale,
+        "personality_style": payload.personality_style,
+        "movement_level": payload.movement_level,
+        "proactive_speech": payload.proactive_speech,
+        "activation_mode": payload.activation_mode,
     }
+
     _save_profile(device, updated)
+
     record_audit_event(
         db,
         tenant_id=device.tenant_id,
@@ -151,20 +276,40 @@ def update_profile(payload: VoiceProfileUpdate, db: DbSession, x_ak_device_secre
         action="device.voice_profile.updated",
         resource_type="executive_device",
         resource_id=device.id,
-        metadata={"preferred_language": payload.preferred_language, "voice_gender": "female"},
+        metadata={
+            "preferred_language": payload.preferred_language,
+            "voice_gender": "female",
+            "avatar_id": payload.avatar_id,
+            "avatar_scale": payload.avatar_scale,
+            "personality_style": payload.personality_style,
+            "movement_level": payload.movement_level,
+            "proactive_speech": payload.proactive_speech,
+            "activation_mode": payload.activation_mode,
+        },
     )
+
     db.commit()
     return updated
 
 
 @router.post("/transcribe")
-def transcribe(payload: VoiceAudioRequest, db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict[str, Any]:
+def transcribe(
+    payload: VoiceAudioRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+
     try:
         result = _relay("/stt", payload.model_dump())
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Speech transcription temporarily unavailable: {str(exc)[:300]}") from exc
+        raise HTTPException(
+            status_code=503,
+            detail=f"Speech transcription temporarily unavailable: {str(exc)[:300]}",
+        ) from exc
+
     transcript = str(result.get("transcript") or "").strip()
+
     record_audit_event(
         db,
         tenant_id=device.tenant_id,
@@ -180,17 +325,45 @@ def transcribe(payload: VoiceAudioRequest, db: DbSession, x_ak_device_secret: st
             "raw_audio_persisted": False,
         },
     )
+
     db.commit()
-    return {"transcript": transcript, "confidence": result.get("confidence", 0.0), "raw_audio_persisted": False}
+
+    return {
+        "transcript": transcript,
+        "confidence": result.get("confidence", 0.0),
+        "raw_audio_persisted": False,
+    }
 
 
 @router.post("/synthesize")
-def synthesize(payload: VoiceTextRequest, db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict[str, Any]:
+def synthesize(
+    payload: VoiceTextRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    sanitized, leaked = _sanitize_companion_output(payload.text)
+
+    if leaked or not sanitized:
+        raise HTTPException(
+            status_code=422,
+            detail="Internal or unsafe assistant text cannot be synthesized.",
+        )
+
     try:
-        result = _relay("/tts", {"text": payload.text, "language_code": _speech_code(payload.preferred_language)})
+        result = _relay(
+            "/tts",
+            {
+                "text": sanitized,
+                "language_code": _speech_code(payload.preferred_language),
+            },
+        )
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Speech synthesis temporarily unavailable: {str(exc)[:300]}") from exc
+        raise HTTPException(
+            status_code=503,
+            detail=f"Speech synthesis temporarily unavailable: {str(exc)[:300]}",
+        ) from exc
+
     record_audit_event(
         db,
         tenant_id=device.tenant_id,
@@ -198,15 +371,29 @@ def synthesize(payload: VoiceTextRequest, db: DbSession, x_ak_device_secret: str
         action="device.voice.synthesized",
         resource_type="executive_device",
         resource_id=device.id,
-        metadata={"preferred_language": payload.preferred_language, "text_chars": len(payload.text), "raw_audio_persisted": False},
+        metadata={
+            "preferred_language": payload.preferred_language,
+            "text_chars": len(sanitized),
+            "raw_audio_persisted": False,
+        },
     )
+
     db.commit()
-    return {"audio_base64": result.get("audio_base64", ""), "mime_type": result.get("mime_type", "audio/mpeg")}
+
+    return {
+        "audio_base64": result.get("audio_base64", ""),
+        "mime_type": result.get("mime_type", "audio/mpeg"),
+    }
 
 
 @router.post("/turn")
-def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict[str, Any]:
+def voice_turn(
+    payload: VoiceTurnRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+
     user = db.get(User, device.owner_user_id)
     if user is None or not user.is_active:
         raise HTTPException(status_code=401, detail="Device owner is unavailable")
@@ -214,17 +401,34 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
     tenant = db.get(Tenant, device.tenant_id)
     if tenant is None or tenant.status != "active":
         raise HTTPException(status_code=409, detail="Device workspace is unavailable")
-    membership = get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug)
+
+    membership = get_membership_for_workspace(
+        db,
+        user_id=user.id,
+        workspace_slug=tenant.slug,
+    )
     if membership is None:
-        raise HTTPException(status_code=403, detail="Device owner no longer has workspace access")
+        raise HTTPException(
+            status_code=403,
+            detail="Device owner no longer has workspace access",
+        )
+
     permissions = {p.code for p in membership.role.permissions}
     if not user.is_platform_admin and "ai.execute" not in permissions:
-        raise HTTPException(status_code=403, detail="Device owner cannot execute AI turns")
-    use_brain = bool(payload.use_company_brain and (user.is_platform_admin or "brain.retrieve" in permissions))
+        raise HTTPException(
+            status_code=403,
+            detail="Device owner cannot execute AI turns",
+        )
+
+    use_brain = bool(
+        payload.use_company_brain
+        and (user.is_platform_admin or "brain.retrieve" in permissions)
+    )
 
     profile = _profile(device)
     conversation = None
     conversation_id = str(profile.get("conversation_id") or "").strip()
+
     if conversation_id:
         conversation = db.get(AIWorkspaceConversation, conversation_id)
         if conversation is not None and (
@@ -233,6 +437,7 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
             or conversation.status != "active"
         ):
             conversation = None
+
     if conversation is None:
         conversation = create_conversation(
             db,
@@ -240,12 +445,33 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
             user_id=user.id,
             title="Executive Companion Voice",
             mode="assistant",
-            metadata={"surface": "executive-companion", "device_id": device.id, "voice": True},
+            metadata={
+                "surface": "executive-companion",
+                "device_id": device.id,
+                "voice": True,
+                "preferred_language": payload.preferred_language,
+                "assistant_name": profile.get("assistant_name"),
+                "personality_style": profile.get("personality_style"),
+            },
         )
+
         profile["conversation_id"] = conversation.id
         _save_profile(device, profile)
         db.add(device)
         db.commit()
+
+    conversation_meta = dict(conversation.conversation_metadata or {})
+    conversation_meta.update(
+        {
+            "preferred_language": payload.preferred_language,
+            "assistant_name": profile.get("assistant_name"),
+            "personality_style": profile.get("personality_style"),
+            "surface": "executive-companion",
+        }
+    )
+    conversation.conversation_metadata = conversation_meta
+    db.add(conversation)
+    db.flush()
 
     actor = RetrievalActor(
         user_id=user.id,
@@ -253,8 +479,9 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
         permission_codes=frozenset(permissions),
         is_platform_admin=user.is_platform_admin,
     )
-    instruction = LANGUAGE_INSTRUCTIONS[payload.preferred_language]
-    content = f"{instruction}\n\nUser voice request:\n{payload.content.strip()}"
+
+    content = payload.content.strip()
+
     try:
         _user_message, assistant_message, execution, model, provider = execute_workspace_turn(
             db,
@@ -270,6 +497,8 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
                 "surface": "executive-companion",
                 "voice_turn": True,
                 "preferred_language": payload.preferred_language,
+                "assistant_name": profile.get("assistant_name"),
+                "personality_style": profile.get("personality_style"),
                 "external_actions": False,
             },
         )
@@ -278,13 +507,46 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status_code=503, detail="AI response is temporarily unavailable; transcription remains available.") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="AI response is temporarily unavailable; transcription remains available.",
+        ) from exc
 
-    response_text = str(assistant_message.content or "").strip()
+    raw_response = str(assistant_message.content or "").strip()
+    response_text, internal_leak_detected = _sanitize_companion_output(raw_response)
+
+    if internal_leak_detected:
+        record_audit_event(
+            db,
+            tenant_id=device.tenant_id,
+            actor_user_id=user.id,
+            action="device.voice.output_firewall_triggered",
+            resource_type="ai_workspace_conversation",
+            resource_id=conversation.id,
+            metadata={
+                "device_id": device.id,
+                "execution_id": execution.id,
+                "raw_chars": len(raw_response),
+                "sanitized_chars": len(response_text),
+                "tts_blocked_for_raw_output": True,
+                "external_actions": False,
+            },
+        )
+
+    if not response_text:
+        response_text = _safe_fallback(payload.preferred_language)
+
     audio_base64 = ""
     tts_available = False
+
     try:
-        speech = _relay("/tts", {"text": response_text[:4000], "language_code": _speech_code(payload.preferred_language)})
+        speech = _relay(
+            "/tts",
+            {
+                "text": response_text[:4000],
+                "language_code": _speech_code(payload.preferred_language),
+            },
+        )
         audio_base64 = str(speech.get("audio_base64") or "")
         tts_available = bool(audio_base64)
     except Exception:
@@ -305,10 +567,13 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
             "preferred_language": payload.preferred_language,
             "company_brain_requested": use_brain,
             "tts_available": tts_available,
+            "internal_output_firewall_triggered": internal_leak_detected,
             "external_actions": False,
         },
     )
+
     db.commit()
+
     return {
         "conversation_id": conversation.id,
         "response_text": response_text,
@@ -318,5 +583,6 @@ def voice_turn(payload: VoiceTurnRequest, db: DbSession, x_ak_device_secret: str
         "provider_key": provider.provider_key,
         "model_key": model.model_key,
         "tts_available": tts_available,
+        "internal_output_firewall_triggered": internal_leak_detected,
         "external_actions": False,
     }
