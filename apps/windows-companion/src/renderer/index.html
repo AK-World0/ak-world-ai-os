@@ -22,7 +22,7 @@
     <section class="hero">
       <div class="orb"><div class="orb-core"></div></div>
       <p class="hero-title">Owner Dashboard</p>
-      <p class="muted">Control the Companion identity, presence and conversation behavior. The visible agent remains separate from this dashboard.</p>
+      <p class="muted">This control center is separate from the visible 3D Executive Agent.</p>
     </section>
 
     <section id="pairing-card" class="card">
@@ -53,22 +53,43 @@
       <button id="disconnect-button" class="secondary">Reset secure pairing</button>
     </section>
 
+    <section id="rigged-model-card" class="card hidden">
+      <h2>3D Executive Agent</h2>
+      <p class="muted">Real skeletal VRM/GLB runtime. Static talking-picture mode is not used.</p>
+
+      <div class="row">
+        <div>
+          <span class="label">3D engine</span>
+          <strong>Three.js + VRM humanoid rig</strong>
+        </div>
+        <span class="pill">Rigged</span>
+      </div>
+
+      <div class="row">
+        <div>
+          <span class="label">Active model</span>
+          <strong id="rigged-model-name">Development female rig reference</strong>
+          <p id="rigged-model-meta" class="muted">Import the final licensed corporate female pant-coat VRM/GLB here.</p>
+        </div>
+      </div>
+
+      <button id="import-rigged-model" class="primary">Import corporate rigged model (.VRM / .GLB)</button>
+      <p id="rigged-model-result" class="muted"></p>
+    </section>
+
     <section id="agent-owner-controls" class="card hidden">
-      <h2>Agent identity & presence</h2>
-      <p class="muted">These settings control how this company's Executive Companion identifies itself on this device.</p>
+      <h2>Agent identity & behavior</h2>
 
       <label for="agent-name">Agent name</label>
       <input id="agent-name" type="text" maxlength="60" autocomplete="off" placeholder="Executive Companion" />
 
       <label for="wake-name">Wake name</label>
       <input id="wake-name" type="text" maxlength="40" autocomplete="off" placeholder="Astra" />
-      <p class="muted">When passive, the agent only starts a conversation after hearing this name.</p>
 
-      <label for="avatar-style">Avatar</label>
+      <label for="avatar-style">Avatar role/style</label>
       <select id="avatar-style">
-        <option value="corporate_female_suit">Corporate Female — Pant Coat</option>
+        <option value="corporate_female_suit">Corporate Female — Pant Coat / Business Suit</option>
       </select>
-      <p class="muted">The real rigged 3D avatar pack will plug into this selector; no fake duplicate options are shown.</p>
 
       <label for="avatar-scale">Avatar size <strong id="avatar-scale-value">100%</strong></label>
       <input id="avatar-scale" type="range" min="55" max="180" step="5" value="100" />
@@ -82,7 +103,7 @@
         <option value="concise">Concise Executive</option>
       </select>
 
-      <label for="movement-level">Movement level</label>
+      <label for="movement-level">Body expressiveness</label>
       <select id="movement-level">
         <option value="subtle">Subtle</option>
         <option value="normal">Normal</option>
@@ -101,7 +122,7 @@
       <div class="setting">
         <div>
           <strong>Proactive speech</strong>
-          <p class="muted">Disabled by default. The agent must not speak randomly; only real event triggers may use this later.</p>
+          <p class="muted">Off by default. Random self-speaking is not allowed.</p>
         </div>
         <label class="switch">
           <input id="proactive-speech" type="checkbox" />
@@ -124,12 +145,12 @@
     </section>
 
     <footer>
-      <span>Secure credential stays encrypted on this PC.</span>
-      <span>Owner-controlled Companion Runtime</span>
+      <span>Rigged avatar settings are owner-controlled.</span>
+      <span>Device credentials never enter the visible avatar renderer.</span>
     </footer>
   </main>
 
-  <script src="./renderer.js"></script>
-  <script src="./agent-settings.js"></script>
+  <script type="module" src="./renderer.js"></script>
+  <script type="module" src="./agent-settings.js"></script>
 </body>
 </html>

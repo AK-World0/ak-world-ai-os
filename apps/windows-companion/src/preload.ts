@@ -1,6 +1,15 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 contextBridge.exposeInMainWorld("akCompanion", {
+  avatarModelInfo: () => ipcRenderer.invoke("companion:avatar-model-info"),
+  avatarImportModel: () => ipcRenderer.invoke("companion:avatar-import-model"),
+  avatarModelPayload: () => ipcRenderer.invoke("companion:avatar-model-payload"),
+  onAvatarModelChanged: (listener: (info: unknown) => void) => {
+    const wrapped = (_event: Electron.IpcRendererEvent, info: unknown) => listener(info);
+    ipcRenderer.on("companion:avatar-model-changed", wrapped);
+    return () => ipcRenderer.removeListener("companion:avatar-model-changed", wrapped);
+  },
+
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) => ipcRenderer.invoke("companion:voice-profile-update", payload),
   voiceTranscribe: (payload: unknown) => ipcRenderer.invoke("companion:voice-transcribe", payload),

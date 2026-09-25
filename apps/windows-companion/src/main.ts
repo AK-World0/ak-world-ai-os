@@ -1,5 +1,7 @@
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, screen, session, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, screen, session, Tray, dialog } from "electron";
 import { claimPairing } from "./runtime/api";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
@@ -7,6 +9,165 @@ import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
 import { deviceVoiceRequest } from "./runtime/voice";
 import type { CompanionSnapshot, CompanionStatus, DeviceNotificationEvent, StoredIdentity } from "./runtime/types";
+
+
+const AK_RIGGED_AVATAR_MODEL_MAX_BYTES = 80 * 1024 * 1024;
+
+type LocalAvatarModelMetadata = {
+  schema_version: 1;
+  original_name: string;
+  stored_file: string;
+  format: "vrm" | "glb";
+  size_bytes: number;
+  sha256: string;
+  imported_at: string;
+};
+
+type PublicAvatarModelInfo = {
+  installed: boolean;
+  original_name?: string;
+  format?: "vrm" | "glb";
+  size_bytes?: number;
+  sha256?: string;
+  imported_at?: string;
+};
+
+function avatarModelDirectory(): string {
+  return path.join(app.getPath("userData"), "rigged-avatars");
+}
+
+function avatarMetadataPath(): string {
+  return path.join(avatarModelDirectory(), "active-model.json");
+}
+
+async function readAvatarModelMetadata(): Promise<LocalAvatarModelMetadata | null> {
+  try {
+    const raw = await readFile(avatarMetadataPath(), "utf8");
+    const value = JSON.parse(raw) as LocalAvatarModelMetadata;
+    if (
+      value.schema_version !== 1 ||
+      !value.stored_file ||
+      (value.format !== "vrm" && value.format !== "glb")
+    ) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+function publicAvatarInfo(value: LocalAvatarModelMetadata | null): PublicAvatarModelInfo {
+  if (!value) return { installed: false };
+  return {
+    installed: true,
+    original_name: value.original_name,
+    format: value.format,
+    size_bytes: value.size_bytes,
+    sha256: value.sha256,
+    imported_at: value.imported_at,
+  };
+}
+
+async function getPublicAvatarModelInfo(): Promise<PublicAvatarModelInfo> {
+  const meta = await readAvatarModelMetadata();
+  if (!meta) return { installed: false };
+
+  const modelPath = path.join(avatarModelDirectory(), meta.stored_file);
+  try {
+    const info = await stat(modelPath);
+    if (!info.isFile() || info.size !== meta.size_bytes) return { installed: false };
+  } catch {
+    return { installed: false };
+  }
+
+  return publicAvatarInfo(meta);
+}
+
+async function importRiggedAvatarModel(): Promise<PublicAvatarModelInfo> {
+  const picked = await dialog.showOpenDialog({
+    title: "Import corporate rigged avatar",
+    properties: ["openFile"],
+    filters: [
+      { name: "Rigged avatar model", extensions: ["vrm", "glb"] },
+    ],
+  });
+
+  if (picked.canceled || picked.filePaths.length !== 1) {
+    return getPublicAvatarModelInfo();
+  }
+
+  const source = picked.filePaths[0];
+  const extension = path.extname(source).toLowerCase();
+  if (extension !== ".vrm" && extension !== ".glb") {
+    throw new Error("Only .vrm or .glb rigged avatar files are allowed.");
+  }
+
+  const sourceStat = await stat(source);
+  if (!sourceStat.isFile() || sourceStat.size < 1024) {
+    throw new Error("Selected avatar model is invalid.");
+  }
+  if (sourceStat.size > AK_RIGGED_AVATAR_MODEL_MAX_BYTES) {
+    throw new Error("Avatar model is larger than the 80 MB local safety limit.");
+  }
+
+  const format: "vrm" | "glb" = extension === ".vrm" ? "vrm" : "glb";
+  const dir = avatarModelDirectory();
+  await mkdir(dir, { recursive: true });
+
+  const storedFile = `active-avatar.${format}`;
+  const destination = path.join(dir, storedFile);
+  await copyFile(source, destination);
+
+  const bytes = await readFile(destination);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+  const metadata: LocalAvatarModelMetadata = {
+    schema_version: 1,
+    original_name: path.basename(source),
+    stored_file: storedFile,
+    format,
+    size_bytes: bytes.length,
+    sha256,
+    imported_at: new Date().toISOString(),
+  };
+
+  await writeFile(
+    avatarMetadataPath(),
+    `${JSON.stringify(metadata, null, 2)}\n`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+
+  const oldExtension = format === "vrm" ? "glb" : "vrm";
+  await rm(path.join(dir, `active-avatar.${oldExtension}`), { force: true });
+
+  return publicAvatarInfo(metadata);
+}
+
+async function readRiggedAvatarPayload(): Promise<{
+  info: PublicAvatarModelInfo;
+  base64: string;
+} | null> {
+  const meta = await readAvatarModelMetadata();
+  if (!meta) return null;
+
+  const modelPath = path.join(avatarModelDirectory(), meta.stored_file);
+  const bytes = await readFile(modelPath);
+
+  if (bytes.length !== meta.size_bytes) {
+    throw new Error("Stored avatar model failed integrity-size validation.");
+  }
+
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (sha256 !== meta.sha256) {
+    throw new Error("Stored avatar model failed integrity validation.");
+  }
+
+  return {
+    info: publicAvatarInfo(meta),
+    base64: bytes.toString("base64"),
+  };
+}
 
 let mainWindow: BrowserWindow | null = null;
 let avatarWindow: BrowserWindow | null = null;
@@ -281,6 +442,27 @@ declare global {
 }
 
 app.whenReady().then(async () => {
+
+  ipcMain.handle(
+    "companion:avatar-model-info",
+    async () => getPublicAvatarModelInfo(),
+  );
+
+  ipcMain.handle(
+    "companion:avatar-import-model",
+    async () => {
+      const info = await importRiggedAvatarModel();
+      avatarWindow?.webContents.send("companion:avatar-model-changed", info);
+      mainWindow?.webContents.send("companion:avatar-model-changed", info);
+      return info;
+    },
+  );
+
+  ipcMain.handle(
+    "companion:avatar-model-payload",
+    async () => readRiggedAvatarPayload(),
+  );
+
   app.setName(APP_NAME);
   if (process.platform === "win32") app.setAppUserModelId("com.akworld.executivecompanion");
 

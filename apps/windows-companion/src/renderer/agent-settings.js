@@ -2,6 +2,7 @@
   if (!window.akCompanion) return;
 
   const card = document.getElementById("agent-owner-controls");
+  const modelCard = document.getElementById("rigged-model-card");
   const nameInput = document.getElementById("agent-name");
   const wakeInput = document.getElementById("wake-name");
   const avatarStyle = document.getElementById("avatar-style");
@@ -14,14 +15,19 @@
   const save = document.getElementById("save-agent-settings");
   const result = document.getElementById("agent-settings-result");
 
-  if (!card || !nameInput || !wakeInput || !avatarScale || !save) return;
+  const importModel = document.getElementById("import-rigged-model");
+  const modelName = document.getElementById("rigged-model-name");
+  const modelMeta = document.getElementById("rigged-model-meta");
+  const modelResult = document.getElementById("rigged-model-result");
+
+  if (!card || !modelCard || !nameInput || !wakeInput || !avatarScale || !save) return;
 
   let paired = false;
 
-  function setResult(value, isError = false) {
-    if (!result) return;
-    result.textContent = String(value || "");
-    result.style.color = isError ? "#ffb4ab" : "";
+  function setResult(element, value, isError = false) {
+    if (!element) return;
+    element.textContent = String(value || "");
+    element.style.color = isError ? "#ffb4ab" : "";
   }
 
   function applyProfile(profile) {
@@ -36,15 +42,47 @@
     proactive.checked = profile.proactive_speech === true;
   }
 
+  function applyModelInfo(info) {
+    if (info?.installed) {
+      modelName.textContent = String(info.original_name || "Imported rigged avatar");
+      const mb = Number(info.size_bytes || 0) / (1024 * 1024);
+      const hash = String(info.sha256 || "").slice(0, 12);
+      modelMeta.textContent =
+        `${String(info.format || "").toUpperCase()} · ${mb.toFixed(1)} MB · SHA ${hash}…`;
+      return;
+    }
+
+    modelName.textContent = "Development female rig reference";
+    modelMeta.textContent =
+      "Real skeleton engine is active. Import the final licensed corporate female pant-coat VRM/GLB here.";
+  }
+
+  async function loadModelInfo() {
+    try {
+      const info = await window.akCompanion.avatarModelInfo();
+      applyModelInfo(info || {});
+      setResult(modelResult, "");
+    } catch (error) {
+      setResult(
+        modelResult,
+        error instanceof Error ? error.message : "Could not read avatar model status.",
+        true,
+      );
+    }
+  }
+
   async function loadProfile() {
     if (!paired) return;
     try {
       const next = await window.akCompanion.voiceProfile();
       applyProfile(next || {});
       card.classList.remove("hidden");
-      setResult("");
+      modelCard.classList.remove("hidden");
+      setResult(result, "");
+      await loadModelInfo();
     } catch (error) {
       setResult(
+        result,
         error instanceof Error ? error.message : "Could not load agent settings.",
         true,
       );
@@ -55,18 +93,40 @@
     avatarScaleValue.textContent = `${avatarScale.value}%`;
   });
 
+  importModel?.addEventListener("click", async () => {
+    importModel.disabled = true;
+    setResult(modelResult, "Opening secure model picker…");
+    try {
+      const info = await window.akCompanion.avatarImportModel();
+      applyModelInfo(info || {});
+      setResult(
+        modelResult,
+        info?.installed
+          ? "Rigged corporate avatar imported. Visible agent will reload it automatically."
+          : "No new model selected.",
+      );
+    } catch (error) {
+      setResult(
+        modelResult,
+        error instanceof Error ? error.message : "Could not import rigged avatar.",
+        true,
+      );
+    } finally {
+      importModel.disabled = false;
+    }
+  });
+
   save.addEventListener("click", async () => {
     const assistantName = nameInput.value.trim();
     const wakeName = wakeInput.value.trim();
 
     if (!assistantName || !wakeName) {
-      setResult("Agent name and wake name are required.", true);
+      setResult(result, "Agent name and wake name are required.", true);
       return;
     }
 
     save.disabled = true;
-    setResult("Saving…");
-
+    setResult(result, "Saving…");
     try {
       const next = await window.akCompanion.voiceProfileUpdate({
         assistant_name: assistantName,
@@ -80,11 +140,11 @@
         proactive_speech: proactive.checked,
         activation_mode: "wake_name",
       });
-
       applyProfile(next || {});
-      setResult("Agent settings saved.");
+      setResult(result, "Agent settings saved.");
     } catch (error) {
       setResult(
+        result,
         error instanceof Error ? error.message : "Could not save agent settings.",
         true,
       );
@@ -93,17 +153,21 @@
     }
   });
 
+  if (typeof window.akCompanion.onAvatarModelChanged === "function") {
+    window.akCompanion.onAvatarModelChanged((info) => applyModelInfo(info || {}));
+  }
+
   window.akCompanion.onSnapshot((snapshot) => {
     const nextPaired = snapshot?.paired === true;
-
     if (nextPaired !== paired) {
       paired = nextPaired;
-
       if (paired) {
         card.classList.remove("hidden");
+        modelCard.classList.remove("hidden");
         void loadProfile();
       } else {
         card.classList.add("hidden");
+        modelCard.classList.add("hidden");
       }
     }
   });
@@ -111,9 +175,9 @@
   window.akCompanion.getSnapshot()
     .then((snapshot) => {
       paired = snapshot?.paired === true;
-
       if (paired) {
         card.classList.remove("hidden");
+        modelCard.classList.remove("hidden");
         void loadProfile();
       }
     })

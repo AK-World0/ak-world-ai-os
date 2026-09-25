@@ -1,0 +1,12 @@
+Purpose: bundled rigged female development/reference model for verifying the real VRM skeleton runtime.
+It is NOT the final AK World corporate realistic avatar appearance.
+
+Source:
+https://github.com/madjin/vrm-samples/blob/master/vroid/fem_vroid.vrm
+
+Repository:
+https://github.com/madjin/vrm-samples
+The repository documents CC0 sample models and describes CC0 models as editable/free to use.
+
+Final AK World corporate avatar:
+Use the separate Owner Dashboard "Import corporate rigged model" control to install a licensed VRM/GLB.
