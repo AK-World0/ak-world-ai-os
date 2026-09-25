@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feature/executive-companion-master-agent-20260925
     paths:
       - "apps/windows-companion/**"
       - "package.json"
