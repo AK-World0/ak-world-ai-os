@@ -25,3 +25,8 @@ body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-ser
 @keyframes walkSway{from{transform:translateY(-1px) rotate(-1deg)}to{transform:translateY(-8px) rotate(1.1deg)}}
 @keyframes glowBreath{0%,100%{opacity:.58;transform:scaleX(.92)}50%{opacity:.92;transform:scaleX(1.05)}}
 @keyframes wave{from{height:7px;opacity:.7}to{height:24px;opacity:1}}
+
+/* Owner-controlled scale multiplier. Real skeletal locomotion belongs to the rigged-avatar engine. */
+.executive-avatar {
+  --owner-avatar-scale: 1;
+}
