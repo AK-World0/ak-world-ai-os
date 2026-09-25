@@ -48,29 +48,31 @@ jobs:
             --pattern "*.vrm" `
             --clobber
 
-          $itemsJson = @'
-[
-  {"file":"Asian_F_1_Busi.vrm","sha":"0b386d1837de13045efa2a0749e961bb9bdb4e4467cc9cc3a2f445dbcb652bf3"},
-  {"file":"White_F_1_Busi.vrm","sha":"6f7f6997f688ea99a7a0dc6da1f129e89e89bc943f4ab7b7138c39c47798815b"},
-  {"file":"Asian_M_1_Busi.vrm","sha":"cf5c8848d89034a9d1c4734484c699b8d71f7e3afa43311cb98b1f21ee98644a"},
-  {"file":"White_M_1_Busi.vrm","sha":"56b0a94a20bb8f5eeb8a5ed14ebc0380a1e887257fe1ee412f3974ad3bd1e365"},
-  {"file":"Black_F_1_Casual.vrm","sha":"9b349d7e5dc430a1b54d38cb67e153d92330ac732657f3369b89c51ea94cee2f"},
-  {"file":"Hispanic_M_1_Casual.vrm","sha":"2250a1a9ba0c93bfeff70646a871bde4b11780b9f47f09164148156b8c475713"}
-]
-'@
-          $items = $itemsJson | ConvertFrom-Json
+          $items = @(
+            "Asian_F_1_Busi.vrm|0b386d1837de13045efa2a0749e961bb9bdb4e4467cc9cc3a2f445dbcb652bf3"
+            "White_F_1_Busi.vrm|6f7f6997f688ea99a7a0dc6da1f129e89e89bc943f4ab7b7138c39c47798815b"
+            "Asian_M_1_Busi.vrm|cf5c8848d89034a9d1c4734484c699b8d71f7e3afa43311cb98b1f21ee98644a"
+            "White_M_1_Busi.vrm|56b0a94a20bb8f5eeb8a5ed14ebc0380a1e887257fe1ee412f3974ad3bd1e365"
+            "Black_F_1_Casual.vrm|9b349d7e5dc430a1b54d38cb67e153d92330ac732657f3369b89c51ea94cee2f"
+            "Hispanic_M_1_Casual.vrm|2250a1a9ba0c93bfeff70646a871bde4b11780b9f47f09164148156b8c475713"
+          )
 
-          foreach ($item in $items) {
-            $target = Join-Path $dir $item.file
+          foreach ($entry in $items) {
+            $parts = $entry.Split("|", 2)
+            $file = $parts[0]
+            $expectedSha = $parts[1]
+            $target = Join-Path $dir $file
+
             if (-not (Test-Path $target)) {
-              throw "Avatar release asset missing: $($item.file)"
+              throw "Avatar release asset missing: $file"
             }
             if ((Get-Item $target).Length -lt 500000) {
-              throw "Avatar release asset invalid: $($item.file)"
+              throw "Avatar release asset invalid: $file"
             }
+
             $actual = (Get-FileHash -Algorithm SHA256 $target).Hash.ToLowerInvariant()
-            if ($actual -ne $item.sha) {
-              throw "Avatar SHA mismatch: $($item.file)"
+            if ($actual -ne $expectedSha) {
+              throw "Avatar SHA mismatch: $file"
             }
           }
 
