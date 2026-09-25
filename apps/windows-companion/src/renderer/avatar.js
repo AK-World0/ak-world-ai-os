@@ -1,23 +1,45 @@
+import { avatarById } from "./avatar-catalog.js";
+import { HumanAvatarRuntime } from "./avatar-runtime.js";
+
 (() => {
   const stage = document.getElementById("avatar-stage");
   const bubble = document.getElementById("speech-bubble");
   const speechText = document.getElementById("speech-text");
-  const avatar = document.getElementById("executive-avatar");
-  if (!stage || !bubble || !speechText || !avatar || !window.akCompanion) return;
+  const stateLabel = document.getElementById("state-label");
+  const canvas = document.getElementById("avatar-canvas");
+  const engineStatus = document.getElementById("avatar-engine-status");
+  if (!stage || !bubble || !speechText || !canvas || !window.akCompanion) return;
+
+  const human = new HumanAvatarRuntime(canvas, engineStatus);
 
   let snapshot = null;
   let profile = {
     assistant_name: "Executive Companion",
     wake_name: "Astra",
     preferred_language: "roman_ur",
+    avatar_id: "executive_female_1",
     avatar_scale: 100,
+    avatar_position: "right",
     personality_style: "adaptive",
     movement_level: "normal",
+    agent_role: "ai_ceo",
+    greeting_style: "hello",
+    startup_briefing: true,
     proactive_speech: false,
     activation_mode: "wake_name",
   };
+  let localSettings = {
+    mic_muted: false,
+    emergency_stop: false,
+    quiet_hours_enabled: false,
+    quiet_hours_start: "22:00",
+    quiet_hours_end: "07:00",
+    avatar_position: "right",
+    active_avatar_id: "executive_female_1",
+  };
 
   let preferredLanguage = "roman_ur";
+  let loadedAvatarKey = "";
   let stream = null;
   let audioContext = null;
   let analyser = null;
@@ -31,9 +53,12 @@
   let busyGenerating = false;
   let speaking = false;
   let currentAudio = null;
+  let playbackContext = null;
+  let playbackFrame = null;
   let currentAudioFinish = null;
   let bubbleTimer = null;
   let conversationActiveUntil = 0;
+  let startupBriefAttempted = false;
 
   const INTERNAL_MARKERS = [
     "chat analysis",
@@ -50,19 +75,22 @@
     "assistant (untrusted context)",
   ];
 
+  const LABELS = {
+    idle: "Ready",
+    attentive: "Attentive",
+    listening: "Listening",
+    thinking: "Thinking",
+    speaking: "Speaking",
+    greeting: "Good to see you",
+    interrupted: "Listening to you",
+    walking: "Moving",
+    urgent: "Needs attention",
+  };
+
   function setState(next) {
     stage.dataset.state = next;
-  }
-
-  function showBubble(text, holdMs = 7200) {
-    const value = String(text || "").trim();
-    if (!value || containsInternalText(value)) return;
-
-    speechText.textContent = value;
-    bubble.classList.add("visible");
-
-    if (bubbleTimer) clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(() => bubble.classList.remove("visible"), holdMs);
+    stateLabel.textContent = LABELS[next] || "Ready";
+    human.setState(next);
   }
 
   function containsInternalText(value) {
@@ -70,12 +98,17 @@
     return INTERNAL_MARKERS.some((marker) => lower.includes(marker));
   }
 
-  function safeError(error) {
-    const value =
-      error instanceof Error
-        ? error.message
-        : String(error || "Voice connection problem.");
+  function showBubble(text, holdMs = 7600) {
+    const value = String(text || "").trim();
+    if (!value || containsInternalText(value)) return;
+    speechText.textContent = value;
+    bubble.classList.add("visible");
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    bubbleTimer = setTimeout(() => bubble.classList.remove("visible"), holdMs);
+  }
 
+  function safeError(error) {
+    const value = error instanceof Error ? error.message : String(error || "Connection problem.");
     return value.length > 180 ? `${value.slice(0, 177)}…` : value;
   }
 
@@ -92,25 +125,21 @@
   function inferLanguage(text) {
     const value = String(text || "").trim();
     if (!value) return preferredLanguage;
-
     if (/[\u4e00-\u9fff]/u.test(value)) return "zh";
     if (/[\u0600-\u06ff]/u.test(value)) return "ur";
     if (/[\u0900-\u097f]/u.test(value)) return "hi";
 
     const lower = value.toLowerCase();
-    const romanUrduWords = [
+    const roman = [
       "mujhe","mera","meri","mere","kya","kia","kaise","kase","batao","bata",
       "karna","karo","hai","hain","ho","nahi","nahin","acha","theek","thik",
-      "aap","ap","ham","hum","ka","ki","ke","ko","se"
+      "aap","ap","ham","hum","ka","ki","ke","ko","se","aj","aaj","kal",
     ];
-
-    const matches = romanUrduWords.reduce(
-      (count, word) =>
-        count + (new RegExp(`\\b${word}\\b`, "i").test(lower) ? 1 : 0),
+    const count = roman.reduce(
+      (total, word) => total + (new RegExp(`\\b${word}\\b`, "i").test(lower) ? 1 : 0),
       0,
     );
-
-    return matches >= 2 ? "roman_ur" : "en";
+    return count >= 2 ? "roman_ur" : "en";
   }
 
   function normalizeWords(value) {
@@ -129,7 +158,6 @@
 
   function hasWakeName(text) {
     const normalized = normalizeWords(text);
-
     return wakeCandidates().some(
       (name) =>
         normalized === name ||
@@ -146,26 +174,91 @@
     conversationActiveUntil = Date.now() + 45_000;
   }
 
+  function quietNow() {
+    if (!localSettings.quiet_hours_enabled) return false;
+    const now = new Date();
+    const minutes = now.getHours() * 60 + now.getMinutes();
+
+    const parse = (value) => {
+      const [h, m] = String(value || "00:00").split(":").map(Number);
+      return Math.max(0, Math.min(1439, (h || 0) * 60 + (m || 0)));
+    };
+
+    const start = parse(localSettings.quiet_hours_start);
+    const end = parse(localSettings.quiet_hours_end);
+    return start <= end
+      ? minutes >= start && minutes < end
+      : minutes >= start || minutes < end;
+  }
+
   function applyProfile(next) {
     profile = { ...profile, ...(next || {}) };
     preferredLanguage = String(profile.preferred_language || "roman_ur");
+    human.setScale(profile.avatar_scale || 100);
+    human.setMovement(profile.movement_level || "normal");
+    void refreshAvatar();
+  }
 
-    const scale = Math.max(
-      55,
-      Math.min(180, Number(profile.avatar_scale || 100)),
-    );
+  function applyLocalSettings(next) {
+    localSettings = { ...localSettings, ...(next || {}) };
+    if (localSettings.emergency_stop) {
+      stopMicrophone();
+      stopCurrentAudio();
+      setState("idle");
+      return;
+    }
+    void refreshAvatar();
+    if (snapshot?.paired && snapshot?.status === "online" && !localSettings.mic_muted) {
+      void startMicrophone();
+    } else if (localSettings.mic_muted) {
+      stopMicrophone();
+    }
+  }
 
-    avatar.style.setProperty("--owner-avatar-scale", String(scale / 100));
+  async function refreshAvatar(force = false) {
+    try {
+      const desired = String(profile.avatar_id || localSettings.active_avatar_id || "executive_female_1");
+
+      if (desired === "custom") {
+        const payload = await window.akCompanion.avatarCustomPayload();
+        if (payload?.info?.sha256) {
+          const key = `custom:${payload.info.sha256}`;
+          if (force || key !== loadedAvatarKey) {
+            await human.loadCustom(payload);
+            loadedAvatarKey = key;
+          }
+          return;
+        }
+      }
+
+      const item = avatarById(desired);
+      const key = `builtin:${item.id}`;
+      if (!force && key === loadedAvatarKey) return;
+      await human.loadUrl(item.url, key, item.name);
+      loadedAvatarKey = key;
+    } catch (error) {
+      human.status(safeError(error), "warning");
+    }
   }
 
   function blobBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () =>
-        resolve(String(reader.result).split(",")[1] || "");
+      reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
       reader.onerror = () => reject(reader.error);
       reader.readAsDataURL(blob);
     });
+  }
+
+  async function closePlaybackGraph() {
+    if (playbackFrame) cancelAnimationFrame(playbackFrame);
+    playbackFrame = null;
+    human.setSpeechLevel(0);
+    if (playbackContext) {
+      const ctx = playbackContext;
+      playbackContext = null;
+      await ctx.close().catch(() => {});
+    }
   }
 
   function stopCurrentAudio() {
@@ -174,12 +267,10 @@
         currentAudio.pause();
         currentAudio.currentTime = 0;
       } catch {}
-
       currentAudio = null;
     }
-
     speaking = false;
-
+    void closePlaybackGraph();
     if (currentAudioFinish) {
       const finish = currentAudioFinish;
       currentAudioFinish = null;
@@ -187,37 +278,103 @@
     }
   }
 
-  function playBase64(value) {
+  function playBase64(value, state = "speaking") {
     if (!value) return Promise.resolve();
-
     stopCurrentAudio();
 
     return new Promise((resolve) => {
       let settled = false;
-
       const finish = () => {
         if (settled) return;
         settled = true;
+        speaking = false;
         currentAudio = null;
         currentAudioFinish = null;
-        speaking = false;
+        human.setSpeechLevel(0);
+        void closePlaybackGraph();
         resolve();
       };
 
       const audio = new Audio(`data:audio/mpeg;base64,${value}`);
+      const ctx = new AudioContext();
+      const source = ctx.createMediaElementSource(audio);
+      const voiceAnalyser = ctx.createAnalyser();
+      voiceAnalyser.fftSize = 512;
+      voiceAnalyser.smoothingTimeConstant = 0.36;
+      source.connect(voiceAnalyser);
+      voiceAnalyser.connect(ctx.destination);
+      playbackContext = ctx;
+
+      const bins = new Uint8Array(voiceAnalyser.frequencyBinCount);
+      const lipLoop = () => {
+        if (!speaking || currentAudio !== audio) return;
+        voiceAnalyser.getByteFrequencyData(bins);
+        let total = 0;
+        const limit = Math.min(88, bins.length);
+        for (let i = 2; i < limit; i += 1) total += bins[i];
+        human.setSpeechLevel(Math.min(1, total / Math.max(1, limit - 2) / 88));
+        playbackFrame = requestAnimationFrame(lipLoop);
+      };
+
+      speaking = true;
       currentAudio = audio;
       currentAudioFinish = finish;
-      speaking = true;
-      setState("speaking");
+      setState(state);
       audio.onended = finish;
       audio.onerror = finish;
-      audio.play().catch(finish);
+
+      void ctx.resume()
+        .then(() => {
+          lipLoop();
+          return audio.play();
+        })
+        .catch(finish);
     });
   }
 
-  async function transcribeUtterance(blob) {
-    const audio_base64 = await blobBase64(blob);
+  async function maybeStartupBriefing() {
+    if (
+      startupBriefAttempted ||
+      !snapshot?.paired ||
+      snapshot?.status !== "online" ||
+      profile.startup_briefing !== true ||
+      localSettings.emergency_stop ||
+      quietNow()
+    ) return;
 
+    startupBriefAttempted = true;
+
+    const dateKey = new Date().toISOString().slice(0, 10);
+    const storageKey = `ak-startup-briefing:${snapshot.deviceId || "device"}`;
+    if (localStorage.getItem(storageKey) === dateKey) return;
+
+    try {
+      const briefing = await window.akCompanion.voiceBriefing();
+      const text = String(briefing?.text || "").trim();
+      if (!text || containsInternalText(text)) return;
+
+      localStorage.setItem(storageKey, dateKey);
+      showBubble(text, 12000);
+      setState("greeting");
+
+      const speech = await window.akCompanion.voiceSynthesize({
+        text,
+        preferred_language: preferredLanguage,
+      });
+
+      if (speech?.audio_base64 && !quietNow()) {
+        await playBase64(String(speech.audio_base64), "greeting");
+      }
+    } catch (error) {
+      const message = safeError(error);
+      if (!containsInternalText(message)) human.status(message, "warning");
+    } finally {
+      if (!localSettings.mic_muted && !localSettings.emergency_stop) setState("idle");
+    }
+  }
+
+  async function transcribe(blob) {
+    const audio_base64 = await blobBase64(blob);
     let result = await window.akCompanion.voiceTranscribe({
       audio_base64,
       encoding: "WEBM_OPUS",
@@ -225,41 +382,38 @@
       language_code: speechCode(preferredLanguage),
     });
 
-    let text = String(result.transcript || "").trim();
-
+    let text = String(result?.transcript || "").trim();
     if (!text) {
-      const fallbackCode =
-        preferredLanguage === "en" ? "ur-IN" : "en-US";
-
       result = await window.akCompanion.voiceTranscribe({
         audio_base64,
         encoding: "WEBM_OPUS",
         sample_rate_hertz: 0,
-        language_code: fallbackCode,
+        language_code: preferredLanguage === "en" ? "ur-IN" : "en-US",
       });
-
-      text = String(result.transcript || "").trim();
+      text = String(result?.transcript || "").trim();
     }
-
     return text;
   }
 
   async function handleUtterance(blob) {
-    if (!blob || blob.size < 900 || busyGenerating) return;
+    if (!blob || blob.size < 900 || busyGenerating || localSettings.emergency_stop) return;
 
     try {
-      const text = await transcribeUtterance(blob);
-
+      const text = await transcribe(blob);
       if (!text) {
         setState("idle");
         return;
       }
 
       const addressed = hasWakeName(text);
-
       if (!conversationIsActive() && !addressed) {
         setState("idle");
         return;
+      }
+
+      if (speaking) {
+        setState("interrupted");
+        stopCurrentAudio();
       }
 
       activateConversation();
@@ -273,8 +427,7 @@
         use_company_brain: true,
       });
 
-      const answer = String(turn.response_text || "").trim();
-
+      const answer = String(turn?.response_text || "").trim();
       if (!answer || containsInternalText(answer)) {
         busyGenerating = false;
         setState("idle");
@@ -284,137 +437,91 @@
       showBubble(answer);
       busyGenerating = false;
 
-      if (turn.audio_base64) {
+      if (turn?.audio_base64 && !quietNow()) {
         await playBase64(String(turn.audio_base64));
       }
 
       activateConversation();
-
-      if (!busyGenerating) {
-        setState("listening");
-      }
+      if (!busyGenerating) setState("attentive");
     } catch (error) {
       busyGenerating = false;
-      setState("error");
-
+      setState("idle");
       const message = safeError(error);
-      if (!containsInternalText(message)) {
-        showBubble(message, 4200);
-      }
-
-      setTimeout(
-        () =>
-          setState(
-            conversationIsActive() ? "listening" : "idle",
-          ),
-        1600,
-      );
+      if (!containsInternalText(message)) showBubble(message, 4200);
     }
   }
 
   async function finishUtterance() {
     if (!recorder || recorder.state === "inactive") return;
-
     const active = recorder;
     recorder = null;
 
     const blob = await new Promise((resolve) => {
       active.addEventListener(
         "stop",
-        () => {
-          resolve(
-            new Blob(
-              chunks,
-              { type: active.mimeType || "audio/webm" },
-            ),
-          );
-        },
+        () => resolve(new Blob(chunks, { type: active.mimeType || "audio/webm" })),
         { once: true },
       );
-
       active.stop();
     });
 
     chunks = [];
     utteranceStartedAt = 0;
     lastLoudAt = 0;
-
     void handleUtterance(blob);
   }
 
   function beginUtterance() {
-    if (!stream || busyGenerating || recorder) return;
+    if (!stream || busyGenerating || recorder || localSettings.mic_muted || localSettings.emergency_stop) return;
 
     if (speaking) {
+      setState("interrupted");
       stopCurrentAudio();
     }
 
-    const mime =
-      MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : "audio/webm";
 
     chunks = [];
     recorder = new MediaRecorder(stream, { mimeType: mime });
-
     recorder.ondataavailable = (event) => {
       if (event.data.size) chunks.push(event.data);
     };
-
     recorder.start(180);
     utteranceStartedAt = Date.now();
     lastLoudAt = Date.now();
-
     setState("listening");
   }
 
   function monitorVoice() {
     if (
+      localSettings.mic_muted ||
+      localSettings.emergency_stop ||
       !analyser ||
       !stream ||
       stream.getTracks().every((track) => track.readyState !== "live")
-    ) {
-      return;
-    }
+    ) return;
 
     const data = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(data);
-
     let sum = 0;
     for (const sample of data) sum += sample * sample;
-
-    const rms = Math.sqrt(
-      sum / Math.max(1, data.length),
-    );
+    const rms = Math.sqrt(sum / Math.max(1, data.length));
 
     if (!recorder && !busyGenerating && !speaking) {
-      noiseFloor = Math.max(
-        0.003,
-        Math.min(
-          0.02,
-          noiseFloor * 0.985 + rms * 0.015,
-        ),
-      );
+      noiseFloor = Math.max(0.003, Math.min(0.02, noiseFloor * 0.985 + rms * 0.015));
     }
 
-    const threshold = Math.max(
-      0.022,
-      noiseFloor * 3.2,
-    );
-
+    const threshold = Math.max(0.023, noiseFloor * 3.4);
     const loud = rms > threshold;
 
     if (speaking) {
-      loudFrames =
-        loud && rms > threshold * 1.7
-          ? loudFrames + 1
-          : 0;
-
-      if (loudFrames >= 7) {
+      loudFrames = loud && rms > threshold * 2.3 ? loudFrames + 1 : 0;
+      if (loudFrames >= 10) {
         loudFrames = 0;
         beginUtterance();
       }
-
       return;
     }
 
@@ -422,29 +529,17 @@
 
     if (!recorder) {
       loudFrames = loud ? loudFrames + 1 : 0;
-
-      if (loudFrames >= 4) {
+      if (loudFrames >= 5) {
         loudFrames = 0;
         beginUtterance();
       }
-
       return;
     }
 
-    if (loud) {
-      lastLoudAt = Date.now();
-    }
-
-    const elapsed =
-      Date.now() - utteranceStartedAt;
-
-    const silentFor =
-      Date.now() - lastLoudAt;
-
-    if (
-      (elapsed > 650 && silentFor > 1050) ||
-      elapsed > 16_000
-    ) {
+    if (loud) lastLoudAt = Date.now();
+    const elapsed = Date.now() - utteranceStartedAt;
+    const silentFor = Date.now() - lastLoudAt;
+    if ((elapsed > 700 && silentFor > 1100) || elapsed > 16_000) {
       void finishUtterance();
     }
   }
@@ -453,10 +548,10 @@
     if (
       stream ||
       !snapshot?.paired ||
-      snapshot?.status !== "online"
-    ) {
-      return;
-    }
+      snapshot?.status !== "online" ||
+      localSettings.mic_muted ||
+      localSettings.emergency_stop
+    ) return;
 
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -470,116 +565,79 @@
       });
 
       audioContext = new AudioContext();
-
-      const source =
-        audioContext.createMediaStreamSource(stream);
-
+      const source = audioContext.createMediaStreamSource(stream);
       analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.12;
-
       source.connect(analyser);
 
-      if (monitorTimer) {
-        clearInterval(monitorTimer);
-      }
-
-      monitorTimer =
-        setInterval(monitorVoice, 50);
-
+      if (monitorTimer) clearInterval(monitorTimer);
+      monitorTimer = setInterval(monitorVoice, 50);
       setState("idle");
     } catch {
-      setState("error");
-      showBubble(
-        "Windows microphone access is needed for voice activation.",
-        5200,
-      );
+      showBubble("Microphone permission is required for hands-free voice activation.", 6000);
     }
   }
 
   function stopMicrophone() {
-    if (monitorTimer) {
-      clearInterval(monitorTimer);
-    }
-
+    if (monitorTimer) clearInterval(monitorTimer);
     monitorTimer = null;
-
     if (recorder && recorder.state !== "inactive") {
-      try {
-        recorder.stop();
-      } catch {}
+      try { recorder.stop(); } catch {}
     }
-
     recorder = null;
     chunks = [];
-
-    stream?.getTracks()
-      .forEach((track) => track.stop());
-
+    stream?.getTracks().forEach((track) => track.stop());
     stream = null;
     analyser = null;
-
     if (audioContext) {
-      void audioContext.close()
-        .catch(() => {});
+      void audioContext.close().catch(() => {});
       audioContext = null;
     }
-
-    stopCurrentAudio();
-    conversationActiveUntil = 0;
-    setState("idle");
   }
 
   async function refreshProfile() {
     try {
-      const next =
-        await window.akCompanion.voiceProfile();
-
-      applyProfile(next);
+      applyProfile(await window.akCompanion.voiceProfile());
     } catch {}
   }
 
   async function applySnapshot(next) {
     snapshot = next || {};
-
-    if (
-      snapshot.paired &&
-      snapshot.status === "online"
-    ) {
+    if (snapshot.paired && snapshot.status === "online") {
       await refreshProfile();
+      await refreshAvatar();
       await startMicrophone();
+      void maybeStartupBriefing();
     } else {
       stopMicrophone();
+      setState("idle");
     }
   }
 
-  if (
-    typeof window.akCompanion.onAvatarMotion === "function"
-  ) {
-    window.akCompanion.onAvatarMotion(() => {
-      stage.dataset.motion = "idle";
+  window.akCompanion.onSnapshot((next) => void applySnapshot(next));
+  window.akCompanion.onAvatarMotion((motion) => setState(motion));
+  window.akCompanion.onLocalSettings((next) => applyLocalSettings(next));
+
+  Promise.all([
+    window.akCompanion.localSettingsGet(),
+    window.akCompanion.getSnapshot(),
+  ])
+    .then(([settings, initial]) => {
+      applyLocalSettings(settings || {});
+      return applySnapshot(initial);
+    })
+    .catch(() => {
+      setState("idle");
+      void refreshAvatar(true);
     });
-  }
-
-  window.akCompanion.onSnapshot(
-    (next) => void applySnapshot(next),
-  );
-
-  window.akCompanion.getSnapshot()
-    .then((initial) => applySnapshot(initial))
-    .catch(() => setState("error"));
 
   setInterval(() => {
-    if (
-      snapshot?.paired &&
-      snapshot?.status === "online"
-    ) {
-      void refreshProfile();
-    }
-  }, 12_000);
+    if (snapshot?.paired && snapshot?.status === "online") void refreshProfile();
+  }, 15000);
 
-  window.addEventListener(
-    "beforeunload",
-    stopMicrophone,
-  );
+  window.addEventListener("beforeunload", () => {
+    stopMicrophone();
+    stopCurrentAudio();
+  });
 })();

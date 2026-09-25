@@ -1,7 +1,9 @@
 name: Windows Companion
 
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - "apps/windows-companion/**"
       - "package.json"
@@ -13,30 +15,78 @@ permissions:
   contents: read
 
 jobs:
-  quality:
+  master-windows:
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-      - run: npm ci
-      - run: npm run windows:quality
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-  package:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
         with:
-          node-version: "24"
+          node-version: "22"
           cache: npm
-      - run: npm ci
-      - run: npm run windows:dist
-      - uses: actions/upload-artifact@v4
+
+      - name: Download and verify licensed starter avatars
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = "apps/windows-companion/src/renderer/assets/avatars"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $items = @(
+            @{ group = "Asian"; file = "Asian_F_1_Busi.vrm"; sha = "0b386d1837de13045efa2a0749e961bb9bdb4e4467cc9cc3a2f445dbcb652bf3" },
+            @{ group = "White"; file = "White_F_1_Busi.vrm"; sha = "6f7f6997f688ea99a7a0dc6da1f129e89e89bc943f4ab7b7138c39c47798815b" },
+            @{ group = "Asian"; file = "Asian_M_1_Busi.vrm"; sha = "cf5c8848d89034a9d1c4734484c699b8d71f7e3afa43311cb98b1f21ee98644a" },
+            @{ group = "White"; file = "White_M_1_Busi.vrm"; sha = "56b0a94a20bb8f5eeb8a5ed14ebc0380a1e887257fe1ee412f3974ad3bd1e365" },
+            @{ group = "Black"; file = "Black_F_1_Casual.vrm"; sha = "9b349d7e5dc430a1b54d38cb67e153d92330ac732657f3369b89c51ea94cee2f" },
+            @{ group = "Hispanic"; file = "Hispanic_M_1_Casual.vrm"; sha = "2250a1a9ba0c93bfeff70646a871bde4b11780b9f47f09164148156b8c475713" },
+          )
+          foreach ($item in $items) {
+            $target = Join-Path $dir $item.file
+            $media = "https://media.githubusercontent.com/media/TLTMedia/valid-vrm-avatars/master/$($item.group)/$($item.file)"
+            $raw = "https://raw.githubusercontent.com/TLTMedia/valid-vrm-avatars/master/$($item.group)/$($item.file)"
+            try {
+              Invoke-WebRequest -Uri $media -OutFile $target
+            } catch {
+              Invoke-WebRequest -Uri $raw -OutFile $target
+            }
+            if ((Get-Item $target).Length -lt 500000) {
+              throw "Avatar download invalid: $($item.file)"
+            }
+            $actual = (Get-FileHash -Algorithm SHA256 $target).Hash.ToLowerInvariant()
+            if ($actual -ne $item.sha) {
+              throw "Avatar SHA mismatch: $($item.file)"
+            }
+          }
+          Write-Host "AVATAR_DOWNLOAD_AND_SHA_VERIFY=PASS count=$($items.Count)"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Existing Windows quality
+        run: npm run windows:quality
+
+      - name: Build master candidate
+        run: npm --workspace @ak-world/windows-companion run build
+
+      - name: Real Electron dashboard + avatar + preload smoke
+        shell: pwsh
+        run: |
+          Set-Location apps/windows-companion
+          npx electron . --ak-smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows x64 installer
+        run: npm run windows:dist
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
         with:
-          name: ak-world-executive-companion-windows
-          path: apps/windows-companion/release/*.exe
+          name: ak-world-executive-companion-windows-master
+          path: apps/windows-companion/release/**
           if-no-files-found: error
+          retention-days: 14

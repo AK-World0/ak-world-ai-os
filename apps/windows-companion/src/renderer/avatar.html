@@ -2,20 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; media-src 'self' data: blob:;">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+  />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AK World Executive Companion Avatar</title>
+  <title>AK Executive Agent</title>
   <link rel="stylesheet" href="./avatar.css" />
 </head>
 <body>
-  <main id="avatar-stage" class="avatar-stage" data-state="idle" data-motion="idle" aria-label="AK World Executive Companion">
-    <div id="speech-bubble" class="speech-bubble" aria-live="polite"><span id="speech-text"></span></div>
-    <div class="voice-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-    <img id="executive-avatar" class="executive-avatar" src="./assets/executive_companion_avatar.png" alt="" draggable="false" />
-    <div class="presence-glow" aria-hidden="true"></div>
-    <div id="mic-indicator" class="mic-indicator" aria-hidden="true"></div>
+  <main id="avatar-stage" data-state="idle">
+    <div id="speech-bubble" class="speech-bubble" aria-live="polite">
+      <span id="state-label">Ready</span>
+      <p id="speech-text"></p>
+    </div>
+    <canvas id="avatar-canvas" aria-label="AK World rigged human Executive Agent"></canvas>
+    <div id="avatar-engine-status" class="engine-status"></div>
   </main>
-  <script src="./avatar.js"></script>
+  <script type="module" src="./avatar.js"></script>
 </body>
 </html>

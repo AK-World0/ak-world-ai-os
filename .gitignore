@@ -19,3 +19,6 @@ venv/
 *.sqlite
 *.sqlite3
 apps/api/data/
+
+# Executive Companion starter VRMs are fetched+SHA-verified in Windows CI.
+apps/windows-companion/src/renderer/assets/avatars/*.vrm

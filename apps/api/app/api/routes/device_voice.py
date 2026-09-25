@@ -6,18 +6,28 @@ import json
 import os
 import re
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException
+from sqlalchemy import select
 from pydantic import BaseModel, Field
 
 from app.api.routes.device_push import _authenticate_device
 from app.core.config import get_settings
 from app.core.dependencies import DbSession
-from app.models import AIWorkspaceConversation, Tenant, User
+from app.models import (
+    AIWorkspaceConversation,
+    ApprovalRequest,
+    CalendarEventMirror,
+    CustomerConversation,
+    JobRun,
+    Tenant,
+    User,
+)
 from app.services.access import get_membership_for_workspace
 from app.services.audit import record_audit_event
 from app.services.knowledge_retrieval import RetrievalActor
@@ -30,12 +40,33 @@ from app.services.research_intelligence import (
 router = APIRouter(prefix="/device-voice", tags=["device-voice"])
 
 Language = Literal["en", "roman_ur", "ur", "hi", "zh"]
-AvatarId = Literal["corporate_female_suit"]
-PersonalityStyle = Literal["adaptive", "professional", "warm", "calm", "concise"]
+AvatarId = Literal[
+    "executive_female_1",
+    "executive_female_2",
+    "executive_male_1",
+    "executive_male_2",
+    "casual_female_1",
+    "casual_male_1",
+    "custom",
+]
+VoiceGender = Literal["female", "male"]
+PersonalityStyle = Literal["adaptive", "professional", "warm", "calm", "concise", "energetic"]
 MovementLevel = Literal["subtle", "normal", "expressive"]
 ActivationMode = Literal["wake_name"]
+AgentRole = Literal[
+    "ai_ceo",
+    "executive_pa",
+    "work_assistant",
+    "sales",
+    "customer_service",
+    "research",
+    "entertainment",
+    "custom",
+]
+GreetingStyle = Literal["hello", "assalam", "namaste", "custom"]
+AvatarPosition = Literal["left", "right"]
 
-PROFILE_SCHEMA_VERSION = 2
+PROFILE_SCHEMA_VERSION = 3
 DEFAULT_PROFILE: dict[str, Any] = {
     "profile_schema_version": PROFILE_SCHEMA_VERSION,
     "conversation_schema_version": PROFILE_SCHEMA_VERSION,
@@ -44,11 +75,18 @@ DEFAULT_PROFILE: dict[str, Any] = {
     "preferred_language": "roman_ur",
     "use_company_brain": True,
     "voice_gender": "female",
+    "voice_name": "",
+    "speaking_rate": 1.0,
     "speech_language_code": "ur-IN",
-    "avatar_id": "corporate_female_suit",
+    "avatar_id": "executive_female_1",
     "avatar_scale": 100,
+    "avatar_position": "right",
     "personality_style": "adaptive",
     "movement_level": "normal",
+    "agent_role": "ai_ceo",
+    "greeting_style": "hello",
+    "custom_greeting": "",
+    "startup_briefing": True,
     "proactive_speech": False,
     "activation_mode": "wake_name",
 }
@@ -94,10 +132,18 @@ class VoiceProfileUpdate(BaseModel):
     wake_name: str = Field(default="Astra", min_length=1, max_length=40)
     preferred_language: Language = "roman_ur"
     use_company_brain: bool = True
-    avatar_id: AvatarId = "corporate_female_suit"
+    avatar_id: AvatarId = "executive_female_1"
     avatar_scale: int = Field(default=100, ge=55, le=180)
+    avatar_position: AvatarPosition = "right"
+    voice_gender: VoiceGender = "female"
+    voice_name: str = Field(default="", max_length=120)
+    speaking_rate: float = Field(default=1.0, ge=0.75, le=1.35)
     personality_style: PersonalityStyle = "adaptive"
     movement_level: MovementLevel = "normal"
+    agent_role: AgentRole = "ai_ceo"
+    greeting_style: GreetingStyle = "hello"
+    custom_greeting: str = Field(default="", max_length=160)
+    startup_briefing: bool = True
     proactive_speech: bool = False
     activation_mode: ActivationMode = "wake_name"
 
@@ -191,6 +237,39 @@ def _speech_code(language: Language) -> str:
     return LANGUAGE_CODES.get(language, "en-US")
 
 
+def _default_voice_name(language: Language, gender: VoiceGender) -> str:
+    voices: dict[tuple[str, str], str] = {
+        ("en", "female"): "en-US-Wavenet-F",
+        ("en", "male"): "en-US-Wavenet-D",
+        ("roman_ur", "female"): "ur-IN-Wavenet-A",
+        ("roman_ur", "male"): "ur-IN-Wavenet-B",
+        ("ur", "female"): "ur-IN-Wavenet-A",
+        ("ur", "male"): "ur-IN-Wavenet-B",
+        ("hi", "female"): "hi-IN-Wavenet-E",
+        ("hi", "male"): "hi-IN-Wavenet-F",
+    }
+    return voices.get((language, gender), "")
+
+
+def _tts_payload(*, text: str, language: Language, profile: dict[str, Any]) -> dict[str, Any]:
+    gender = str(profile.get("voice_gender") or "female")
+    if gender not in {"female", "male"}:
+        gender = "female"
+    custom_name = str(profile.get("voice_name") or "").strip()
+    voice_name = custom_name or _default_voice_name(language, gender)  # type: ignore[arg-type]
+    speaking_rate = float(profile.get("speaking_rate") or 1.0)
+    speaking_rate = min(1.35, max(0.75, speaking_rate))
+
+    payload: dict[str, Any] = {
+        "text": text,
+        "language_code": _speech_code(language),
+        "speaking_rate": speaking_rate,
+    }
+    if voice_name:
+        payload["voice_name"] = voice_name
+    return payload
+
+
 def _safe_fallback(language: Language) -> str:
     return {
         "roman_ur": "Mujhe is jawab ko dobara safely tayar karna hoga. Apni baat ek dafa phir keh dein.",
@@ -257,12 +336,19 @@ def update_profile(
         "wake_name": payload.wake_name.strip(),
         "preferred_language": payload.preferred_language,
         "use_company_brain": payload.use_company_brain,
-        "voice_gender": "female",
+        "voice_gender": payload.voice_gender,
+        "voice_name": payload.voice_name.strip(),
+        "speaking_rate": payload.speaking_rate,
         "speech_language_code": _speech_code(payload.preferred_language),
         "avatar_id": payload.avatar_id,
         "avatar_scale": payload.avatar_scale,
+        "avatar_position": payload.avatar_position,
         "personality_style": payload.personality_style,
         "movement_level": payload.movement_level,
+        "agent_role": payload.agent_role,
+        "greeting_style": payload.greeting_style,
+        "custom_greeting": payload.custom_greeting.strip(),
+        "startup_briefing": payload.startup_briefing,
         "proactive_speech": payload.proactive_speech,
         "activation_mode": payload.activation_mode,
     }
@@ -278,11 +364,17 @@ def update_profile(
         resource_id=device.id,
         metadata={
             "preferred_language": payload.preferred_language,
-            "voice_gender": "female",
+            "voice_gender": payload.voice_gender,
+            "voice_name_configured": bool(payload.voice_name.strip()),
+            "speaking_rate": payload.speaking_rate,
             "avatar_id": payload.avatar_id,
             "avatar_scale": payload.avatar_scale,
+            "avatar_position": payload.avatar_position,
             "personality_style": payload.personality_style,
             "movement_level": payload.movement_level,
+            "agent_role": payload.agent_role,
+            "greeting_style": payload.greeting_style,
+            "startup_briefing": payload.startup_briefing,
             "proactive_speech": payload.proactive_speech,
             "activation_mode": payload.activation_mode,
         },
@@ -342,6 +434,7 @@ def synthesize(
     x_ak_device_secret: str | None = Header(default=None),
 ) -> dict[str, Any]:
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    profile = _profile(device)
     sanitized, leaked = _sanitize_companion_output(payload.text)
 
     if leaked or not sanitized:
@@ -353,10 +446,11 @@ def synthesize(
     try:
         result = _relay(
             "/tts",
-            {
-                "text": sanitized,
-                "language_code": _speech_code(payload.preferred_language),
-            },
+            _tts_payload(
+                text=sanitized,
+                language=payload.preferred_language,
+                profile=profile,
+            ),
         )
     except Exception as exc:
         raise HTTPException(
@@ -383,6 +477,163 @@ def synthesize(
     return {
         "audio_base64": result.get("audio_base64", ""),
         "mime_type": result.get("mime_type", "audio/mpeg"),
+    }
+
+
+
+def _greeting_text(profile: dict[str, Any]) -> str:
+    style = str(profile.get("greeting_style") or "hello")
+    custom = str(profile.get("custom_greeting") or "").strip()
+    assistant_name = str(profile.get("assistant_name") or "Executive Companion").strip()
+
+    if style == "custom" and custom:
+        return custom[:160]
+    if style == "assalam":
+        return "Assalam-o-Alaikum."
+    if style == "namaste":
+        return "Namaste."
+    return f"Hello, {assistant_name} is ready."
+
+
+@router.get("/briefing")
+def startup_briefing(
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    profile = _profile(device)
+    now = datetime.now(UTC)
+    horizon = now + timedelta(hours=24)
+
+    meetings = db.scalars(
+        select(CalendarEventMirror)
+        .where(
+            CalendarEventMirror.tenant_id == device.tenant_id,
+            CalendarEventMirror.start_at >= now,
+            CalendarEventMirror.start_at <= horizon,
+            CalendarEventMirror.provider_status != "cancelled",
+        )
+        .order_by(CalendarEventMirror.start_at.asc())
+        .limit(8)
+    ).all()
+
+    unread = db.scalars(
+        select(CustomerConversation)
+        .where(
+            CustomerConversation.tenant_id == device.tenant_id,
+            CustomerConversation.unread_count > 0,
+        )
+        .order_by(CustomerConversation.last_message_at.desc())
+        .limit(6)
+    ).all()
+
+    pending_jobs = db.scalars(
+        select(JobRun)
+        .where(
+            JobRun.tenant_id == device.tenant_id,
+            JobRun.status.in_(
+                ["queued", "scheduled", "running", "waiting_approval", "retry_wait"]
+            ),
+        )
+        .order_by(JobRun.created_at.desc())
+        .limit(10)
+    ).all()
+
+    approvals = db.scalars(
+        select(ApprovalRequest)
+        .where(
+            ApprovalRequest.tenant_id == device.tenant_id,
+            ApprovalRequest.status == "pending",
+        )
+        .order_by(ApprovalRequest.created_at.desc())
+        .limit(10)
+    ).all()
+
+    meeting_rows = [
+        {
+            "title": item.title,
+            "start_at": item.start_at.isoformat(),
+            "end_at": item.end_at.isoformat(),
+            "location": item.location,
+            "meeting_url": item.meeting_url,
+        }
+        for item in meetings
+    ]
+    unread_rows = [
+        {
+            "subject": item.subject,
+            "unread_count": int(item.unread_count or 0),
+            "priority": item.priority,
+            "last_message_at": item.last_message_at.isoformat() if item.last_message_at else None,
+        }
+        for item in unread
+    ]
+    job_rows = [
+        {
+            "id": item.id,
+            "name": item.name,
+            "status": item.status,
+            "progress": int(item.progress or 0),
+            "requires_approval": bool(item.requires_approval),
+        }
+        for item in pending_jobs
+    ]
+    approval_rows = [
+        {
+            "id": item.id,
+            "title": item.title,
+            "summary": item.summary[:300],
+            "risk_level": item.risk_level,
+            "created_at": item.created_at.isoformat(),
+        }
+        for item in approvals
+    ]
+
+    greeting = _greeting_text(profile)
+    parts = [greeting]
+    if meeting_rows:
+        parts.append(f"You have {len(meeting_rows)} meeting or calendar item(s) in the next 24 hours.")
+    else:
+        parts.append("There are no mirrored meetings in the next 24 hours.")
+    if unread_rows:
+        unread_total = sum(row["unread_count"] for row in unread_rows)
+        parts.append(f"There are {unread_total} unread mirrored conversation item(s) needing attention.")
+    if job_rows:
+        parts.append(f"There are {len(job_rows)} active or pending job(s).")
+    if approval_rows:
+        parts.append(f"{len(approval_rows)} approval request(s) are waiting for you.")
+
+    text = " ".join(parts)
+    text, leaked = _sanitize_companion_output(text)
+    if leaked or not text:
+        text = greeting
+
+    record_audit_event(
+        db,
+        tenant_id=device.tenant_id,
+        actor_user_id=device.owner_user_id,
+        action="device.voice.briefing.read",
+        resource_type="executive_device",
+        resource_id=device.id,
+        metadata={
+            "meetings": len(meeting_rows),
+            "unread_threads": len(unread_rows),
+            "pending_jobs": len(job_rows),
+            "pending_approvals": len(approval_rows),
+            "external_actions": False,
+        },
+    )
+    db.commit()
+
+    return {
+        "generated_at": now.isoformat(),
+        "greeting": greeting,
+        "text": text,
+        "meetings": meeting_rows,
+        "unread": unread_rows,
+        "jobs": job_rows,
+        "approvals": approval_rows,
+        "external_actions": False,
     }
 
 
@@ -542,10 +793,11 @@ def voice_turn(
     try:
         speech = _relay(
             "/tts",
-            {
-                "text": response_text[:4000],
-                "language_code": _speech_code(payload.preferred_language),
-            },
+            _tts_payload(
+                text=response_text[:4000],
+                language=payload.preferred_language,
+                profile=profile,
+            ),
         )
         audio_base64 = str(speech.get("audio_base64") or "")
         tts_available = bool(audio_base64)

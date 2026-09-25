@@ -1,12 +1,66 @@
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, Notification, screen, session, Tray } from "electron";
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  Notification,
+  screen,
+  session,
+  Tray,
+} from "electron";
 import { claimPairing } from "./runtime/api";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
 import { deviceVoiceRequest } from "./runtime/voice";
-import type { CompanionSnapshot, CompanionStatus, DeviceNotificationEvent, StoredIdentity } from "./runtime/types";
+import type {
+  CompanionSnapshot,
+  CompanionStatus,
+  DeviceNotificationEvent,
+  StoredIdentity,
+} from "./runtime/types";
+
+type AvatarPosition = "left" | "right";
+
+type LocalAgentSettings = {
+  schema_version: 1;
+  mic_muted: boolean;
+  emergency_stop: boolean;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: string;
+  quiet_hours_end: string;
+  avatar_position: AvatarPosition;
+  active_avatar_id: string;
+  custom_model?: {
+    original_name: string;
+    stored_file: string;
+    format: "vrm" | "glb";
+    size_bytes: number;
+    sha256: string;
+    imported_at: string;
+  } | null;
+};
+
+const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
+  schema_version: 1,
+  mic_muted: false,
+  emergency_stop: false,
+  quiet_hours_enabled: false,
+  quiet_hours_start: "22:00",
+  quiet_hours_end: "07:00",
+  avatar_position: "right",
+  active_avatar_id: "executive_female_1",
+  custom_model: null,
+};
+
+const MAX_CUSTOM_MODEL_BYTES = 100 * 1024 * 1024;
+const SMOKE_MODE = process.argv.includes("--ak-smoke-test");
 
 let mainWindow: BrowserWindow | null = null;
 let avatarWindow: BrowserWindow | null = null;
@@ -18,11 +72,45 @@ let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
 let avatarMoveTimer: NodeJS.Timeout | null = null;
-let avatarRoamTimer: NodeJS.Timeout | null = null;
-let avatarAtRight = true;
 
 function isPaired(): boolean {
   return Boolean(identity?.deviceId && identity?.tenantId && identity?.secretPrefix);
+}
+
+function rendererFile(name: string): string {
+  return path.join(app.getAppPath(), "dist-renderer", name);
+}
+
+function localSettingsPath(): string {
+  return path.join(app.getPath("userData"), "agent-master-settings.json");
+}
+
+function customModelDirectory(): string {
+  return path.join(app.getPath("userData"), "rigged-avatars");
+}
+
+async function loadLocalSettings(): Promise<LocalAgentSettings> {
+  try {
+    const raw = await readFile(localSettingsPath(), "utf8");
+    const parsed = JSON.parse(raw) as Partial<LocalAgentSettings>;
+    return {
+      ...DEFAULT_LOCAL_SETTINGS,
+      ...parsed,
+      schema_version: 1,
+      avatar_position: parsed.avatar_position === "left" ? "left" : "right",
+      custom_model: parsed.custom_model ?? null,
+    };
+  } catch {
+    return { ...DEFAULT_LOCAL_SETTINGS };
+  }
+}
+
+async function saveLocalSettings(next: LocalAgentSettings): Promise<void> {
+  await mkdir(path.dirname(localSettingsPath()), { recursive: true });
+  await writeFile(localSettingsPath(), `${JSON.stringify(next, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
 }
 
 function snapshot(): CompanionSnapshot {
@@ -72,7 +160,11 @@ async function showExecutiveNotification(event: DeviceNotificationEvent): Promis
       clearTimeout(timeout);
       resolve(value);
     };
-    const notification = new Notification({ title: content.title, body: content.body, silent: false });
+    const notification = new Notification({
+      title: content.title,
+      body: content.body,
+      silent: false,
+    });
     timeout = setTimeout(() => finish(false), 5000);
     notification.once("show", () => finish(true));
     notification.once("failed", () => finish(false));
@@ -106,14 +198,14 @@ async function startRealtime(): Promise<void> {
   realtime.start();
 }
 
-function createWindow(): void {
+async function loadDashboardWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
-    width: 560,
+    width: 1180,
     height: 820,
-    minWidth: 420,
-    minHeight: 600,
+    minWidth: 900,
+    minHeight: 640,
     show: false,
-    title: APP_NAME,
+    title: `${APP_NAME} — Owner Dashboard`,
     backgroundColor: "#07111f",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -123,46 +215,51 @@ function createWindow(): void {
     },
   });
 
-  void mainWindow.loadFile(path.join(__dirname, "../src/renderer/index.html"));
+  await mainWindow.loadFile(rendererFile("index.html"));
   mainWindow.once("ready-to-show", () => {
-    if (!isPaired()) mainWindow?.show();
+    if (!SMOKE_MODE) {
+      mainWindow?.show();
+      mainWindow?.focus();
+    }
   });
 
   mainWindow.on("close", (event) => {
-    if (!app.isQuitting) {
+    if (!app.isQuitting && !SMOKE_MODE) {
       event.preventDefault();
       mainWindow?.hide();
     }
   });
 }
 
-function avatarBounds() {
+function avatarBounds(position: AvatarPosition): Electron.Rectangle {
   const display = screen.getPrimaryDisplay();
-  const width = 360;
-  const height = Math.min(760, Math.max(560, display.workArea.height - 28));
-  const x = display.workArea.x + display.workArea.width - width - 18;
-  const y = display.workArea.y + display.workArea.height - height - 8;
+  const width = 430;
+  const height = Math.min(820, Math.max(620, display.workArea.height - 24));
+  const x =
+    position === "left"
+      ? display.workArea.x + 16
+      : display.workArea.x + display.workArea.width - width - 16;
+  const y = display.workArea.y + display.workArea.height - height - 6;
   return { x, y, width, height };
 }
 
-function createAvatarWindow(): void {
-  const bounds = avatarBounds();
+async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
   avatarWindow = new BrowserWindow({
-    ...bounds,
+    ...avatarBounds(settings.avatar_position),
     show: false,
     frame: false,
     transparent: true,
     backgroundColor: "#00000000",
     hasShadow: false,
     resizable: false,
-    movable: true,
+    movable: false,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
     focusable: false,
     alwaysOnTop: true,
-    title: `${APP_NAME} Avatar`,
+    title: `${APP_NAME} Agent`,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -175,10 +272,11 @@ function createAvatarWindow(): void {
   avatarWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
   avatarWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  void avatarWindow.loadFile(path.join(__dirname, "../src/renderer/avatar.html"));
+  await avatarWindow.loadFile(rendererFile("avatar.html"));
   avatarWindow.once("ready-to-show", () => {
-    if (isPaired()) avatarWindow?.showInactive();
+    if (!SMOKE_MODE && isPaired()) avatarWindow?.showInactive();
   });
+
   avatarWindow.on("closed", () => {
     avatarWindow = null;
   });
@@ -191,67 +289,139 @@ function configureAvatarMicrophonePermission(): void {
   });
 }
 
-function animateAvatarTo(targetX: number): void {
+async function animateAvatarPosition(position: AvatarPosition): Promise<void> {
   if (!avatarWindow || avatarWindow.isDestroyed()) return;
-  if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 
+  const target = avatarBounds(position);
   const [startX, startY] = avatarWindow.getPosition();
-  const totalFrames = 88;
-  let frame = 0;
+  if (Math.abs(startX - target.x) < 4) return;
+
+  if (avatarMoveTimer) clearInterval(avatarMoveTimer);
   avatarWindow.webContents.send("companion:avatar-motion", "walking");
 
-  avatarMoveTimer = setInterval(() => {
-    if (!avatarWindow || avatarWindow.isDestroyed()) {
-      if (avatarMoveTimer) clearInterval(avatarMoveTimer);
-      avatarMoveTimer = null;
-      return;
-    }
+  await new Promise<void>((resolve) => {
+    const frames = 70;
+    let frame = 0;
+    avatarMoveTimer = setInterval(() => {
+      if (!avatarWindow || avatarWindow.isDestroyed()) {
+        if (avatarMoveTimer) clearInterval(avatarMoveTimer);
+        avatarMoveTimer = null;
+        resolve();
+        return;
+      }
 
-    frame += 1;
-    const t = Math.min(1, frame / totalFrames);
-    const eased = 0.5 - Math.cos(Math.PI * t) / 2;
-    const x = Math.round(startX + (targetX - startX) * eased);
-    avatarWindow.setPosition(x, startY, false);
+      frame += 1;
+      const t = Math.min(1, frame / frames);
+      const eased = 0.5 - Math.cos(Math.PI * t) / 2;
+      const x = Math.round(startX + (target.x - startX) * eased);
+      avatarWindow.setPosition(x, startY, false);
 
-    if (t >= 1) {
-      if (avatarMoveTimer) clearInterval(avatarMoveTimer);
-      avatarMoveTimer = null;
-      avatarWindow.webContents.send("companion:avatar-motion", "idle");
-    }
-  }, 28);
+      if (t >= 1) {
+        if (avatarMoveTimer) clearInterval(avatarMoveTimer);
+        avatarMoveTimer = null;
+        avatarWindow.webContents.send("companion:avatar-motion", "idle");
+        resolve();
+      }
+    }, 20);
+  });
 }
 
-function roamAvatar(): void {
-  if (!avatarWindow || avatarWindow.isDestroyed() || !avatarWindow.isVisible()) return;
-  const display = screen.getDisplayMatching(avatarWindow.getBounds());
-  const [currentX] = avatarWindow.getPosition();
-  const width = avatarWindow.getBounds().width;
-  const leftX = display.workArea.x + 18;
-  const rightX = display.workArea.x + display.workArea.width - width - 18;
-  const targetX = avatarAtRight ? leftX : rightX;
-  avatarAtRight = !avatarAtRight;
-  if (Math.abs(currentX - targetX) > 4) animateAvatarTo(targetX);
+async function importCustomAvatarModel(): Promise<LocalAgentSettings> {
+  const picked = await dialog.showOpenDialog({
+    title: "Import a licensed rigged human avatar",
+    properties: ["openFile"],
+    filters: [{ name: "Rigged avatar", extensions: ["vrm", "glb"] }],
+  });
+
+  if (picked.canceled || picked.filePaths.length !== 1) {
+    return loadLocalSettings();
+  }
+
+  const source = picked.filePaths[0];
+  const extension = path.extname(source).toLowerCase();
+  if (extension !== ".vrm" && extension !== ".glb") {
+    throw new Error("Only .vrm and .glb rigged avatar files are accepted.");
+  }
+
+  const sourceStat = await stat(source);
+  if (!sourceStat.isFile() || sourceStat.size < 1024) {
+    throw new Error("Selected avatar model is invalid.");
+  }
+  if (sourceStat.size > MAX_CUSTOM_MODEL_BYTES) {
+    throw new Error("Selected avatar exceeds the 100 MB local safety limit.");
+  }
+
+  const dir = customModelDirectory();
+  await mkdir(dir, { recursive: true });
+  const format: "vrm" | "glb" = extension === ".vrm" ? "vrm" : "glb";
+  const storedFile = `active-custom.${format}`;
+  const destination = path.join(dir, storedFile);
+  await copyFile(source, destination);
+
+  const bytes = await readFile(destination);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+
+  const settings = await loadLocalSettings();
+  const next: LocalAgentSettings = {
+    ...settings,
+    active_avatar_id: "custom",
+    custom_model: {
+      original_name: path.basename(source),
+      stored_file: storedFile,
+      format,
+      size_bytes: bytes.length,
+      sha256,
+      imported_at: new Date().toISOString(),
+    },
+  };
+
+  await saveLocalSettings(next);
+
+  const old = format === "vrm" ? "glb" : "vrm";
+  await rm(path.join(dir, `active-custom.${old}`), { force: true });
+
+  mainWindow?.webContents.send("companion:local-settings", next);
+  avatarWindow?.webContents.send("companion:local-settings", next);
+  return next;
 }
 
-function scheduleAvatarRoam(): void {
-  // Deliberately disabled until the real rigged avatar engine owns locomotion.
-  // Sliding a static image across the desktop is not accepted as human movement.
-  if (avatarRoamTimer) clearInterval(avatarRoamTimer);
-  avatarRoamTimer = null;
+async function customAvatarPayload(): Promise<
+  | {
+      info: NonNullable<LocalAgentSettings["custom_model"]>;
+      base64: string;
+    }
+  | null
+> {
+  const settings = await loadLocalSettings();
+  const meta = settings.custom_model;
+  if (!meta) return null;
+
+  const modelPath = path.join(customModelDirectory(), meta.stored_file);
+  const bytes = await readFile(modelPath);
+  if (bytes.length !== meta.size_bytes) {
+    throw new Error("Stored custom avatar failed size validation.");
+  }
+
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  if (sha256 !== meta.sha256) {
+    throw new Error("Stored custom avatar failed integrity validation.");
+  }
+
+  return { info: meta, base64: bytes.toString("base64") };
 }
 
 function createTray(): void {
   tray = new Tray(nativeImage.createEmpty());
   const menu = Menu.buildFromTemplate([
     {
-      label: "Open Companion Settings",
+      label: "Open Owner Dashboard",
       click: () => {
         mainWindow?.show();
         mainWindow?.focus();
       },
     },
     {
-      label: "Show Executive Companion",
+      label: "Show Executive Agent",
       click: () => avatarWindow?.showInactive(),
     },
     { type: "separator" },
@@ -264,6 +434,7 @@ function createTray(): void {
       },
     },
   ]);
+
   tray.setContextMenu(menu);
   tray.on("double-click", () => {
     mainWindow?.show();
@@ -280,92 +451,213 @@ declare global {
   }
 }
 
+async function runSmokeCheck(): Promise<void> {
+  if (!mainWindow || !avatarWindow) throw new Error("Smoke windows were not created.");
+
+  const dashboardOk = await mainWindow.webContents.executeJavaScript(
+    "Boolean(document.querySelector('#dashboard-root') && window.akCompanion && typeof window.akCompanion.getSnapshot === 'function')",
+    true,
+  );
+  const avatarOk = await avatarWindow.webContents.executeJavaScript(
+    "Boolean(document.querySelector('#avatar-canvas') && window.akCompanion && typeof window.akCompanion.voiceTurn === 'function')",
+    true,
+  );
+
+  if (!dashboardOk || !avatarOk) {
+    throw new Error(`Renderer smoke failed dashboard=${dashboardOk} avatar=${avatarOk}`);
+  }
+
+  console.log("AK_RUNTIME_SMOKE=PASS");
+}
+
 app.whenReady().then(async () => {
-  app.setName(APP_NAME);
-  if (process.platform === "win32") app.setAppUserModelId("com.akworld.executivecompanion");
-
-  identityStore = new IdentityStore(app.getPath("userData"));
-  identity = await identityStore.loadIdentity();
-
-  ipcMain.handle("companion:get-snapshot", () => snapshot());
-
-  ipcMain.handle("companion:claim-pairing", async (_event, token: unknown) => {
-    if (typeof token !== "string" || token.trim().length < 20) {
-      throw new Error("Enter a valid pairing token.");
+  try {
+    app.setName(APP_NAME);
+    if (process.platform === "win32") {
+      app.setAppUserModelId("com.akworld.executivecompanion");
     }
-    const result = await claimPairing(identity, token);
-    await identityStore.saveSecret(result.device_secret);
-    identity = {
-      ...identity,
-      deviceId: result.device_id,
-      tenantId: result.tenant_id,
-      secretPrefix: result.secret_prefix,
-    };
-    await identityStore.saveIdentity(identity);
+
+    identityStore = new IdentityStore(app.getPath("userData"));
+    identity = await identityStore.loadIdentity();
+    const initialLocalSettings = await loadLocalSettings();
+
+    ipcMain.handle("companion:get-snapshot", () => snapshot());
+
+    ipcMain.handle("companion:claim-pairing", async (_event, token: unknown) => {
+      if (typeof token !== "string" || token.trim().length < 20) {
+        throw new Error("Enter a valid pairing token.");
+      }
+
+      const result = await claimPairing(identity, token);
+      await identityStore.saveSecret(result.device_secret);
+      identity = {
+        ...identity,
+        deviceId: result.device_id,
+        tenantId: result.tenant_id,
+        secretPrefix: result.secret_prefix,
+      };
+      await identityStore.saveIdentity(identity);
+      await startRealtime();
+      avatarWindow?.showInactive();
+      return snapshot();
+    });
+
+    ipcMain.handle("companion:disconnect", async () => {
+      realtime?.stop();
+      realtime = null;
+      identity = await identityStore.clearPairing(identity);
+      setStatus("unpaired");
+      avatarWindow?.hide();
+      return snapshot();
+    });
+
+    ipcMain.handle("companion:set-autostart", (_event, enabled: unknown) => {
+      const value = enabled === true;
+      app.setLoginItemSettings({ openAtLogin: value });
+      publishSnapshot();
+      return snapshot();
+    });
+
+    ipcMain.handle("companion:voice-profile", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "profile", "GET");
+    });
+
+    ipcMain.handle("companion:voice-profile-update", async (_event, payload: unknown) => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
+    });
+
+    ipcMain.handle("companion:voice-transcribe", async (_event, payload: unknown) => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "transcribe", "POST", payload);
+    });
+
+    ipcMain.handle("companion:voice-synthesize", async (_event, payload: unknown) => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "synthesize", "POST", payload);
+    });
+
+    ipcMain.handle("companion:voice-turn", async (_event, payload: unknown) => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
+    });
+
+    ipcMain.handle("companion:voice-briefing", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "briefing", "GET");
+    });
+
+    ipcMain.handle("companion:local-settings-get", () => loadLocalSettings());
+
+    ipcMain.handle("companion:local-settings-update", async (_event, patch: unknown) => {
+      if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+        throw new Error("Invalid local setting payload.");
+      }
+
+      const current = await loadLocalSettings();
+      const raw = patch as Record<string, unknown>;
+      const next: LocalAgentSettings = {
+        ...current,
+        mic_muted:
+          typeof raw.mic_muted === "boolean" ? raw.mic_muted : current.mic_muted,
+        emergency_stop:
+          typeof raw.emergency_stop === "boolean"
+            ? raw.emergency_stop
+            : current.emergency_stop,
+        quiet_hours_enabled:
+          typeof raw.quiet_hours_enabled === "boolean"
+            ? raw.quiet_hours_enabled
+            : current.quiet_hours_enabled,
+        quiet_hours_start:
+          typeof raw.quiet_hours_start === "string"
+            ? raw.quiet_hours_start.slice(0, 5)
+            : current.quiet_hours_start,
+        quiet_hours_end:
+          typeof raw.quiet_hours_end === "string"
+            ? raw.quiet_hours_end.slice(0, 5)
+            : current.quiet_hours_end,
+        avatar_position:
+          raw.avatar_position === "left" || raw.avatar_position === "right"
+            ? raw.avatar_position
+            : current.avatar_position,
+        active_avatar_id:
+          typeof raw.active_avatar_id === "string"
+            ? raw.active_avatar_id.slice(0, 80)
+            : current.active_avatar_id,
+        custom_model: current.custom_model,
+        schema_version: 1,
+      };
+
+      await saveLocalSettings(next);
+      mainWindow?.webContents.send("companion:local-settings", next);
+      avatarWindow?.webContents.send("companion:local-settings", next);
+
+      if (next.avatar_position !== current.avatar_position) {
+        void animateAvatarPosition(next.avatar_position);
+      }
+
+      if (next.emergency_stop) {
+        avatarWindow?.hide();
+      } else if (isPaired()) {
+        avatarWindow?.showInactive();
+      }
+
+      return next;
+    });
+
+    ipcMain.handle("companion:avatar-import-model", () => importCustomAvatarModel());
+    ipcMain.handle("companion:avatar-custom-payload", () => customAvatarPayload());
+
+    ipcMain.handle("companion:show", () => {
+      mainWindow?.show();
+      mainWindow?.focus();
+      return true;
+    });
+
+    await loadDashboardWindow();
+    await loadAvatarWindow(initialLocalSettings);
+    configureAvatarMicrophonePermission();
+
+    if (SMOKE_MODE) {
+      await runSmokeCheck();
+      app.isQuitting = true;
+      app.quit();
+      return;
+    }
+
+    createTray();
     await startRealtime();
-    avatarWindow?.showInactive();
-    return snapshot();
-  });
 
-  ipcMain.handle("companion:disconnect", async () => {
-    realtime?.stop();
-    realtime = null;
-    identity = await identityStore.clearPairing(identity);
-    setStatus("unpaired");
-    avatarWindow?.hide();
-    return snapshot();
-  });
-
-  ipcMain.handle("companion:set-autostart", (_event, enabled: unknown) => {
-    const value = enabled === true;
-    app.setLoginItemSettings({ openAtLogin: value });
-    publishSnapshot();
-    return snapshot();
-  });
-
-  ipcMain.handle("companion:voice-profile", async () => {
-    const secret = await identityStore.loadSecret();
-    if (!secret) throw new Error("Secure device credential is unavailable.");
-    return deviceVoiceRequest(identity, secret, "profile", "GET");
-  });
-
-  ipcMain.handle("companion:voice-profile-update", async (_event, payload: unknown) => {
-    const secret = await identityStore.loadSecret();
-    if (!secret) throw new Error("Secure device credential is unavailable.");
-    return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
-  });
-
-  ipcMain.handle("companion:voice-transcribe", async (_event, payload: unknown) => {
-    const secret = await identityStore.loadSecret();
-    if (!secret) throw new Error("Secure device credential is unavailable.");
-    return deviceVoiceRequest(identity, secret, "transcribe", "POST", payload);
-  });
-
-  ipcMain.handle("companion:voice-turn", async (_event, payload: unknown) => {
-    const secret = await identityStore.loadSecret();
-    if (!secret) throw new Error("Secure device credential is unavailable.");
-    return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
-  });
-
-  ipcMain.handle("companion:show", () => {
-    mainWindow?.show();
-    mainWindow?.focus();
-  });
-
-  createWindow();
-  createAvatarWindow();
-  configureAvatarMicrophonePermission();
-  createTray();
-  await startRealtime();
-  scheduleAvatarRoam();
+    mainWindow?.webContents.send("companion:local-settings", initialLocalSettings);
+    avatarWindow?.webContents.send("companion:local-settings", initialLocalSettings);
+  } catch (error) {
+    const message = error instanceof Error ? error.stack || error.message : String(error);
+    console.error("AK_RUNTIME_FATAL", message);
+    if (SMOKE_MODE) {
+      process.exitCode = 1;
+      app.quit();
+    } else {
+      dialog.showErrorBox(
+        "AK Executive Companion could not start",
+        error instanceof Error ? error.message : "Unknown startup error.",
+      );
+      app.quit();
+    }
+  }
 });
 
 app.on("window-all-closed", () => {
-  // The Executive Companion remains active in the tray and avatar presence.
+  // Stay alive in tray during normal operation.
 });
 
 app.on("will-quit", () => {
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
-  if (avatarRoamTimer) clearInterval(avatarRoamTimer);
 });

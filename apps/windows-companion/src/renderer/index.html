@@ -2,134 +2,269 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy"
-        content="default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:;">
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none';"
+  />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AK World Executive Companion — Owner Dashboard</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <main class="shell">
-    <header>
-      <div class="brand-mark">AK</div>
-      <div>
-        <p class="eyebrow">AK WORLD</p>
-        <h1>Executive Companion</h1>
+  <main id="dashboard-root" class="dashboard-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">AK</div>
+        <div><small>AK WORLD</small><strong>Executive Companion</strong></div>
       </div>
-      <span id="status-pill" class="pill">Loading</span>
-    </header>
+      <nav id="nav">
+        <button class="nav-item active" data-target="overview">Overview</button>
+        <button class="nav-item" data-target="identity">Agent Identity</button>
+        <button class="nav-item" data-target="avatars">Avatar Studio</button>
+        <button class="nav-item" data-target="voice">Voice & Language</button>
+        <button class="nav-item" data-target="role">Role & Personality</button>
+        <button class="nav-item" data-target="proactive">Startup & Proactive</button>
+        <button class="nav-item" data-target="brain">Brain & Memory</button>
+        <button class="nav-item" data-target="workforce">Work & Agents</button>
+        <button class="nav-item" data-target="devices">Devices & Controls</button>
+        <button class="nav-item" data-target="governance">Permissions & Approvals</button>
+        <button class="nav-item" data-target="privacy">Privacy & Emergency</button>
+      </nav>
+      <div class="sidebar-foot">
+        <span id="connection-dot" class="dot"></span>
+        <span id="connection-text">Checking connection…</span>
+      </div>
+    </aside>
 
-    <section class="hero">
-      <div class="orb"><div class="orb-core"></div></div>
-      <p class="hero-title">Owner Dashboard</p>
-      <p class="muted">Control the Companion identity, presence and conversation behavior. The visible agent remains separate from this dashboard.</p>
-    </section>
-
-    <section id="pairing-card" class="card">
-      <h2>Pair this Windows PC</h2>
-      <p class="muted">Create a pairing token from the Owner Control Center, then paste it here.</p>
-      <label for="pairing-token">Pairing token</label>
-      <input id="pairing-token" type="password" autocomplete="off" spellcheck="false" placeholder="pair_…" />
-      <button id="pair-button" class="primary">Securely pair device</button>
-    </section>
-
-    <section id="device-card" class="card hidden">
-      <div class="row">
+    <section class="content">
+      <header class="topbar">
         <div>
-          <span class="label">Secure presence</span>
-          <strong>Connected to AK World Cloud Brain</strong>
+          <p class="eyebrow">OWNER CONTROL CENTER</p>
+          <h1 id="page-title">Executive overview</h1>
         </div>
-      </div>
-      <div class="setting">
-        <div>
-          <strong>Start with Windows</strong>
-          <p class="muted">Keep the Executive Companion available after sign-in.</p>
+        <div class="top-actions">
+          <span id="status-pill" class="status-pill">Loading</span>
+          <button id="save-all" class="primary">Save all settings</button>
         </div>
-        <label class="switch">
-          <input id="autostart" type="checkbox" />
-          <span></span>
-        </label>
-      </div>
-      <button id="disconnect-button" class="secondary">Reset secure pairing</button>
+      </header>
+
+      <div id="global-message" class="message hidden"></div>
+
+      <section class="panel-page active" data-page="overview">
+        <div class="hero-grid">
+          <article class="hero-card">
+            <span class="hero-kicker">YOUR AI EXECUTIVE</span>
+            <h2 id="hero-agent-name">Executive Companion</h2>
+            <p>Human-style desktop presence connected to Company Brain, governed device runtime and AK World operating agents.</p>
+            <div class="chip-row">
+              <span id="hero-role" class="chip">AI CEO</span>
+              <span id="hero-language" class="chip">Roman Urdu</span>
+              <span id="hero-avatar" class="chip">Executive Woman 01</span>
+            </div>
+          </article>
+          <article class="status-card">
+            <div><span>Cloud</span><strong id="overview-cloud">—</strong></div>
+            <div><span>Device</span><strong id="overview-device">—</strong></div>
+            <div><span>Voice</span><strong id="overview-voice">—</strong></div>
+            <div><span>Safety</span><strong id="overview-safety">Approval governed</strong></div>
+          </article>
+        </div>
+
+        <div class="metric-grid">
+          <article class="metric"><span>Next 24h meetings</span><strong id="metric-meetings">—</strong></article>
+          <article class="metric"><span>Unread threads</span><strong id="metric-unread">—</strong></article>
+          <article class="metric"><span>Pending jobs</span><strong id="metric-jobs">—</strong></article>
+          <article class="metric"><span>Approvals waiting</span><strong id="metric-approvals">—</strong></article>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <div><p class="eyebrow">LIVE BRIEFING</p><h3>What the agent knows right now</h3></div>
+            <button id="refresh-briefing" class="secondary">Refresh briefing</button>
+          </div>
+          <p id="briefing-text" class="briefing">Connect the device to load real mirrored meetings, messages, jobs and approvals.</p>
+          <div id="briefing-items" class="briefing-items"></div>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="identity">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">IDENTITY</p><h3>Name and activation</h3></div></div>
+          <div class="form-grid">
+            <label>Agent name<input id="agent-name" type="text" maxlength="60" /></label>
+            <label>Wake name<input id="wake-name" type="text" maxlength="40" /></label>
+          </div>
+          <p class="hint">When passive, the agent responds only after the wake name or while a short active conversation window is open.</p>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="avatars">
+        <article class="card">
+          <div class="card-head">
+            <div><p class="eyebrow">AVATAR STUDIO</p><h3>Choose the human presence</h3></div>
+            <button id="import-avatar" class="secondary">Import licensed VRM / GLB</button>
+          </div>
+          <div id="avatar-grid" class="avatar-grid"></div>
+          <div class="form-grid three">
+            <label>Avatar size <strong id="avatar-scale-value">100%</strong>
+              <input id="avatar-scale" type="range" min="55" max="180" step="5" value="100" />
+            </label>
+            <label>Desktop side
+              <select id="avatar-position"><option value="right">Right</option><option value="left">Left</option></select>
+            </label>
+            <label>Body expressiveness
+              <select id="movement-level"><option value="subtle">Subtle</option><option value="normal">Natural</option><option value="expressive">Expressive</option></select>
+            </label>
+          </div>
+          <p id="avatar-import-result" class="hint"></p>
+          <div class="license-note">Built-in starter humans are licensed Google VALID / TLTMedia VRM conversions under CC BY 4.0. Attribution is included with the application.</div>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="voice">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">VOICE</p><h3>Speech and language</h3></div></div>
+          <div class="form-grid">
+            <label>Voice presentation
+              <select id="voice-gender"><option value="female">Female</option><option value="male">Male</option></select>
+            </label>
+            <label>Speaking speed
+              <select id="speaking-rate"><option value="0.85">Calm</option><option value="1.0">Natural</option><option value="1.15">Fast</option><option value="1.3">Very fast</option></select>
+            </label>
+            <label>Default language
+              <select id="preferred-language">
+                <option value="roman_ur">Roman Urdu</option>
+                <option value="en">English</option>
+                <option value="ur">Urdu</option>
+                <option value="hi">Hindi</option>
+                <option value="zh">Chinese</option>
+              </select>
+            </label>
+            <label>Advanced Google voice name
+              <input id="voice-name" type="text" maxlength="120" placeholder="Automatic based on language & gender" />
+            </label>
+          </div>
+          <p class="hint">Leaving the advanced voice name blank uses a language-compatible male/female default where configured.</p>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="role">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">ROLE & PERSONALITY</p><h3>How this agent should work with you</h3></div></div>
+          <div class="form-grid">
+            <label>Primary role
+              <select id="agent-role">
+                <option value="ai_ceo">AI CEO / Orchestrator</option>
+                <option value="executive_pa">Executive Personal Assistant</option>
+                <option value="work_assistant">Work Assistant</option>
+                <option value="sales">Sales Agent</option>
+                <option value="customer_service">Customer Service</option>
+                <option value="research">Research Assistant</option>
+                <option value="entertainment">Entertainment Companion</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <label>Personality baseline
+              <select id="personality-style">
+                <option value="adaptive">Adaptive — follow my tone and flow</option>
+                <option value="professional">Professional Executive</option>
+                <option value="warm">Warm & Caring</option>
+                <option value="calm">Calm</option>
+                <option value="concise">Concise Executive</option>
+                <option value="energetic">Energetic</option>
+              </select>
+            </label>
+          </div>
+          <p class="hint">The baseline is not a rigid personality. The agent should adapt pace, tone and conversational flow to the owner.</p>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="proactive">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">STARTUP & PROACTIVE</p><h3>When the agent may speak first</h3></div></div>
+          <div class="form-grid">
+            <label>Greeting style
+              <select id="greeting-style">
+                <option value="hello">Hello / Hi</option>
+                <option value="assalam">Assalam-o-Alaikum</option>
+                <option value="namaste">Namaste</option>
+                <option value="custom">Custom greeting</option>
+              </select>
+            </label>
+            <label>Custom greeting<input id="custom-greeting" type="text" maxlength="160" placeholder="Optional custom greeting" /></label>
+          </div>
+          <div class="toggle-grid">
+            <label class="toggle-row"><span><strong>Startup briefing</strong><small>Once per day: real meetings, unread items, jobs and approvals.</small></span><input id="startup-briefing" type="checkbox" /></label>
+            <label class="toggle-row"><span><strong>Proactive speech</strong><small>Only genuine configured business events; never random loops.</small></span><input id="proactive-speech" type="checkbox" /></label>
+            <label class="toggle-row"><span><strong>Quiet hours</strong><small>Suppress proactive speech during the selected window.</small></span><input id="quiet-hours-enabled" type="checkbox" /></label>
+          </div>
+          <div class="form-grid">
+            <label>Quiet from<input id="quiet-hours-start" type="time" value="22:00" /></label>
+            <label>Quiet until<input id="quiet-hours-end" type="time" value="07:00" /></label>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="brain">
+        <article class="card">
+          <div class="card-head"><div><p class="eyebrow">BRAIN & MEMORY</p><h3>Context sources</h3></div></div>
+          <label class="toggle-row"><span><strong>Company Brain</strong><small>Use tenant-scoped company knowledge during voice turns.</small></span><input id="company-brain" type="checkbox" /></label>
+          <div class="info-grid">
+            <div><span>Conversation continuity</span><strong>Persistent voice workspace</strong></div>
+            <div><span>Internal prompt protection</span><strong>Output firewall enabled</strong></div>
+            <div><span>Raw microphone audio</span><strong>Not persisted by Companion</strong></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="workforce">
+        <article class="card">
+          <div class="card-head"><div><p class="eyebrow">WORK & AGENTS</p><h3>AK World operating team</h3></div></div>
+          <div class="agent-list">
+            <div><strong>AI CEO / Operations Manager</strong><span>ak-operations-manager</span></div>
+            <div><strong>Research & Lead Generation</strong><span>ak-lead-research</span></div>
+            <div><strong>Sales / CRM / Follow-up</strong><span>ak-sales-crm</span></div>
+            <div><strong>Email & Calendar Operations</strong><span>ak-email-calendar</span></div>
+            <div><strong>Daily Reporting & Reminder</strong><span>ak-daily-reporting</span></div>
+          </div>
+          <p class="hint warning">Paid/background agent activation is intentionally not switched on from this desktop dashboard. Existing Business OS governance, provider gate and schedules remain authoritative.</p>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="devices">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">DEVICE</p><h3>Windows companion controls</h3></div></div>
+          <label class="toggle-row"><span><strong>Start with Windows</strong><small>Keep the Companion available after sign-in.</small></span><input id="autostart" type="checkbox" /></label>
+          <div id="pairing-zone">
+            <label>Pairing token<input id="pairing-token" type="password" autocomplete="off" placeholder="pair_…" /></label>
+            <button id="pair-button" class="primary">Securely pair this PC</button>
+          </div>
+          <button id="disconnect-button" class="danger">Reset device pairing</button>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="governance">
+        <article class="card">
+          <div class="card-head"><div><p class="eyebrow">GOVERNANCE</p><h3>Permissions & approvals</h3></div></div>
+          <div class="permission-grid">
+            <span>Read</span><span>Write</span><span>Execute</span><span>Delete</span><span>Purchase</span><span>Publish</span>
+          </div>
+          <p class="hint">High-risk, destructive, payment, publishing, billing and security actions remain approval-gated by Business OS. Avatar animation never overrides authority.</p>
+          <div id="approval-list" class="approval-list"></div>
+        </article>
+      </section>
+
+      <section class="panel-page" data-page="privacy">
+        <article class="card form-card">
+          <div class="card-head"><div><p class="eyebrow">PRIVACY & EMERGENCY</p><h3>Immediate local controls</h3></div></div>
+          <label class="toggle-row"><span><strong>Mute microphone</strong><small>Stops local microphone capture until re-enabled.</small></span><input id="mic-muted" type="checkbox" /></label>
+          <label class="toggle-row danger-row"><span><strong>Companion emergency stop</strong><small>Immediately stops voice/avatar presence. Business OS approval controls remain separate.</small></span><input id="emergency-stop" type="checkbox" /></label>
+        </article>
+      </section>
+
+      <footer>AK World Executive Companion · Human Agent Master Candidate · Secrets stay outside renderer</footer>
     </section>
-
-    <section id="agent-owner-controls" class="card hidden">
-      <h2>Agent identity & presence</h2>
-      <p class="muted">These settings control how this company's Executive Companion identifies itself on this device.</p>
-
-      <label for="agent-name">Agent name</label>
-      <input id="agent-name" type="text" maxlength="60" autocomplete="off" placeholder="Executive Companion" />
-
-      <label for="wake-name">Wake name</label>
-      <input id="wake-name" type="text" maxlength="40" autocomplete="off" placeholder="Astra" />
-      <p class="muted">When passive, the agent only starts a conversation after hearing this name.</p>
-
-      <label for="avatar-style">Avatar</label>
-      <select id="avatar-style">
-        <option value="corporate_female_suit">Corporate Female — Pant Coat</option>
-      </select>
-      <p class="muted">The real rigged 3D avatar pack will plug into this selector; no fake duplicate options are shown.</p>
-
-      <label for="avatar-scale">Avatar size <strong id="avatar-scale-value">100%</strong></label>
-      <input id="avatar-scale" type="range" min="55" max="180" step="5" value="100" />
-
-      <label for="personality-style">Personality baseline</label>
-      <select id="personality-style">
-        <option value="adaptive">Adaptive — match the user's conversation</option>
-        <option value="professional">Professional Executive</option>
-        <option value="warm">Warm & Caring</option>
-        <option value="calm">Calm</option>
-        <option value="concise">Concise Executive</option>
-      </select>
-
-      <label for="movement-level">Movement level</label>
-      <select id="movement-level">
-        <option value="subtle">Subtle</option>
-        <option value="normal">Normal</option>
-        <option value="expressive">Expressive</option>
-      </select>
-
-      <label for="preferred-language">Default language</label>
-      <select id="preferred-language">
-        <option value="roman_ur">Roman Urdu</option>
-        <option value="en">English</option>
-        <option value="ur">Urdu</option>
-        <option value="hi">Hindi</option>
-        <option value="zh">Chinese</option>
-      </select>
-
-      <div class="setting">
-        <div>
-          <strong>Proactive speech</strong>
-          <p class="muted">Disabled by default. The agent must not speak randomly; only real event triggers may use this later.</p>
-        </div>
-        <label class="switch">
-          <input id="proactive-speech" type="checkbox" />
-          <span></span>
-        </label>
-      </div>
-
-      <button id="save-agent-settings" class="primary">Save agent settings</button>
-      <p id="agent-settings-result" class="muted"></p>
-    </section>
-
-    <section class="card compact">
-      <div class="row">
-        <div>
-          <span class="label">Cloud status</span>
-          <strong id="api-base">AK World secure cloud</strong>
-        </div>
-      </div>
-      <p id="error" class="error hidden"></p>
-    </section>
-
-    <footer>
-      <span>Secure credential stays encrypted on this PC.</span>
-      <span>Owner-controlled Companion Runtime</span>
-    </footer>
   </main>
-
-  <script src="./renderer.js"></script>
-  <script src="./agent-settings.js"></script>
+  <script type="module" src="./dashboard.js"></script>
 </body>
 </html>

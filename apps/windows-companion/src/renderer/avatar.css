@@ -1,32 +1,102 @@
-:root{color-scheme:dark}
-*{box-sizing:border-box}
-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent!important}
-body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none;-webkit-user-select:none}
-.avatar-stage{position:relative;width:100%;height:100%;display:flex;align-items:flex-end;justify-content:center;pointer-events:none;filter:drop-shadow(0 24px 28px rgba(0,0,0,.38))}
-.executive-avatar{position:relative;z-index:4;max-width:96%;max-height:96%;object-fit:contain;transform-origin:50% 88%;animation:idleSway 5.4s ease-in-out infinite;will-change:transform,filter;filter:saturate(1.03) contrast(1.02)}
-.presence-glow{position:absolute;z-index:1;left:16%;right:16%;bottom:3%;height:11%;border-radius:50%;background:radial-gradient(ellipse,rgba(71,156,255,.27),rgba(107,64,225,.12) 42%,transparent 72%);filter:blur(12px);animation:glowBreath 3.6s ease-in-out infinite}
-.mic-indicator{position:absolute;z-index:6;right:7%;bottom:5%;width:10px;height:10px;border-radius:50%;background:#4cd59b;box-shadow:0 0 0 6px rgba(76,213,155,.1),0 0 16px rgba(76,213,155,.8);opacity:.75;transition:.25s}
-.voice-wave{position:absolute;z-index:7;right:7%;top:43%;display:flex;gap:3px;height:26px;align-items:center;opacity:0;transition:.2s}
-.voice-wave i{display:block;width:3px;height:8px;border-radius:3px;background:linear-gradient(#53c6ff,#c68cff);animation:wave .62s ease-in-out infinite alternate}
-.voice-wave i:nth-child(2){animation-delay:.09s}.voice-wave i:nth-child(3){animation-delay:.18s}.voice-wave i:nth-child(4){animation-delay:.27s}.voice-wave i:nth-child(5){animation-delay:.36s}
-.speech-bubble{position:absolute;z-index:8;top:8%;left:2%;max-width:78%;padding:12px 15px;border:1px solid rgba(126,185,255,.28);border-radius:18px 18px 18px 5px;background:linear-gradient(145deg,rgba(10,25,45,.94),rgba(18,33,55,.9));box-shadow:0 18px 38px rgba(0,0,0,.28);color:#eef7ff;font-size:13px;line-height:1.42;letter-spacing:.01em;opacity:0;transform:translateY(8px) scale(.98);transition:.26s ease;backdrop-filter:blur(12px)}
-.speech-bubble.visible{opacity:1;transform:translateY(0) scale(1)}
-.avatar-stage[data-state="listening"] .executive-avatar{animation:listenBreath 2.2s ease-in-out infinite}
-.avatar-stage[data-state="thinking"] .executive-avatar{animation:thinkShift 2.8s ease-in-out infinite}
-.avatar-stage[data-state="speaking"] .executive-avatar{animation:speakGesture .72s ease-in-out infinite alternate}
-.avatar-stage[data-state="speaking"] .voice-wave{opacity:1}
-.avatar-stage[data-state="speaking"] .mic-indicator{background:#c68cff;box-shadow:0 0 0 6px rgba(198,140,255,.11),0 0 18px rgba(198,140,255,.8)}
-.avatar-stage[data-state="error"] .mic-indicator{background:#ff8a80;box-shadow:0 0 0 6px rgba(255,138,128,.1),0 0 16px rgba(255,138,128,.75)}
-.avatar-stage[data-motion="walking"] .executive-avatar{animation:walkSway .44s ease-in-out infinite alternate}
-@keyframes idleSway{0%,100%{transform:translateY(0) rotate(.15deg)}50%{transform:translateY(-4px) rotate(-.4deg)}}
-@keyframes listenBreath{0%,100%{transform:translateY(0) scale(1)}50%{transform:translateY(-5px) scale(1.012)}}
-@keyframes thinkShift{0%,100%{transform:translateY(-2px) rotate(-.2deg)}50%{transform:translateY(-7px) rotate(.75deg)}}
-@keyframes speakGesture{from{transform:translateY(-3px) rotate(-.3deg) scale(1.003)}to{transform:translateY(-7px) rotate(.45deg) scale(1.012)}}
-@keyframes walkSway{from{transform:translateY(-1px) rotate(-1deg)}to{transform:translateY(-8px) rotate(1.1deg)}}
-@keyframes glowBreath{0%,100%{opacity:.58;transform:scaleX(.92)}50%{opacity:.92;transform:scaleX(1.05)}}
-@keyframes wave{from{height:7px;opacity:.7}to{height:24px;opacity:1}}
-
-/* Owner-controlled scale multiplier. Real skeletal locomotion belongs to the rigged-avatar engine. */
-.executive-avatar {
-  --owner-avatar-scale: 1;
+:root {
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
+* { box-sizing: border-box; }
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+#avatar-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+#avatar-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+.speech-bubble {
+  position: absolute;
+  z-index: 4;
+  top: 14px;
+  left: 50%;
+  width: min(92%, 410px);
+  transform: translate(-50%, -10px);
+  padding: 12px 15px 13px;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgba(8,16,29,.94), rgba(15,25,43,.88));
+  box-shadow: 0 18px 48px rgba(0,0,0,.34);
+  opacity: 0;
+  transition: opacity .22s ease, transform .22s ease;
+  pointer-events: none;
+  backdrop-filter: blur(16px);
+}
+.speech-bubble.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+.speech-bubble span {
+  display: block;
+  margin-bottom: 5px;
+  color: #83b8ff;
+  font-size: 9px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .16em;
+}
+.speech-bubble p {
+  margin: 0;
+  color: #f6f9ff;
+  font-size: 13px;
+  line-height: 1.48;
+}
+.engine-status {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 8px;
+  max-width: 92%;
+  transform: translateX(-50%);
+  padding: 6px 10px;
+  border: 1px solid rgba(255,255,255,.12);
+  border-radius: 10px;
+  background: rgba(6,12,22,.72);
+  color: rgba(240,245,255,.78);
+  font-size: 10px;
+  text-align: center;
+  opacity: 0;
+  transition: opacity .2s ease;
+  pointer-events: none;
+}
+.engine-status.visible { opacity: 1; }
+.engine-status[data-kind="warning"] { color: #ffd18e; }
+#avatar-stage::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  width: 150px;
+  height: 18px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background: rgba(67,135,255,.22);
+  filter: blur(14px);
+  opacity: .18;
+  transition: background .2s ease, opacity .2s ease;
+  pointer-events: none;
+}
+#avatar-stage[data-state="listening"]::after { background: rgba(55,190,255,.75); opacity: .35; }
+#avatar-stage[data-state="thinking"]::after { background: rgba(174,113,255,.75); opacity: .34; }
+#avatar-stage[data-state="speaking"]::after { background: rgba(255,111,81,.70); opacity: .34; }
+#avatar-stage[data-state="urgent"]::after { background: rgba(255,71,71,.82); opacity: .42; }

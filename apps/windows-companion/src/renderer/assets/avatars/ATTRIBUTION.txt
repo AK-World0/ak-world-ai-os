@@ -1,0 +1,13 @@
+AK World Executive Companion — bundled starter avatar attribution
+
+Original 3D avatars: Google VALID (Visually Aligned Inclusive Dataset)
+Original source: https://github.com/google-research/google-research
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+
+VRM conversion and ARKit 52 blend-shape integration: TLTMedia
+Source: https://github.com/TLTMedia/valid-vrm-avatars
+Conversion terms: shared under the same CC BY 4.0 terms.
+
+Bundled files are starter selectable human avatars. The owner can also import
+a separately licensed VRM/GLB model. No bundled avatar is represented as a
+specific real person.
