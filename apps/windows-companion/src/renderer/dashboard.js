@@ -39,6 +39,11 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     el.classList.toggle("error", error);
   }
 
+  function readableError(error) {
+    const value = error instanceof Error ? error.message : String(error || "Request failed.");
+    return value.length > 420 ? `${value.slice(0, 417)}…` : value;
+  }
+
   function nav(target) {
     navButtons.forEach((button) =>
       button.classList.toggle("active", button.dataset.target === target),
@@ -128,22 +133,32 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     q("hero-avatar").textContent = display;
   }
 
+  function setSelect(id, value, fallback) {
+    const el = q(id);
+    const desired = String(value ?? "");
+    const exists = [...el.options].some((option) => option.value === desired);
+    el.value = exists ? desired : fallback;
+  }
+
   function applyProfile(value) {
     profile = value || {};
-    selectedAvatar = String(profile.avatar_id || "executive_female_1");
+    const requestedAvatar = String(profile.avatar_id || "executive_female_1");
+    selectedAvatar = requestedAvatar === "custom" || AVATAR_CATALOG.some((item) => item.id === requestedAvatar)
+      ? requestedAvatar
+      : "executive_female_1";
 
     q("agent-name").value = String(profile.assistant_name || "Executive Companion");
     q("wake-name").value = String(profile.wake_name || "Astra");
     q("avatar-scale").value = String(Number(profile.avatar_scale || 100));
     q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`;
-    q("movement-level").value = String(profile.movement_level || "normal");
-    q("voice-gender").value = String(profile.voice_gender || "female");
+    setSelect("movement-level", profile.movement_level, "normal");
+    setSelect("voice-gender", profile.voice_gender, "female");
     q("voice-name").value = String(profile.voice_name || "");
-    q("speaking-rate").value = String(Number(profile.speaking_rate || 1.0));
-    q("preferred-language").value = String(profile.preferred_language || "roman_ur");
-    q("agent-role").value = String(profile.agent_role || "ai_ceo");
-    q("personality-style").value = String(profile.personality_style || "adaptive");
-    q("greeting-style").value = String(profile.greeting_style || "hello");
+    setSelect("speaking-rate", Number(profile.speaking_rate || 1.0), "1");
+    setSelect("preferred-language", profile.preferred_language, "roman_ur");
+    setSelect("agent-role", profile.agent_role, "ai_ceo");
+    setSelect("personality-style", profile.personality_style, "adaptive");
+    setSelect("greeting-style", profile.greeting_style, "hello");
     q("custom-greeting").value = String(profile.custom_greeting || "");
     q("startup-briefing").checked = profile.startup_briefing !== false;
     q("proactive-speech").checked = profile.proactive_speech === true;
@@ -299,25 +314,37 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
         activation_mode: "wake_name",
       };
 
-      const [cloud, localNext] = await Promise.all([
-        window.akCompanion.voiceProfileUpdate(cloudPayload),
-        window.akCompanion.localSettingsUpdate({
-          avatar_position: q("avatar-position").value,
-          active_avatar_id: selectedAvatar,
-          quiet_hours_enabled: q("quiet-hours-enabled").checked,
-          quiet_hours_start: q("quiet-hours-start").value,
-          quiet_hours_end: q("quiet-hours-end").value,
-          mic_muted: q("mic-muted").checked,
-          emergency_stop: q("emergency-stop").checked,
-        }),
-      ]);
+      // Cloud profile is authoritative. Save it first so a server-side
+      // validation failure can never leave the local avatar/settings in a
+      // split-brain state while the cloud profile remains unchanged.
+      const cloud = await window.akCompanion.voiceProfileUpdate(cloudPayload);
+      const confirmed = await window.akCompanion.voiceProfile();
 
-      applyProfile(cloud);
+      const criticalMatches =
+        String(confirmed?.assistant_name || "") === cloudPayload.assistant_name &&
+        String(confirmed?.wake_name || "") === cloudPayload.wake_name &&
+        String(confirmed?.avatar_id || "") === cloudPayload.avatar_id &&
+        String(confirmed?.voice_gender || "") === cloudPayload.voice_gender;
+      if (!criticalMatches) {
+        throw new Error("Cloud profile did not round-trip the saved agent identity. Local settings were not changed.");
+      }
+
+      const localNext = await window.akCompanion.localSettingsUpdate({
+        avatar_position: q("avatar-position").value,
+        active_avatar_id: selectedAvatar,
+        quiet_hours_enabled: q("quiet-hours-enabled").checked,
+        quiet_hours_start: q("quiet-hours-start").value,
+        quiet_hours_end: q("quiet-hours-end").value,
+        mic_muted: q("mic-muted").checked,
+        emergency_stop: q("emergency-stop").checked,
+      });
+
+      applyProfile(confirmed || cloud);
       applyLocal(localNext);
-      message("All agent settings saved.");
+      message("All agent settings saved and verified.");
       setTimeout(() => message(""), 3000);
     } catch (error) {
-      message(error instanceof Error ? error.message : "Could not save settings.", true);
+      message(readableError(error), true);
     } finally {
       button.disabled = false;
     }

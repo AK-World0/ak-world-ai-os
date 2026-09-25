@@ -17,10 +17,36 @@ export async function deviceVoiceRequest(
     body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: AbortSignal.timeout(75_000),
   });
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const raw = await response.text();
+  let data: Record<string, unknown> = {};
+  try {
+    data = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    data = {};
+  }
+
   if (!response.ok) {
-    const detail = typeof data.detail === "string" ? data.detail : "Voice request failed.";
-    throw new Error(detail);
+    const detail = data.detail;
+    let message = "Voice request failed.";
+
+    if (typeof detail === "string" && detail.trim()) {
+      message = detail.trim();
+    } else if (Array.isArray(detail)) {
+      const parts = detail
+        .map((item) => {
+          if (!item || typeof item !== "object") return "";
+          const row = item as Record<string, unknown>;
+          const loc = Array.isArray(row.loc) ? row.loc.slice(1).join(".") : "";
+          const msg = typeof row.msg === "string" ? row.msg : "Invalid value";
+          return loc ? `${loc}: ${msg}` : msg;
+        })
+        .filter(Boolean);
+      if (parts.length) message = parts.join("; ");
+    } else if (raw && raw.length < 400) {
+      message = raw;
+    }
+
+    throw new Error(`Voice request ${response.status}: ${message}`);
   }
   return data;
 }

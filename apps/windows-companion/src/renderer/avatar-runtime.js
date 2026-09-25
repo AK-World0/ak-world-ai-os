@@ -14,6 +14,17 @@ const STATES = new Set([
   "urgent",
 ]);
 
+const REST_POSE = Object.freeze({
+  leftShoulder: [0.0, 0.0, -0.05],
+  rightShoulder: [0.0, 0.0, 0.05],
+  leftUpperArm: [0.06, 0.0, -1.12],
+  rightUpperArm: [0.06, 0.0, 1.12],
+  leftLowerArm: [-0.10, 0.0, -0.10],
+  rightLowerArm: [-0.10, 0.0, 0.10],
+  leftHand: [0.0, 0.0, -0.03],
+  rightHand: [0.0, 0.0, 0.03],
+});
+
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
@@ -42,16 +53,20 @@ export class HumanAvatarRuntime {
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.92;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x1b2330, 2.3));
-    const key = new THREE.DirectionalLight(0xffffff, 3.2);
+    // VALID avatars contain embedded skin/clothing textures. The old scene used
+    // studio-light intensities high enough to wash those materials nearly white.
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x263247, 0.88));
+    const key = new THREE.DirectionalLight(0xfff7ef, 1.18);
     key.position.set(2.2, 3.4, 3.0);
     this.scene.add(key);
-    const fill = new THREE.DirectionalLight(0xb4c8ff, 1.6);
+    const fill = new THREE.DirectionalLight(0xb9c9ff, 0.38);
     fill.position.set(-2.0, 2.0, 1.8);
     this.scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffd9c8, 1.0);
+    const rim = new THREE.DirectionalLight(0xffd9c8, 0.26);
     rim.position.set(0, 2.5, -3.0);
     this.scene.add(rim);
 
@@ -70,6 +85,14 @@ export class HumanAvatarRuntime {
     this.baseRot = new Map();
     this.basePos = new Map();
     this.morphMeshes = [];
+    this.lastDiagnostics = {
+      loaded: false,
+      skinnedMeshes: 0,
+      materials: 0,
+      texturedMaterials: 0,
+      bones: 0,
+      vrm: false,
+    };
 
     new ResizeObserver(() => this.resize()).observe(canvas);
     window.addEventListener("resize", () => this.resize());
@@ -136,14 +159,52 @@ export class HumanAvatarRuntime {
     this.fitModel();
     this.currentKey = key;
 
-    let skinned = false;
+    let skinnedMeshes = 0;
+    let materials = 0;
+    let texturedMaterials = 0;
+
     root.traverse((node) => {
-      if (node.isSkinnedMesh && node.skeleton?.bones?.length > 8) skinned = true;
+      if (node.isSkinnedMesh && node.skeleton?.bones?.length > 8) skinnedMeshes += 1;
+      if (!node.isMesh && !node.isSkinnedMesh) return;
+
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of list) {
+        if (!material) continue;
+        materials += 1;
+
+        // VALID hair/wig meshes may be authored single-sided. Double-sided
+        // rendering avoids the bald/mannequin appearance seen in physical QA.
+        material.side = THREE.DoubleSide;
+        if (material.map) {
+          material.map.colorSpace = THREE.SRGBColorSpace;
+          material.map.needsUpdate = true;
+          texturedMaterials += 1;
+        }
+        if (material.emissiveMap) {
+          material.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          material.emissiveMap.needsUpdate = true;
+        }
+        material.needsUpdate = true;
+      }
     });
 
-    if (!skinned) {
-      this.status("Model loaded but a usable humanoid skeleton was not detected.", "warning");
-    } else if (!vrm) {
+    this.lastDiagnostics = {
+      loaded: true,
+      skinnedMeshes,
+      materials,
+      texturedMaterials,
+      bones: this.bones.size,
+      vrm: Boolean(vrm),
+    };
+
+    if (skinnedMeshes < 1 || this.bones.size < 10) {
+      throw new Error("Avatar loaded without a usable humanoid skeleton.");
+    }
+    if (texturedMaterials < 1) {
+      throw new Error("Avatar loaded without embedded visible textures.");
+    }
+
+    if (!vrm) {
       this.status(`${label} loaded. Body rig detected; VRM is recommended for face/lip expressions.`, "warning");
     } else {
       this.status("", "ready");
@@ -272,11 +333,12 @@ export class HumanAvatarRuntime {
     const base = this.baseRot.get(name);
     if (!bone || !base) return;
     bone.quaternion.copy(base);
+    const rest = REST_POSE[name] || [0, 0, 0];
     const offset = new THREE.Quaternion().setFromEuler(
       new THREE.Euler(
-        x * this.movement,
-        y * this.movement,
-        z * this.movement,
+        rest[0] + x * this.movement,
+        rest[1] + y * this.movement,
+        rest[2] + z * this.movement,
         "XYZ",
       ),
     );
@@ -292,45 +354,49 @@ export class HumanAvatarRuntime {
     const gesture = Math.sin(t * 4.5);
     const walk = Math.sin(t * 6.0);
 
+    // VRM humanoid rest data is typically T-pose. Apply an always-on relaxed
+    // human stance first so idle/listening never freeze with both arms out.
+    for (const name of Object.keys(REST_POSE)) this.pose(name);
+
     this.pose("spine", breathe, 0, sway * 0.18);
     this.pose("chest", breathe * 0.8, sway * 0.15, -sway * 0.22);
     this.pose("head", -this.lookY * 0.025, this.lookX * 0.035 + sway * 0.18, sway * 0.08);
 
     if (this.state === "attentive" || this.state === "listening") {
       this.pose("head", -0.035, 0.02 + sway * 0.15, 0.035);
-      this.pose("leftUpperArm", -0.08, 0.01, -0.10);
-      this.pose("rightUpperArm", -0.08, -0.01, 0.10);
+      this.pose("leftUpperArm", -0.035, 0.01, 0.04);
+      this.pose("rightUpperArm", -0.035, -0.01, -0.04);
     } else if (this.state === "thinking") {
       this.pose("head", 0.055, -0.09, -0.02);
-      this.pose("rightUpperArm", -0.42, 0.11, 0.32);
-      this.pose("rightLowerArm", -0.56, 0.02, 0.08);
-      this.pose("leftUpperArm", -0.11, 0, -0.12);
+      this.pose("rightUpperArm", -0.30, 0.11, -0.34);
+      this.pose("rightLowerArm", -0.62, 0.02, -0.12);
+      this.pose("leftUpperArm", -0.07, 0, 0.04);
     } else if (this.state === "speaking") {
-      const beat = 0.16 + gesture * 0.07;
-      this.pose("rightUpperArm", -0.22, 0.05, 0.24 + beat);
-      this.pose("rightLowerArm", -0.22 - beat * 0.7, 0, 0.05);
-      this.pose("leftUpperArm", -0.14, -0.03, -0.17 - beat * 0.35);
-      this.pose("leftLowerArm", -0.12, 0, -0.03);
+      const beat = 0.12 + gesture * 0.06;
+      this.pose("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
+      this.pose("rightLowerArm", -0.34 - beat * 0.45, 0, -0.06);
+      this.pose("leftUpperArm", -0.10, -0.03, 0.10 - beat * 0.2);
+      this.pose("leftLowerArm", -0.18, 0, 0.03);
       this.pose("head", gesture * 0.006, sway * 0.15, 0);
     } else if (this.state === "greeting") {
-      this.pose("rightUpperArm", -0.62, 0.08, 0.82);
-      this.pose("rightLowerArm", -0.44, 0, Math.sin(t * 8) * 0.24);
+      this.pose("rightUpperArm", -0.24, 0.08, -0.70);
+      this.pose("rightLowerArm", -0.52, 0, -0.18 + Math.sin(t * 8) * 0.16);
       this.pose("head", -0.02, 0.02, 0.025);
     } else if (this.state === "interrupted") {
       this.pose("head", -0.07, 0.08, 0);
-      this.pose("leftUpperArm", -0.10, 0, -0.13);
-      this.pose("rightUpperArm", -0.10, 0, 0.13);
+      this.pose("leftUpperArm", -0.08, 0, 0.05);
+      this.pose("rightUpperArm", -0.08, 0, -0.05);
     } else if (this.state === "urgent") {
       this.pose("head", -0.04, 0, 0);
-      this.pose("leftUpperArm", -0.24, 0, -0.18);
-      this.pose("rightUpperArm", -0.24, 0, 0.18);
+      this.pose("leftUpperArm", -0.18, 0, 0.08);
+      this.pose("rightUpperArm", -0.18, 0, -0.08);
     } else if (this.state === "walking") {
       this.pose("leftUpperLeg", walk * 0.38, 0, 0);
       this.pose("rightUpperLeg", -walk * 0.38, 0, 0);
       this.pose("leftLowerLeg", Math.max(0, -walk) * 0.44, 0, 0);
       this.pose("rightLowerLeg", Math.max(0, walk) * 0.44, 0, 0);
-      this.pose("leftUpperArm", -walk * 0.22, 0, -0.06);
-      this.pose("rightUpperArm", walk * 0.22, 0, 0.06);
+      this.pose("leftUpperArm", -walk * 0.18, 0, 0.02);
+      this.pose("rightUpperArm", walk * 0.18, 0, -0.02);
     }
 
     const hips = this.bones.get("hips");
@@ -382,6 +448,16 @@ export class HumanAvatarRuntime {
       ? clamp(this.speechLevel * 1.35, 0, 1)
       : 0;
     this.setMorphByNames(["A", "mouthOpen", "jawOpen"], mouth);
+  }
+
+  diagnostics() {
+    return {
+      ...this.lastDiagnostics,
+      state: this.state,
+      currentKey: this.currentKey,
+      hasModelRoot: Boolean(this.modelRoot),
+      relaxedPose: Boolean(this.bones.get("leftUpperArm") && this.bones.get("rightUpperArm")),
+    };
   }
 
   resize() {

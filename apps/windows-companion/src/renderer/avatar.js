@@ -59,6 +59,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let bubbleTimer = null;
   let conversationActiveUntil = 0;
   let startupBriefAttempted = false;
+  let postSpeechGuardUntil = 0;
 
   const INTERNAL_MARKERS = [
     "chat analysis",
@@ -236,6 +237,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       if (!force && key === loadedAvatarKey) return;
       await human.loadUrl(item.url, key, item.name);
       loadedAvatarKey = key;
+      const diag = human.diagnostics();
+      if (!diag.loaded || diag.skinnedMeshes < 1 || diag.texturedMaterials < 1) {
+        throw new Error("Selected avatar failed human-rig or texture validation.");
+      }
     } catch (error) {
       human.status(safeError(error), "warning");
     }
@@ -270,6 +275,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       currentAudio = null;
     }
     speaking = false;
+    postSpeechGuardUntil = Date.now() + 450;
     void closePlaybackGraph();
     if (currentAudioFinish) {
       const finish = currentAudioFinish;
@@ -291,6 +297,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         currentAudio = null;
         currentAudioFinish = null;
         human.setSpeechLevel(0);
+        postSpeechGuardUntil = Date.now() + 700;
         void closePlaybackGraph();
         resolve();
       };
@@ -503,6 +510,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       stream.getTracks().every((track) => track.readyState !== "live")
     ) return;
 
+    if (!speaking && Date.now() < postSpeechGuardUntil) return;
+
     const data = new Float32Array(analyser.fftSize);
     analyser.getFloatTimeDomainData(data);
     let sum = 0;
@@ -517,8 +526,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const loud = rms > threshold;
 
     if (speaking) {
-      loudFrames = loud && rms > threshold * 2.3 ? loudFrames + 1 : 0;
-      if (loudFrames >= 10) {
+      // Keep real barge-in, but require a much stronger sustained near-field
+      // signal so the Companion does not transcribe its own speaker output.
+      loudFrames = loud && rms > Math.max(0.085, threshold * 3.4) ? loudFrames + 1 : 0;
+      if (loudFrames >= 14) {
         loudFrames = 0;
         beginUtterance();
       }
@@ -529,7 +540,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (!recorder) {
       loudFrames = loud ? loudFrames + 1 : 0;
-      if (loudFrames >= 5) {
+      if (loudFrames >= 7) {
         loudFrames = 0;
         beginUtterance();
       }
@@ -614,6 +625,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       setState("idle");
     }
   }
+
+  window.__akAvatarSmokeLoad = async () => {
+    const item = avatarById("executive_female_1");
+    await human.loadUrl(item.url, `smoke:${item.id}`, item.name);
+    human.setScale(100);
+    human.setMovement("normal");
+    setState("idle");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return human.diagnostics();
+  };
 
   window.akCompanion.onSnapshot((next) => void applySnapshot(next));
   window.akCompanion.onAvatarMotion((motion) => setState(motion));

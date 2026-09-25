@@ -216,12 +216,10 @@ async function loadDashboardWindow(): Promise<void> {
   });
 
   await mainWindow.loadFile(rendererFile("index.html"));
-  mainWindow.once("ready-to-show", () => {
-    if (!SMOKE_MODE) {
-      mainWindow?.show();
-      mainWindow?.focus();
-    }
-  });
+  if (!SMOKE_MODE) {
+    mainWindow.show();
+    mainWindow.focus();
+  }
 
   mainWindow.on("close", (event) => {
     if (!app.isQuitting && !SMOKE_MODE) {
@@ -273,9 +271,7 @@ async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
   avatarWindow.setIgnoreMouseEvents(true, { forward: true });
 
   await avatarWindow.loadFile(rendererFile("avatar.html"));
-  avatarWindow.once("ready-to-show", () => {
-    if (!SMOKE_MODE && isPaired()) avatarWindow?.showInactive();
-  });
+  if (!SMOKE_MODE && isPaired()) avatarWindow.showInactive();
 
   avatarWindow.on("closed", () => {
     avatarWindow = null;
@@ -458,15 +454,36 @@ async function runSmokeCheck(): Promise<void> {
     "Boolean(document.querySelector('#dashboard-root') && window.akCompanion && typeof window.akCompanion.getSnapshot === 'function')",
     true,
   );
-  const avatarOk = await avatarWindow.webContents.executeJavaScript(
-    "Boolean(document.querySelector('#avatar-canvas') && window.akCompanion && typeof window.akCompanion.voiceTurn === 'function')",
+  const avatarBridgeOk = await avatarWindow.webContents.executeJavaScript(
+    "Boolean(document.querySelector('#avatar-canvas') && window.akCompanion && typeof window.akCompanion.voiceTurn === 'function' && typeof window.__akAvatarSmokeLoad === 'function')",
     true,
   );
 
-  if (!dashboardOk || !avatarOk) {
-    throw new Error(`Renderer smoke failed dashboard=${dashboardOk} avatar=${avatarOk}`);
+  if (!dashboardOk || !avatarBridgeOk) {
+    throw new Error(`Renderer smoke failed dashboard=${dashboardOk} avatarBridge=${avatarBridgeOk}`);
   }
 
+  const diagnostics = await avatarWindow.webContents.executeJavaScript(
+    "window.__akAvatarSmokeLoad()",
+    true,
+  ) as Record<string, unknown>;
+
+  const skinnedMeshes = Number(diagnostics?.skinnedMeshes || 0);
+  const texturedMaterials = Number(diagnostics?.texturedMaterials || 0);
+  const bones = Number(diagnostics?.bones || 0);
+  const loaded = diagnostics?.loaded === true;
+  const vrm = diagnostics?.vrm === true;
+  const relaxedPose = diagnostics?.relaxedPose === true;
+
+  if (!loaded || !vrm || !relaxedPose || skinnedMeshes < 1 || texturedMaterials < 1 || bones < 10) {
+    throw new Error(
+      `Avatar physical smoke failed loaded=${loaded} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+    );
+  }
+
+  console.log(
+    `AK_AVATAR_SMOKE=PASS skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+  );
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 

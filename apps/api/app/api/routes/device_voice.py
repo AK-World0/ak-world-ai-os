@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 from fastapi import APIRouter, Header, HTTPException
 from sqlalchemy import select
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.api.routes.device_push import _authenticate_device
 from app.core.config import get_settings
@@ -148,6 +148,46 @@ class VoiceProfileUpdate(BaseModel):
     activation_mode: ActivationMode = "wake_name"
 
 
+    @field_validator("preferred_language", mode="before")
+    @classmethod
+    def _normalize_language(cls, value: Any) -> Any:
+        raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "romanurdu": "roman_ur",
+            "roman_urdu": "roman_ur",
+            "same_language": "roman_ur",
+            "auto": "roman_ur",
+            "english": "en",
+            "urdu": "ur",
+            "hindi": "hi",
+            "chinese": "zh",
+        }
+        return aliases.get(raw, raw or "roman_ur")
+
+    @field_validator("avatar_id", mode="before")
+    @classmethod
+    def _normalize_avatar(cls, value: Any) -> Any:
+        raw = str(value or "").strip()
+        aliases = {
+            "corporate_female_suit": "executive_female_1",
+            "executive_female": "executive_female_1",
+            "executive_male": "executive_male_1",
+        }
+        return aliases.get(raw, raw or "executive_female_1")
+
+    @field_validator("movement_level", mode="before")
+    @classmethod
+    def _normalize_movement(cls, value: Any) -> Any:
+        raw = str(value or "").strip().lower()
+        return {"natural": "normal", "medium": "normal"}.get(raw, raw or "normal")
+
+    @field_validator("avatar_position", mode="before")
+    @classmethod
+    def _normalize_position(cls, value: Any) -> Any:
+        raw = str(value or "").strip().lower()
+        return raw if raw in {"left", "right"} else "right"
+
+
 class VoiceAudioRequest(BaseModel):
     audio_base64: str = Field(min_length=8, max_length=12_000_000)
     encoding: str = Field(default="WEBM_OPUS", max_length=32)
@@ -179,6 +219,30 @@ def _profile(device) -> dict[str, Any]:
 
         if int(saved.get("conversation_schema_version") or 0) != PROFILE_SCHEMA_VERSION:
             merged.pop("conversation_id", None)
+
+    # Normalize legacy/stale values before returning them to current desktop
+    # clients. Older builds used corporate_female_suit and fewer controls; a
+    # stale value must never make the current Save All request fail validation.
+    avatar_aliases = {
+        "corporate_female_suit": "executive_female_1",
+        "executive_female": "executive_female_1",
+        "executive_male": "executive_male_1",
+    }
+    merged["avatar_id"] = avatar_aliases.get(str(merged.get("avatar_id") or ""), merged.get("avatar_id"))
+    if merged.get("avatar_id") not in {
+        "executive_female_1", "executive_female_2", "executive_male_1",
+        "executive_male_2", "casual_female_1", "casual_male_1", "custom",
+    }:
+        merged["avatar_id"] = "executive_female_1"
+
+    if merged.get("preferred_language") not in {"en", "roman_ur", "ur", "hi", "zh"}:
+        merged["preferred_language"] = "roman_ur"
+    if merged.get("voice_gender") not in {"female", "male"}:
+        merged["voice_gender"] = "female"
+    if merged.get("movement_level") not in {"subtle", "normal", "expressive"}:
+        merged["movement_level"] = "normal"
+    if merged.get("avatar_position") not in {"left", "right"}:
+        merged["avatar_position"] = "right"
 
     merged["profile_schema_version"] = PROFILE_SCHEMA_VERSION
     merged["conversation_schema_version"] = PROFILE_SCHEMA_VERSION
