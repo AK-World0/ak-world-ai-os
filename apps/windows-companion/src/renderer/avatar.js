@@ -34,6 +34,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     quiet_hours_enabled: false,
     quiet_hours_start: "22:00",
     quiet_hours_end: "07:00",
+    agent_enabled: false,
+    avatar_scale: 100,
     avatar_position: "right",
     active_avatar_id: "executive_female_1",
   };
@@ -127,7 +129,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const value = String(text || "").trim();
     if (!value) return preferredLanguage;
     if (/[\u4e00-\u9fff]/u.test(value)) return "zh";
-    if (/[\u0600-\u06ff]/u.test(value)) return "ur";
+    if (/[\u0600-\u06ff]/u.test(value)) return preferredLanguage === "roman_ur" ? "roman_ur" : "ur";
     if (/[\u0900-\u097f]/u.test(value)) return "hi";
 
     const lower = value.toLowerCase();
@@ -195,14 +197,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   function applyProfile(next) {
     profile = { ...profile, ...(next || {}) };
     preferredLanguage = String(profile.preferred_language || "roman_ur");
-    human.setScale(profile.avatar_scale || 100);
+    human.setScale(localSettings.avatar_scale || profile.avatar_scale || 100);
     human.setMovement(profile.movement_level || "normal");
     void refreshAvatar();
   }
 
   function applyLocalSettings(next) {
     localSettings = { ...localSettings, ...(next || {}) };
-    if (localSettings.emergency_stop) {
+    human.setScale(localSettings.avatar_scale || profile.avatar_scale || 100);
+    if (!localSettings.agent_enabled || localSettings.emergency_stop) {
       stopMicrophone();
       stopCurrentAudio();
       setState("idle");
@@ -345,6 +348,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       !snapshot?.paired ||
       snapshot?.status !== "online" ||
       profile.startup_briefing !== true ||
+      !localSettings.agent_enabled ||
       localSettings.emergency_stop ||
       quietNow()
     ) return;
@@ -402,6 +406,65 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     return text;
   }
 
+  async function speakLocalConfirmation(text) {
+    showBubble(text, 4200);
+    try {
+      const speech = await window.akCompanion.voiceSynthesize({
+        text,
+        preferred_language: preferredLanguage,
+      });
+      if (speech?.audio_base64 && !quietNow()) {
+        await playBase64(String(speech.audio_base64));
+      }
+    } catch {
+      // Visual confirmation remains available if TTS is temporarily unavailable.
+    }
+  }
+
+  async function handleLocalCompanionControl(text) {
+    const value = normalizeWords(text);
+    const hasAny = (items) => items.some((item) => value.includes(item));
+
+    if (hasAny(["move left", "left side", "left jao", "left chalo", "baye jao", "baen jao"])) {
+      const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "left" });
+      applyLocalSettings(next);
+      await speakLocalConfirmation("Theek hai, main left side par aa gaya.");
+      return true;
+    }
+
+    if (hasAny(["move right", "right side", "right jao", "right chalo", "daye jao", "daen jao"])) {
+      const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "right" });
+      applyLocalSettings(next);
+      await speakLocalConfirmation("Theek hai, main right side par aa gaya.");
+      return true;
+    }
+
+    if (hasAny(["smaller", "small ho", "chote ho", "chota ho", "size kam"])) {
+      const nextScale = Math.max(20, Number(localSettings.avatar_scale || profile.avatar_scale || 100) - 10);
+      const next = await window.akCompanion.localSettingsUpdate({ avatar_scale: nextScale });
+      applyLocalSettings(next);
+      await speakLocalConfirmation(`Theek hai, size ${nextScale} percent kar diya.`);
+      return true;
+    }
+
+    if (hasAny(["bigger", "larger", "big ho", "bare ho", "bara ho", "size barhao", "size barha"])) {
+      const nextScale = Math.min(180, Number(localSettings.avatar_scale || profile.avatar_scale || 100) + 10);
+      const next = await window.akCompanion.localSettingsUpdate({ avatar_scale: nextScale });
+      applyLocalSettings(next);
+      await speakLocalConfirmation(`Theek hai, size ${nextScale} percent kar diya.`);
+      return true;
+    }
+
+    if (hasAny(["go offline", "offline ho jao", "hide yourself", "screen se hat jao"])) {
+      await speakLocalConfirmation("Theek hai, main offline ho raha hoon.");
+      const next = await window.akCompanion.localSettingsUpdate({ agent_enabled: false });
+      applyLocalSettings(next);
+      return true;
+    }
+
+    return false;
+  }
+
   async function handleUtterance(blob) {
     if (!blob || blob.size < 900 || busyGenerating || localSettings.emergency_stop) return;
 
@@ -424,9 +487,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       }
 
       activateConversation();
+      preferredLanguage = inferLanguage(text);
+      if (await handleLocalCompanionControl(text)) {
+        if (localSettings.agent_enabled) setState("attentive");
+        return;
+      }
+
       busyGenerating = true;
       setState("thinking");
-      preferredLanguage = inferLanguage(text);
 
       const turn = await window.akCompanion.voiceTurn({
         content: text,
@@ -560,6 +628,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       stream ||
       !snapshot?.paired ||
       snapshot?.status !== "online" ||
+      !localSettings.agent_enabled ||
       localSettings.mic_muted ||
       localSettings.emergency_stop
     ) return;
@@ -615,7 +684,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   async function applySnapshot(next) {
     snapshot = next || {};
-    if (snapshot.paired && snapshot.status === "online") {
+    if (snapshot.paired && snapshot.status === "online" && localSettings.agent_enabled && !localSettings.emergency_stop) {
       await refreshProfile();
       await refreshAvatar();
       await startMicrophone();

@@ -149,12 +149,14 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
 
     q("agent-name").value = String(profile.assistant_name || "Executive Companion");
     q("wake-name").value = String(profile.wake_name || "Astra");
-    q("avatar-scale").value = String(Number(profile.avatar_scale || 100));
+    const effectiveScale = Number(local?.avatar_scale ?? profile.avatar_scale ?? 100);
+    q("avatar-scale").value = String(Math.max(20, Math.min(180, effectiveScale || 100)));
     q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`;
     setSelect("movement-level", profile.movement_level, "normal");
     setSelect("voice-gender", profile.voice_gender, "female");
     q("voice-name").value = String(profile.voice_name || "");
-    setSelect("speaking-rate", Number(profile.speaking_rate || 1.0), "1");
+    const speakingRate = Number(profile.speaking_rate || 1.0);
+    setSelect("speaking-rate", speakingRate === 1 ? "1.0" : String(speakingRate), "1.0");
     setSelect("preferred-language", profile.preferred_language, "roman_ur");
     setSelect("agent-role", profile.agent_role, "ai_ceo");
     setSelect("personality-style", profile.personality_style, "adaptive");
@@ -176,6 +178,16 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
   function applyLocal(value) {
     local = value || {};
     q("avatar-position").value = String(local.avatar_position || "right");
+    if (Number.isFinite(Number(local.avatar_scale))) {
+      q("avatar-scale").value = String(Math.max(20, Math.min(180, Number(local.avatar_scale))));
+      q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`;
+    }
+    const live = local.agent_enabled === true && local.emergency_stop !== true;
+    q("agent-live-pill").textContent = live ? "AGENT LIVE" : "AGENT OFFLINE";
+    q("agent-live-pill").classList.toggle("agent-online", live);
+    q("agent-live-pill").classList.toggle("agent-offline", !live);
+    q("take-offline").classList.toggle("hidden", !live);
+    q("make-live").textContent = live ? "Update & Keep Live" : "Make Live";
     q("quiet-hours-enabled").checked = local.quiet_hours_enabled === true;
     q("quiet-hours-start").value = String(local.quiet_hours_start || "22:00");
     q("quiet-hours-end").value = String(local.quiet_hours_end || "07:00");
@@ -207,6 +219,7 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     q("autostart").checked = snapshot.autostart === true;
     q("pairing-zone").classList.toggle("hidden", snapshot.paired === true);
     q("disconnect-button").classList.toggle("hidden", snapshot.paired !== true);
+    q("make-live").disabled = snapshot.paired !== true;
   }
 
   function renderBriefing(data) {
@@ -271,7 +284,7 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     }
   }
 
-  async function saveAll() {
+  async function saveAll({ activate = null, hideAfter = false } = {}) {
     if (!snapshot?.paired) {
       message("Pair this Windows PC before saving cloud agent settings.", true);
       return;
@@ -299,7 +312,9 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
         preferred_language: q("preferred-language").value,
         use_company_brain: q("company-brain").checked,
         avatar_id: selectedAvatar,
-        avatar_scale: Number(q("avatar-scale").value),
+        // Cloud schema currently keeps its historical 55% minimum. The local
+        // desktop renderer supports compact 20% sizing without weakening cloud validation.
+        avatar_scale: Math.max(55, Number(q("avatar-scale").value)),
         avatar_position: q("avatar-position").value,
         voice_gender: q("voice-gender").value,
         voice_name: q("voice-name").value.trim(),
@@ -330,6 +345,8 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
       }
 
       const localNext = await window.akCompanion.localSettingsUpdate({
+        agent_enabled: activate === null ? local?.agent_enabled === true : activate === true,
+        avatar_scale: Number(q("avatar-scale").value),
         avatar_position: q("avatar-position").value,
         active_avatar_id: selectedAvatar,
         quiet_hours_enabled: q("quiet-hours-enabled").checked,
@@ -341,10 +358,16 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
 
       applyProfile(confirmed || cloud);
       applyLocal(localNext);
-      message("All agent settings saved and verified.");
-      setTimeout(() => message(""), 3000);
+      message(localNext?.agent_enabled ? "Settings verified. Executive Agent is live." : "All agent settings saved and verified.");
+      if (hideAfter && localNext?.agent_enabled) {
+        setTimeout(() => void window.akCompanion.hideDashboard(), 650);
+      } else {
+        setTimeout(() => message(""), 3000);
+      }
+      return true;
     } catch (error) {
       message(readableError(error), true);
+      return false;
     } finally {
       button.disabled = false;
     }
@@ -365,6 +388,16 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
   });
 
   q("save-all").addEventListener("click", () => void saveAll());
+  q("make-live").addEventListener("click", () => void saveAll({ activate: true, hideAfter: true }));
+  q("take-offline").addEventListener("click", async () => {
+    try {
+      applyLocal(await window.akCompanion.localSettingsUpdate({ agent_enabled: false }));
+      message("Executive Agent is offline. Dashboard settings remain saved.");
+      setTimeout(() => message(""), 3000);
+    } catch (error) {
+      message(readableError(error), true);
+    }
+  });
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
 
   q("pair-button").addEventListener("click", async () => {

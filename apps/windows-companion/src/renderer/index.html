@@ -44,7 +44,10 @@
         </div>
         <div class="top-actions">
           <span id="status-pill" class="status-pill">Loading</span>
-          <button id="save-all" class="primary">Save all settings</button>
+          <span id="agent-live-pill" class="status-pill agent-offline">AGENT OFFLINE</span>
+          <button id="take-offline" class="secondary hidden">Take offline</button>
+          <button id="make-live" class="live-action">Make Live</button>
+          <button id="save-all" class="primary">Save settings</button>
         </div>
       </header>
 
@@ -94,7 +97,7 @@
             <label>Agent name<input id="agent-name" type="text" maxlength="60" /></label>
             <label>Wake name<input id="wake-name" type="text" maxlength="40" /></label>
           </div>
-          <p class="hint">When passive, the agent responds only after the wake name or while a short active conversation window is open.</p>
+          <p class="hint">The desktop agent stays hidden until you explicitly press <strong>Make Live</strong>. When live, it responds after the wake name or during a short active conversation window.</p>
         </article>
       </section>
 
@@ -107,7 +110,7 @@
           <div id="avatar-grid" class="avatar-grid"></div>
           <div class="form-grid three">
             <label>Avatar size <strong id="avatar-scale-value">100%</strong>
-              <input id="avatar-scale" type="range" min="55" max="180" step="5" value="100" />
+              <input id="avatar-scale" type="range" min="20" max="180" step="5" value="100" />
             </label>
             <label>Desktop side
               <select id="avatar-position"><option value="right">Right</option><option value="left">Left</option></select>
@@ -116,7 +119,7 @@
               <select id="movement-level"><option value="subtle">Subtle</option><option value="normal">Natural</option><option value="expressive">Expressive</option></select>
             </label>
           </div>
-          <p id="avatar-import-result" class="hint"></p>
+          <p id="avatar-import-result" class="hint">20% gives a compact desktop companion; 100% is standard size. Position and size persist locally.</p>
           <div class="license-note">Built-in starter humans are licensed Google VALID / TLTMedia VRM conversions under CC BY 4.0. Attribution is included with the application.</div>
         </article>
       </section>

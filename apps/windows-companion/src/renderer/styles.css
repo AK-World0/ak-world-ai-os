@@ -68,12 +68,19 @@ h3 { margin-bottom:0; font-size:18px; }
   border:1px solid rgba(255,255,255,.11); background:rgba(255,255,255,.05);
   color:#b8c7db; padding:8px 11px; border-radius:999px; font-size:11px;
 }
-.primary,.secondary,.danger {
+.primary,.secondary,.danger,.live-action {
   border-radius:11px; padding:10px 14px; border:1px solid transparent; font-weight:700;
 }
 .primary { color:white; background:linear-gradient(135deg,#3478e8,#7854df); box-shadow:0 10px 28px rgba(52,120,232,.22); }
 .secondary { color:#dbe8fa; background:rgba(255,255,255,.055); border-color:rgba(255,255,255,.11); }
 .danger { color:#ffc3c3; background:rgba(218,62,62,.09); border-color:rgba(255,104,104,.22); }
+.live-action {
+  color:#f3fffb; background:linear-gradient(135deg,#18a66d,#2b7fe8);
+  border-color:rgba(91,235,184,.24); box-shadow:0 10px 28px rgba(20,157,111,.20);
+}
+.live-action:hover { transform:translateY(-1px); filter:brightness(1.06); }
+.agent-offline { color:#91a3ba; }
+.agent-online { color:#82efc2; border-color:rgba(66,215,154,.25); background:rgba(45,174,124,.10); }
 button:disabled { opacity:.55; cursor:not-allowed; }
 .panel-page { display:none; animation:fade .16s ease; }
 .panel-page.active { display:block; }

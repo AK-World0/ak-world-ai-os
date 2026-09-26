@@ -8,6 +8,7 @@ declare global {
       disconnect(): Promise<unknown>;
       setAutostart(enabled: boolean): Promise<unknown>;
       showApp(): Promise<unknown>;
+      hideDashboard(): Promise<unknown>;
       onSnapshot(listener: (snapshot: any) => void): () => void;
     };
   }

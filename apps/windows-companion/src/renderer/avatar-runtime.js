@@ -15,10 +15,10 @@ const STATES = new Set([
 ]);
 
 const REST_POSE = Object.freeze({
-  leftShoulder: [0.0, 0.0, -0.05],
-  rightShoulder: [0.0, 0.0, 0.05],
-  leftUpperArm: [0.06, 0.0, -1.12],
-  rightUpperArm: [0.06, 0.0, 1.12],
+  leftShoulder: [0.0, 0.0, 0.05],
+  rightShoulder: [0.0, 0.0, -0.05],
+  leftUpperArm: [0.06, 0.0, 1.12],
+  rightUpperArm: [0.06, 0.0, -1.12],
   leftLowerArm: [-0.10, 0.0, -0.10],
   rightLowerArm: [-0.10, 0.0, 0.10],
   leftHand: [0.0, 0.0, -0.03],
@@ -54,7 +54,7 @@ export class HumanAvatarRuntime {
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.toneMappingExposure = 0.82;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     // VALID avatars contain embedded skin/clothing textures. The old scene used
@@ -289,23 +289,21 @@ export class HumanAvatarRuntime {
     box.getSize(size);
     this.baseScale = 2.55 / Math.max(size.y, 0.1);
     this.applyScale();
-
-    this.modelRoot.updateMatrixWorld(true);
-    const scaled = new THREE.Box3().setFromObject(this.modelRoot);
-    const center = new THREE.Vector3();
-    scaled.getCenter(center);
-
-    this.modelRoot.position.x -= center.x;
-    this.modelRoot.position.y -= scaled.min.y + 1.22;
-    this.modelRoot.position.z -= center.z;
   }
 
   applyScale() {
-    if (this.modelRoot) this.modelRoot.scale.setScalar(this.baseScale * this.ownerScale);
+    if (!this.modelRoot) return;
+    this.modelRoot.scale.setScalar(this.baseScale * this.ownerScale);
+    this.modelRoot.position.set(0, 0, 0);
+    this.modelRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.modelRoot);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    this.modelRoot.position.set(-center.x, -box.min.y - 1.22, -center.z);
   }
 
   setScale(percent) {
-    this.ownerScale = clamp(Number(percent || 100) / 100, 0.55, 1.8);
+    this.ownerScale = clamp(Number(percent || 100) / 100, 0.20, 1.8);
     this.applyScale();
   }
 
@@ -345,8 +343,84 @@ export class HumanAvatarRuntime {
     bone.quaternion.multiply(offset);
   }
 
+  poseQuaternion(x = 0, y = 0, z = 0) {
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, "XYZ"));
+    return [q.x, q.y, q.z, q.w];
+  }
+
+  normalizedPoseForState(t) {
+    const breathe = Math.sin(t * 1.55) * 0.018;
+    const sway = Math.sin(t * 0.72) * 0.024;
+    const gesture = Math.sin(t * 4.5);
+    const walk = Math.sin(t * 6.0);
+    const values = new Map();
+
+    const set = (name, x = 0, y = 0, z = 0) => {
+      const rest = REST_POSE[name] || [0, 0, 0];
+      values.set(name, [
+        rest[0] + x * this.movement,
+        rest[1] + y * this.movement,
+        rest[2] + z * this.movement,
+      ]);
+    };
+
+    for (const name of Object.keys(REST_POSE)) set(name);
+    set("spine", breathe, 0, sway * 0.18);
+    set("chest", breathe * 0.8, sway * 0.15, -sway * 0.22);
+    set("head", -this.lookY * 0.025, this.lookX * 0.035 + sway * 0.18, sway * 0.08);
+
+    if (this.state === "attentive" || this.state === "listening") {
+      set("head", -0.035, 0.02 + sway * 0.15, 0.035);
+      set("leftUpperArm", -0.035, 0.01, 0.04);
+      set("rightUpperArm", -0.035, -0.01, -0.04);
+    } else if (this.state === "thinking") {
+      set("head", 0.055, -0.09, -0.02);
+      set("rightUpperArm", -0.30, 0.11, -0.34);
+      set("rightLowerArm", -0.62, 0.02, -0.12);
+      set("leftUpperArm", -0.07, 0, 0.04);
+    } else if (this.state === "speaking") {
+      const beat = 0.12 + gesture * 0.06;
+      set("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
+      set("rightLowerArm", -0.34 - beat * 0.45, 0, -0.06);
+      set("leftUpperArm", -0.10, -0.03, 0.10 - beat * 0.2);
+      set("leftLowerArm", -0.18, 0, 0.03);
+      set("head", gesture * 0.006, sway * 0.15, 0);
+    } else if (this.state === "greeting") {
+      set("rightUpperArm", -0.24, 0.08, -0.42);
+      set("rightLowerArm", -0.52, 0, -0.18 + Math.sin(t * 8) * 0.16);
+      set("head", -0.02, 0.02, 0.025);
+    } else if (this.state === "interrupted") {
+      set("head", -0.07, 0.08, 0);
+      set("leftUpperArm", -0.08, 0, 0.05);
+      set("rightUpperArm", -0.08, 0, -0.05);
+    } else if (this.state === "urgent") {
+      set("head", -0.04, 0, 0);
+      set("leftUpperArm", -0.18, 0, 0.08);
+      set("rightUpperArm", -0.18, 0, -0.08);
+    } else if (this.state === "walking") {
+      set("leftUpperLeg", walk * 0.38, 0, 0);
+      set("rightUpperLeg", -walk * 0.38, 0, 0);
+      set("leftLowerLeg", Math.max(0, -walk) * 0.44, 0, 0);
+      set("rightLowerLeg", Math.max(0, walk) * 0.44, 0, 0);
+      set("leftUpperArm", -walk * 0.18, 0, 0.02);
+      set("rightUpperArm", walk * 0.18, 0, -0.02);
+    }
+
+    const pose = {};
+    for (const [name, [x, y, z]] of values.entries()) {
+      pose[name] = { rotation: this.poseQuaternion(x, y, z) };
+    }
+    return pose;
+  }
+
   animateBody(t) {
     if (!this.modelRoot) return;
+
+    if (this.vrm?.humanoid?.setNormalizedPose) {
+      this.vrm.humanoid.setNormalizedPose(this.normalizedPoseForState(t));
+      return;
+    }
+
     this.resetBonePositions();
 
     const breathe = Math.sin(t * 1.55) * 0.018;
@@ -451,12 +525,19 @@ export class HumanAvatarRuntime {
   }
 
   diagnostics() {
+    const identity = new THREE.Quaternion();
+    const left = this.bones.get("leftUpperArm");
+    const right = this.bones.get("rightUpperArm");
+    const leftAngle = left ? left.quaternion.angleTo(identity) : 0;
+    const rightAngle = right ? right.quaternion.angleTo(identity) : 0;
     return {
       ...this.lastDiagnostics,
       state: this.state,
       currentKey: this.currentKey,
       hasModelRoot: Boolean(this.modelRoot),
-      relaxedPose: Boolean(this.bones.get("leftUpperArm") && this.bones.get("rightUpperArm")),
+      relaxedPose: leftAngle > 0.65 && rightAngle > 0.65,
+      leftUpperArmAngle: leftAngle,
+      rightUpperArmAngle: rightAngle,
     };
   }
 

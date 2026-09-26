@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   setAutostart: (enabled: boolean) =>
     ipcRenderer.invoke("companion:set-autostart", enabled),
   showApp: () => ipcRenderer.invoke("companion:show"),
+  hideDashboard: () => ipcRenderer.invoke("companion:hide-dashboard"),
 
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) =>

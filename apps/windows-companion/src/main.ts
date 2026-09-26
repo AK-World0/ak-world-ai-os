@@ -35,6 +35,8 @@ type LocalAgentSettings = {
   quiet_hours_enabled: boolean;
   quiet_hours_start: string;
   quiet_hours_end: string;
+  agent_enabled: boolean;
+  avatar_scale: number;
   avatar_position: AvatarPosition;
   active_avatar_id: string;
   custom_model?: {
@@ -54,6 +56,8 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
   quiet_hours_enabled: false,
   quiet_hours_start: "22:00",
   quiet_hours_end: "07:00",
+  agent_enabled: false,
+  avatar_scale: 100,
   avatar_position: "right",
   active_avatar_id: "executive_female_1",
   custom_model: null,
@@ -72,6 +76,7 @@ let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
 let avatarMoveTimer: NodeJS.Timeout | null = null;
+let currentLocalSettings: LocalAgentSettings = { ...DEFAULT_LOCAL_SETTINGS };
 
 function isPaired(): boolean {
   return Boolean(identity?.deviceId && identity?.tenantId && identity?.secretPrefix);
@@ -97,6 +102,8 @@ async function loadLocalSettings(): Promise<LocalAgentSettings> {
       ...DEFAULT_LOCAL_SETTINGS,
       ...parsed,
       schema_version: 1,
+      agent_enabled: parsed.agent_enabled === true,
+      avatar_scale: Math.max(20, Math.min(180, Number(parsed.avatar_scale ?? 100) || 100)),
       avatar_position: parsed.avatar_position === "left" ? "left" : "right",
       custom_model: parsed.custom_model ?? null,
     };
@@ -128,17 +135,26 @@ function snapshot(): CompanionSnapshot {
   };
 }
 
+function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettings): boolean {
+  return isPaired() && settings.agent_enabled && !settings.emergency_stop;
+}
+
+function syncAvatarVisibility(settings: LocalAgentSettings = currentLocalSettings): void {
+  currentLocalSettings = settings;
+  if (!avatarWindow || avatarWindow.isDestroyed()) return;
+  if (avatarShouldBeVisible(settings)) {
+    if (!avatarWindow.isVisible()) avatarWindow.showInactive();
+  } else {
+    avatarWindow.hide();
+  }
+}
+
 function publishSnapshot(): void {
   const value = snapshot();
   mainWindow?.webContents.send("companion:snapshot", value);
   avatarWindow?.webContents.send("companion:snapshot", value);
   tray?.setToolTip(`${APP_NAME} — ${value.status}`);
-
-  if (value.paired) {
-    if (avatarWindow && !avatarWindow.isVisible()) avatarWindow.showInactive();
-  } else {
-    avatarWindow?.hide();
-  }
+  syncAvatarVisibility();
 }
 
 function setStatus(next: CompanionStatus, error?: string): void {
@@ -198,7 +214,7 @@ async function startRealtime(): Promise<void> {
   realtime.start();
 }
 
-async function loadDashboardWindow(): Promise<void> {
+async function loadDashboardWindow(showDashboard = true): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1180,
     height: 820,
@@ -216,7 +232,7 @@ async function loadDashboardWindow(): Promise<void> {
   });
 
   await mainWindow.loadFile(rendererFile("index.html"));
-  if (!SMOKE_MODE) {
+  if (!SMOKE_MODE && showDashboard) {
     mainWindow.show();
     mainWindow.focus();
   }
@@ -271,7 +287,7 @@ async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
   avatarWindow.setIgnoreMouseEvents(true, { forward: true });
 
   await avatarWindow.loadFile(rendererFile("avatar.html"));
-  if (!SMOKE_MODE && isPaired()) avatarWindow.showInactive();
+  if (!SMOKE_MODE) syncAvatarVisibility(settings);
 
   avatarWindow.on("closed", () => {
     avatarWindow = null;
@@ -417,8 +433,8 @@ function createTray(): void {
       },
     },
     {
-      label: "Show Executive Agent",
-      click: () => avatarWindow?.showInactive(),
+      label: "Agent presence is controlled from the Owner Dashboard",
+      enabled: false,
     },
     { type: "separator" },
     {
@@ -497,6 +513,7 @@ app.whenReady().then(async () => {
     identityStore = new IdentityStore(app.getPath("userData"));
     identity = await identityStore.loadIdentity();
     const initialLocalSettings = await loadLocalSettings();
+    currentLocalSettings = initialLocalSettings;
 
     ipcMain.handle("companion:get-snapshot", () => snapshot());
 
@@ -515,7 +532,7 @@ app.whenReady().then(async () => {
       };
       await identityStore.saveIdentity(identity);
       await startRealtime();
-      avatarWindow?.showInactive();
+      syncAvatarVisibility();
       return snapshot();
     });
 
@@ -600,6 +617,14 @@ app.whenReady().then(async () => {
           typeof raw.quiet_hours_end === "string"
             ? raw.quiet_hours_end.slice(0, 5)
             : current.quiet_hours_end,
+        agent_enabled:
+          typeof raw.agent_enabled === "boolean"
+            ? raw.agent_enabled
+            : current.agent_enabled,
+        avatar_scale:
+          typeof raw.avatar_scale === "number" && Number.isFinite(raw.avatar_scale)
+            ? Math.max(20, Math.min(180, Math.round(raw.avatar_scale)))
+            : current.avatar_scale,
         avatar_position:
           raw.avatar_position === "left" || raw.avatar_position === "right"
             ? raw.avatar_position
@@ -613,6 +638,7 @@ app.whenReady().then(async () => {
       };
 
       await saveLocalSettings(next);
+      currentLocalSettings = next;
       mainWindow?.webContents.send("companion:local-settings", next);
       avatarWindow?.webContents.send("companion:local-settings", next);
 
@@ -620,12 +646,7 @@ app.whenReady().then(async () => {
         void animateAvatarPosition(next.avatar_position);
       }
 
-      if (next.emergency_stop) {
-        avatarWindow?.hide();
-      } else if (isPaired()) {
-        avatarWindow?.showInactive();
-      }
-
+      syncAvatarVisibility(next);
       return next;
     });
 
@@ -638,7 +659,14 @@ app.whenReady().then(async () => {
       return true;
     });
 
-    await loadDashboardWindow();
+    ipcMain.handle("companion:hide-dashboard", () => {
+      mainWindow?.hide();
+      return true;
+    });
+
+    const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true;
+    const showDashboard = !openedAtLogin || !initialLocalSettings.agent_enabled;
+    await loadDashboardWindow(showDashboard);
     await loadAvatarWindow(initialLocalSettings);
     configureAvatarMicrophonePermission();
 
