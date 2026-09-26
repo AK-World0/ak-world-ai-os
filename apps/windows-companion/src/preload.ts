@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("akCompanion", {
     ipcRenderer.invoke("companion:set-autostart", enabled),
   showApp: () => ipcRenderer.invoke("companion:show"),
   hideDashboard: () => ipcRenderer.invoke("companion:hide-dashboard"),
+  setAgentLive: (enabled: boolean) => ipcRenderer.invoke("companion:set-agent-live", enabled),
+  localAppLaunch: (alias: string) => ipcRenderer.invoke("companion:local-app-launch", alias),
 
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) =>
@@ -48,5 +50,11 @@ contextBridge.exposeInMainWorld("akCompanion", {
     const handler = (_event: unknown, settings: unknown) => listener(settings);
     ipcRenderer.on("companion:local-settings", handler);
     return () => ipcRenderer.removeListener("companion:local-settings", handler);
+  },
+
+  onExecutiveNotification: (listener: (notification: unknown) => void): Unsubscribe => {
+    const handler = (_event: unknown, notification: unknown) => listener(notification);
+    ipcRenderer.on("companion:executive-notification", handler);
+    return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });

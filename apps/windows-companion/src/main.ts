@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -19,6 +20,7 @@ import { IdentityStore } from "./runtime/identity";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
 import { deviceVoiceRequest } from "./runtime/voice";
+import { knownWindowsApp } from "./runtime/policy";
 import type {
   CompanionSnapshot,
   CompanionStatus,
@@ -36,6 +38,7 @@ type LocalAgentSettings = {
   quiet_hours_start: string;
   quiet_hours_end: string;
   agent_enabled: boolean;
+  owner_name: string;
   avatar_scale: number;
   avatar_position: AvatarPosition;
   active_avatar_id: string;
@@ -57,9 +60,10 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
   quiet_hours_start: "22:00",
   quiet_hours_end: "07:00",
   agent_enabled: false,
-  avatar_scale: 100,
+  owner_name: "Boss",
+  avatar_scale: 70,
   avatar_position: "right",
-  active_avatar_id: "executive_female_1",
+  active_avatar_id: "ak_bot_blue",
   custom_model: null,
 };
 
@@ -103,6 +107,7 @@ async function loadLocalSettings(): Promise<LocalAgentSettings> {
       ...parsed,
       schema_version: 1,
       agent_enabled: parsed.agent_enabled === true,
+      owner_name: typeof parsed.owner_name === "string" && parsed.owner_name.trim() ? parsed.owner_name.trim().slice(0, 60) : "Boss",
       avatar_scale: Math.max(20, Math.min(180, Number(parsed.avatar_scale ?? 100) || 100)),
       avatar_position: parsed.avatar_position === "left" ? "left" : "right",
       custom_model: parsed.custom_model ?? null,
@@ -139,14 +144,29 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
   return isPaired() && settings.agent_enabled && !settings.emergency_stop;
 }
 
-function syncAvatarVisibility(settings: LocalAgentSettings = currentLocalSettings): void {
-  currentLocalSettings = settings;
-  if (!avatarWindow || avatarWindow.isDestroyed()) return;
-  if (avatarShouldBeVisible(settings)) {
-    if (!avatarWindow.isVisible()) avatarWindow.showInactive();
-  } else {
-    avatarWindow.hide();
+async function destroyAvatarWindow(): Promise<void> {
+  if (!avatarWindow || avatarWindow.isDestroyed()) {
+    avatarWindow = null;
+    return;
   }
+  const target = avatarWindow;
+  avatarWindow = null;
+  try { target.hide(); } catch {}
+  try { target.destroy(); } catch {}
+}
+
+async function syncAvatarPresence(settings: LocalAgentSettings = currentLocalSettings): Promise<void> {
+  currentLocalSettings = settings;
+  if (!avatarShouldBeVisible(settings)) {
+    await destroyAvatarWindow();
+    return;
+  }
+  if (!avatarWindow || avatarWindow.isDestroyed()) {
+    await loadAvatarWindow(settings);
+    return;
+  }
+  avatarWindow.webContents.send("companion:local-settings", settings);
+  if (!avatarWindow.isVisible()) avatarWindow.showInactive();
 }
 
 function publishSnapshot(): void {
@@ -154,7 +174,7 @@ function publishSnapshot(): void {
   mainWindow?.webContents.send("companion:snapshot", value);
   avatarWindow?.webContents.send("companion:snapshot", value);
   tray?.setToolTip(`${APP_NAME} — ${value.status}`);
-  syncAvatarVisibility();
+  void syncAvatarPresence();
 }
 
 function setStatus(next: CompanionStatus, error?: string): void {
@@ -190,6 +210,9 @@ async function showExecutiveNotification(event: DeviceNotificationEvent): Promis
     });
     try {
       notification.show();
+      if (avatarWindow && !avatarWindow.isDestroyed() && avatarShouldBeVisible()) {
+        avatarWindow.webContents.send("companion:executive-notification", content);
+      }
     } catch {
       finish(false);
     }
@@ -287,7 +310,7 @@ async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
   avatarWindow.setIgnoreMouseEvents(true, { forward: true });
 
   await avatarWindow.loadFile(rendererFile("avatar.html"));
-  if (!SMOKE_MODE) syncAvatarVisibility(settings);
+  if (!SMOKE_MODE && avatarShouldBeVisible(settings)) avatarWindow.showInactive();
 
   avatarWindow.on("closed", () => {
     avatarWindow = null;
@@ -388,12 +411,14 @@ async function importCustomAvatarModel(): Promise<LocalAgentSettings> {
   };
 
   await saveLocalSettings(next);
+  currentLocalSettings = next;
 
   const old = format === "vrm" ? "glb" : "vrm";
   await rm(path.join(dir, `active-custom.${old}`), { force: true });
 
   mainWindow?.webContents.send("companion:local-settings", next);
   avatarWindow?.webContents.send("companion:local-settings", next);
+  await syncAvatarPresence(next);
   return next;
 }
 
@@ -422,9 +447,10 @@ async function customAvatarPayload(): Promise<
   return { info: meta, base64: bytes.toString("base64") };
 }
 
-function createTray(): void {
-  tray = new Tray(nativeImage.createEmpty());
-  const menu = Menu.buildFromTemplate([
+function rebuildTrayMenu(): void {
+  if (!tray) return;
+  const live = avatarShouldBeVisible();
+  tray.setContextMenu(Menu.buildFromTemplate([
     {
       label: "Open Owner Dashboard",
       click: () => {
@@ -433,8 +459,16 @@ function createTray(): void {
       },
     },
     {
-      label: "Agent presence is controlled from the Owner Dashboard",
-      enabled: false,
+      label: live ? "Take Executive Agent Offline" : "Make Executive Agent Live",
+      click: async () => {
+        const current = await loadLocalSettings();
+        const next = { ...current, agent_enabled: !live, emergency_stop: live ? current.emergency_stop : false };
+        await saveLocalSettings(next);
+        currentLocalSettings = next;
+        mainWindow?.webContents.send("companion:local-settings", next);
+        await syncAvatarPresence(next);
+        rebuildTrayMenu();
+      },
     },
     { type: "separator" },
     {
@@ -445,9 +479,12 @@ function createTray(): void {
         app.quit();
       },
     },
-  ]);
+  ]));
+}
 
-  tray.setContextMenu(menu);
+function createTray(): void {
+  tray = new Tray(nativeImage.createEmpty());
+  rebuildTrayMenu();
   tray.on("double-click", () => {
     mainWindow?.show();
     mainWindow?.focus();
@@ -487,18 +524,22 @@ async function runSmokeCheck(): Promise<void> {
   const skinnedMeshes = Number(diagnostics?.skinnedMeshes || 0);
   const texturedMaterials = Number(diagnostics?.texturedMaterials || 0);
   const bones = Number(diagnostics?.bones || 0);
+  const parts = Number(diagnostics?.parts || 0);
   const loaded = diagnostics?.loaded === true;
   const vrm = diagnostics?.vrm === true;
+  const procedural = diagnostics?.procedural === true;
   const relaxedPose = diagnostics?.relaxedPose === true;
+  const validRobot = loaded && procedural && relaxedPose && parts >= 12;
+  const validCustomHuman = loaded && vrm && relaxedPose && skinnedMeshes >= 1 && bones >= 10;
 
-  if (!loaded || !vrm || !relaxedPose || skinnedMeshes < 1 || texturedMaterials < 1 || bones < 10) {
+  if (!validRobot && !validCustomHuman) {
     throw new Error(
-      `Avatar physical smoke failed loaded=${loaded} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+      `Avatar smoke failed loaded=${loaded} procedural=${procedural} parts=${parts} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
     );
   }
 
   console.log(
-    `AK_AVATAR_SMOKE=PASS skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+    `AK_AVATAR_SMOKE=PASS procedural=${procedural} parts=${parts} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
   );
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
@@ -532,7 +573,7 @@ app.whenReady().then(async () => {
       };
       await identityStore.saveIdentity(identity);
       await startRealtime();
-      syncAvatarVisibility();
+      void syncAvatarPresence();
       return snapshot();
     });
 
@@ -541,7 +582,7 @@ app.whenReady().then(async () => {
       realtime = null;
       identity = await identityStore.clearPairing(identity);
       setStatus("unpaired");
-      avatarWindow?.hide();
+      await destroyAvatarWindow();
       return snapshot();
     });
 
@@ -621,6 +662,10 @@ app.whenReady().then(async () => {
           typeof raw.agent_enabled === "boolean"
             ? raw.agent_enabled
             : current.agent_enabled,
+        owner_name:
+          typeof raw.owner_name === "string" && raw.owner_name.trim()
+            ? raw.owner_name.trim().slice(0, 60)
+            : current.owner_name,
         avatar_scale:
           typeof raw.avatar_scale === "number" && Number.isFinite(raw.avatar_scale)
             ? Math.max(20, Math.min(180, Math.round(raw.avatar_scale)))
@@ -646,8 +691,40 @@ app.whenReady().then(async () => {
         void animateAvatarPosition(next.avatar_position);
       }
 
-      syncAvatarVisibility(next);
+      await syncAvatarPresence(next);
+      rebuildTrayMenu();
       return next;
+    });
+
+    ipcMain.handle("companion:set-agent-live", async (_event, enabled: unknown) => {
+      if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
+      const current = await loadLocalSettings();
+      const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
+      await saveLocalSettings(next);
+      currentLocalSettings = next;
+      mainWindow?.webContents.send("companion:local-settings", next);
+      await syncAvatarPresence(next);
+      rebuildTrayMenu();
+      return next;
+    });
+
+    ipcMain.handle("companion:local-app-launch", async (_event, alias: unknown) => {
+      if (!currentLocalSettings.agent_enabled || currentLocalSettings.emergency_stop) {
+        throw new Error("Make the Executive Agent live before using voice device actions.");
+      }
+      const appInfo = knownWindowsApp(alias);
+      const child = spawn(appInfo.exe, appInfo.args, {
+        windowsHide: false,
+        shell: false,
+        detached: true,
+        stdio: "ignore",
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.once("spawn", resolve);
+        child.once("error", reject);
+      });
+      child.unref();
+      return { ok: true, app: appInfo.label };
     });
 
     ipcMain.handle("companion:avatar-import-model", () => importCustomAvatarModel());
@@ -667,10 +744,10 @@ app.whenReady().then(async () => {
     const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true;
     const showDashboard = !openedAtLogin || !initialLocalSettings.agent_enabled;
     await loadDashboardWindow(showDashboard);
-    await loadAvatarWindow(initialLocalSettings);
     configureAvatarMicrophonePermission();
 
     if (SMOKE_MODE) {
+      await loadAvatarWindow({ ...initialLocalSettings, agent_enabled: true });
       await runSmokeCheck();
       app.isQuitting = true;
       app.quit();
@@ -679,6 +756,7 @@ app.whenReady().then(async () => {
 
     createTray();
     await startRealtime();
+    await syncAvatarPresence(initialLocalSettings);
 
     mainWindow?.webContents.send("companion:local-settings", initialLocalSettings);
     avatarWindow?.webContents.send("companion:local-settings", initialLocalSettings);

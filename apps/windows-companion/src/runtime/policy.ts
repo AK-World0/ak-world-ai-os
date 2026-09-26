@@ -47,10 +47,11 @@ export function knownWindowsApp(input: unknown): { exe: string; args: string[]; 
     notepad: { exe: "notepad.exe", args: [], label: "Notepad" },
     calculator: { exe: "calc.exe", args: [], label: "Calculator" },
     explorer: { exe: "explorer.exe", args: [], label: "File Explorer" },
+    paint: { exe: "mspaint.exe", args: [], label: "Paint" },
   };
   const app = apps[key];
   if (!app) {
-    throw new Error("Unsupported app alias. V1 supports notepad, calculator, explorer.");
+    throw new Error("Unsupported app alias. Companion supports notepad, calculator, explorer, paint.");
   }
   return app;
 }
