@@ -59,8 +59,14 @@ function decodeBase64(value) {
   return bytes.buffer;
 }
 
-function mat(color, metalness = 0.18, roughness = 0.46) {
-  return new THREE.MeshStandardMaterial({ color, metalness, roughness });
+function mat(color, metalness = 0.18, roughness = 0.34) {
+  return new THREE.MeshPhysicalMaterial({
+    color,
+    metalness,
+    roughness,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.16,
+  });
 }
 
 function emissiveMat(color) {
@@ -122,6 +128,8 @@ export class HumanAvatarRuntime {
     this.ownerScale = 1;
     this.movement = 1;
     this.state = "idle";
+    this.posture = "standing";
+    this.postureAmount = 0;
     this.speechLevel = 0;
     this.lookX = 0;
     this.lookY = 0;
@@ -178,37 +186,75 @@ export class HumanAvatarRuntime {
     const shoulder = new THREE.Group();
     shoulder.name = `${side}Shoulder`;
 
-    const jointMat = mat(theme.joint, 0.45, 0.32);
-    const shellMat = mat(theme.shell, 0.22, 0.38);
-    const accentMat = mat(theme.accent, 0.42, 0.30);
+    const jointMat = mat(theme.joint, 0.58, 0.22);
+    const shellMat = mat(theme.shell, 0.20, 0.24);
+    const shell2Mat = mat(theme.shell2, 0.28, 0.25);
+    const accentMat = mat(theme.accent, 0.48, 0.20);
 
-    const shoulderBall = mesh(new THREE.SphereGeometry(0.19, 24, 18), accentMat, `${side}ShoulderBall`);
-    shoulder.add(shoulderBall);
+    const shoulderPod = mesh(
+      new THREE.SphereGeometry(0.175, 28, 20),
+      shell2Mat,
+      `${side}ShoulderPod`,
+    );
+    shoulderPod.scale.set(1.0, 0.92, 0.88);
+    shoulder.add(shoulderPod);
 
-    const upper = mesh(new THREE.CapsuleGeometry(0.12, 0.40, 6, 18), shellMat, `${side}UpperArm`);
-    upper.rotation.z = 0;
-    upper.position.y = -0.30;
+    const shoulderCore = mesh(
+      new THREE.SphereGeometry(0.105, 22, 16),
+      accentMat,
+      `${side}ShoulderCore`,
+    );
+    shoulderCore.position.z = 0.085;
+    shoulder.add(shoulderCore);
+
+    const upper = mesh(
+      new THREE.CapsuleGeometry(0.095, 0.28, 8, 20),
+      shellMat,
+      `${side}UpperArm`,
+    );
+    upper.position.y = -0.245;
     shoulder.add(upper);
 
-    const elbow = mesh(new THREE.SphereGeometry(0.13, 20, 14), jointMat, `${side}Elbow`);
-    elbow.position.y = -0.58;
+    const elbow = mesh(
+      new THREE.SphereGeometry(0.105, 22, 16),
+      jointMat,
+      `${side}Elbow`,
+    );
+    elbow.position.y = -0.46;
     shoulder.add(elbow);
 
     const lowerPivot = new THREE.Group();
-    lowerPivot.position.y = -0.58;
+    lowerPivot.position.y = -0.46;
     shoulder.add(lowerPivot);
 
-    const lower = mesh(new THREE.CapsuleGeometry(0.105, 0.36, 6, 18), shellMat, `${side}LowerArm`);
-    lower.position.y = -0.27;
+    const lower = mesh(
+      new THREE.CapsuleGeometry(0.083, 0.25, 8, 20),
+      shellMat,
+      `${side}LowerArm`,
+    );
+    lower.position.y = -0.205;
     lowerPivot.add(lower);
 
-    const hand = mesh(new THREE.SphereGeometry(0.14, 20, 14), accentMat, `${side}Hand`);
-    hand.scale.set(0.82, 1.0, 0.75);
-    hand.position.y = -0.53;
+    const wristRing = mesh(
+      new THREE.TorusGeometry(0.09, 0.018, 8, 24),
+      accentMat,
+      `${side}WristRing`,
+    );
+    wristRing.rotation.x = Math.PI / 2;
+    wristRing.position.y = -0.39;
+    lowerPivot.add(wristRing);
+
+    const hand = mesh(
+      new THREE.SphereGeometry(0.115, 22, 16),
+      shell2Mat,
+      `${side}Hand`,
+    );
+    hand.scale.set(0.90, 1.0, 0.78);
+    hand.position.y = -0.47;
     lowerPivot.add(hand);
 
-    shoulder.position.x = sign * 0.62;
-    shoulder.position.y = 1.20;
+    shoulder.position.x = sign * 0.56;
+    shoulder.position.y = 0.99;
     return { shoulder, lowerPivot };
   }
 
@@ -216,37 +262,65 @@ export class HumanAvatarRuntime {
     const sign = side === "left" ? 1 : -1;
     const hip = new THREE.Group();
     hip.name = `${side}Hip`;
-    hip.position.x = sign * 0.26;
-    hip.position.y = 0.24;
+    hip.position.x = sign * 0.215;
+    hip.position.y = 0.20;
 
-    const shellMat = mat(theme.shell2, 0.28, 0.38);
-    const accentMat = mat(theme.accent, 0.42, 0.30);
-    const jointMat = mat(theme.joint, 0.45, 0.32);
+    const shellMat = mat(theme.shell2, 0.26, 0.25);
+    const accentMat = mat(theme.accent, 0.46, 0.20);
+    const jointMat = mat(theme.joint, 0.56, 0.22);
 
-    const thigh = mesh(new THREE.CapsuleGeometry(0.145, 0.42, 6, 18), shellMat, `${side}Thigh`);
-    thigh.position.y = -0.31;
+    const hipPod = mesh(
+      new THREE.SphereGeometry(0.13, 22, 16),
+      accentMat,
+      `${side}HipPod`,
+    );
+    hip.add(hipPod);
+
+    const thigh = mesh(
+      new THREE.CapsuleGeometry(0.112, 0.27, 8, 20),
+      shellMat,
+      `${side}Thigh`,
+    );
+    thigh.position.y = -0.225;
     hip.add(thigh);
 
-    const knee = mesh(new THREE.SphereGeometry(0.14, 20, 14), accentMat, `${side}Knee`);
-    knee.position.y = -0.62;
+    const knee = mesh(
+      new THREE.SphereGeometry(0.112, 22, 16),
+      accentMat,
+      `${side}Knee`,
+    );
+    knee.position.y = -0.43;
     hip.add(knee);
 
     const lowerPivot = new THREE.Group();
-    lowerPivot.position.y = -0.62;
+    lowerPivot.position.y = -0.43;
     hip.add(lowerPivot);
 
-    const shin = mesh(new THREE.CapsuleGeometry(0.13, 0.36, 6, 18), shellMat, `${side}Shin`);
-    shin.position.y = -0.27;
+    const shin = mesh(
+      new THREE.CapsuleGeometry(0.102, 0.24, 8, 20),
+      shellMat,
+      `${side}Shin`,
+    );
+    shin.position.y = -0.20;
     lowerPivot.add(shin);
 
-    const ankle = mesh(new THREE.SphereGeometry(0.105, 18, 12), jointMat, `${side}Ankle`);
-    ankle.position.y = -0.50;
+    const ankle = mesh(
+      new THREE.SphereGeometry(0.084, 18, 14),
+      jointMat,
+      `${side}Ankle`,
+    );
+    ankle.position.y = -0.37;
     lowerPivot.add(ankle);
 
-    const foot = mesh(new THREE.SphereGeometry(0.17, 20, 14), shellMat, `${side}Foot`);
-    foot.scale.set(1.0, 0.58, 1.38);
-    foot.position.set(0, -0.58, 0.055);
+    const foot = mesh(
+      new THREE.SphereGeometry(0.145, 22, 16),
+      shellMat,
+      `${side}Foot`,
+    );
+    foot.scale.set(1.0, 0.56, 1.38);
+    foot.position.set(0, -0.44, 0.055);
     lowerPivot.add(foot);
+
     return { hip, lowerPivot };
   }
 
@@ -273,88 +347,175 @@ export class HumanAvatarRuntime {
     return badge;
   }
 
-  async loadProceduralRobot(themeName = "blue", label = "AK Bot") {
+  async loadProceduralRobot(themeName = "blue", label = "AK Nova") {
     const key = `robot:${themeName}`;
     if (this.currentKey === key) return;
+
     this.status(`Loading ${label}…`);
     this.clearModel();
 
     const theme = THEMES[themeName] || THEMES.blue;
     const root = new THREE.Group();
-    root.name = "AKProceduralRobot";
+    root.name = "AKPremiumDesktopRobot";
 
-    const shellMat = mat(theme.shell, 0.22, 0.34);
-    const shell2Mat = mat(theme.shell2, 0.30, 0.34);
-    const accentMat = mat(theme.accent, 0.40, 0.28);
-    const faceMat = mat(theme.face, 0.10, 0.24);
+    const shellMat = mat(theme.shell, 0.17, 0.22);
+    const shell2Mat = mat(theme.shell2, 0.27, 0.24);
+    const accentMat = mat(theme.accent, 0.46, 0.18);
+    const faceMat = mat(theme.face, 0.72, 0.08);
     const glowMat = emissiveMat(theme.glow);
-    const jointMat = mat(theme.joint, 0.52, 0.30);
+    const jointMat = mat(theme.joint, 0.56, 0.20);
 
-    const pelvis = mesh(new THREE.SphereGeometry(0.48, 32, 22), shell2Mat, "Pelvis");
-    pelvis.scale.set(1.0, 0.72, 0.78);
-    pelvis.position.y = 0.34;
+    const pelvis = mesh(
+      new THREE.SphereGeometry(0.39, 36, 26),
+      shell2Mat,
+      "Pelvis",
+    );
+    pelvis.scale.set(1.0, 0.66, 0.76);
+    pelvis.position.y = 0.31;
     root.add(pelvis);
 
-    const body = mesh(new THREE.SphereGeometry(0.66, 36, 26), shellMat, "Body");
-    body.scale.set(1.0, 1.08, 0.72);
-    body.position.y = 0.89;
+    const body = mesh(
+      new THREE.SphereGeometry(0.55, 40, 30),
+      shellMat,
+      "Body",
+    );
+    body.scale.set(1.0, 0.91, 0.72);
+    body.position.y = 0.75;
     root.add(body);
 
-    const chestAccent = mesh(new THREE.SphereGeometry(0.59, 32, 22), accentMat, "ChestAccent");
-    chestAccent.scale.set(0.88, 0.54, 0.70);
-    chestAccent.position.set(0, 0.76, 0.19);
+    const chestAccent = mesh(
+      new THREE.SphereGeometry(0.49, 36, 26),
+      accentMat,
+      "ChestAccent",
+    );
+    chestAccent.scale.set(0.76, 0.45, 0.70);
+    chestAccent.position.set(0, 0.67, 0.27);
     root.add(chestAccent);
     root.add(this.createChestBadge(theme));
 
-    const neck = mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.20, 20), jointMat, "Neck");
-    neck.position.y = 1.48;
+    const sidePanelLeft = mesh(
+      new THREE.SphereGeometry(0.17, 24, 18),
+      shell2Mat,
+      "SidePanelLeft",
+    );
+    sidePanelLeft.scale.set(0.55, 1.25, 0.75);
+    sidePanelLeft.position.set(0.48, 0.72, 0);
+    root.add(sidePanelLeft);
+
+    const sidePanelRight = sidePanelLeft.clone();
+    sidePanelRight.name = "SidePanelRight";
+    sidePanelRight.position.x = -0.48;
+    root.add(sidePanelRight);
+
+    const neck = mesh(
+      new THREE.CylinderGeometry(0.115, 0.145, 0.17, 24),
+      jointMat,
+      "Neck",
+    );
+    neck.position.y = 1.21;
     root.add(neck);
 
     const headPivot = new THREE.Group();
-    headPivot.position.y = 1.82;
+    headPivot.position.y = 1.54;
     root.add(headPivot);
 
-    const head = mesh(new THREE.SphereGeometry(0.60, 40, 28), shellMat, "Head");
-    head.scale.set(1.12, 0.86, 0.84);
+    const head = mesh(
+      new THREE.SphereGeometry(0.59, 44, 32),
+      shellMat,
+      "Head",
+    );
+    head.scale.set(1.17, 0.86, 0.84);
     headPivot.add(head);
 
-    const face = mesh(new THREE.SphereGeometry(0.52, 40, 28), faceMat, "FacePanel");
-    face.scale.set(1.02, 0.69, 0.74);
-    face.position.z = 0.24;
+    const face = mesh(
+      new THREE.SphereGeometry(0.505, 44, 30),
+      faceMat,
+      "FacePanel",
+    );
+    face.scale.set(1.04, 0.67, 0.73);
+    face.position.z = 0.255;
     headPivot.add(face);
 
-    const eyeLeft = mesh(new THREE.SphereGeometry(0.074, 20, 14), glowMat, "EyeLeft");
-    eyeLeft.scale.set(1.35, 0.62, 0.55);
-    eyeLeft.position.set(0.20, 0.09, 0.65);
+    const browGlow = mesh(
+      new THREE.CapsuleGeometry(0.018, 0.29, 4, 20),
+      glowMat,
+      "BrowGlow",
+    );
+    browGlow.rotation.z = Math.PI / 2;
+    browGlow.position.set(0, 0.245, 0.60);
+    browGlow.scale.x = 0.84;
+    headPivot.add(browGlow);
+
+    const eyeLeft = mesh(
+      new THREE.SphereGeometry(0.071, 22, 16),
+      glowMat,
+      "EyeLeft",
+    );
+    eyeLeft.scale.set(1.38, 0.58, 0.52);
+    eyeLeft.position.set(0.19, 0.085, 0.645);
     headPivot.add(eyeLeft);
+
     const eyeRight = eyeLeft.clone();
     eyeRight.name = "EyeRight";
-    eyeRight.position.x = -0.20;
+    eyeRight.position.x = -0.19;
     headPivot.add(eyeRight);
 
-    const mouth = mesh(new THREE.CapsuleGeometry(0.027, 0.22, 4, 14), glowMat, "Mouth");
+    const mouth = mesh(
+      new THREE.CapsuleGeometry(0.022, 0.19, 4, 16),
+      glowMat,
+      "Mouth",
+    );
     mouth.rotation.z = Math.PI / 2;
-    mouth.position.set(0, -0.15, 0.67);
+    mouth.position.set(0, -0.145, 0.655);
     headPivot.add(mouth);
 
-    const earLeft = mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.18, 22), accentMat, "EarLeft");
+    const earLeft = mesh(
+      new THREE.CylinderGeometry(0.12, 0.12, 0.17, 24),
+      accentMat,
+      "EarLeft",
+    );
     earLeft.rotation.z = Math.PI / 2;
     earLeft.position.set(0.64, 0, 0);
     headPivot.add(earLeft);
+
+    const earLeftInner = mesh(
+      new THREE.CylinderGeometry(0.065, 0.065, 0.184, 20),
+      glowMat,
+      "EarLeftInner",
+    );
+    earLeftInner.rotation.z = Math.PI / 2;
+    earLeftInner.position.set(0.645, 0, 0);
+    headPivot.add(earLeftInner);
+
     const earRight = earLeft.clone();
     earRight.name = "EarRight";
     earRight.position.x = -0.64;
     headPivot.add(earRight);
 
+    const earRightInner = earLeftInner.clone();
+    earRightInner.name = "EarRightInner";
+    earRightInner.position.x = -0.645;
+    headPivot.add(earRightInner);
+
     const antenna = new THREE.Group();
-    antenna.position.set(0.28, 0.47, 0);
+    antenna.position.set(0.26, 0.47, 0);
     headPivot.add(antenna);
-    const antennaStem = mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.27, 12), jointMat, "AntennaStem");
+
+    const antennaStem = mesh(
+      new THREE.CylinderGeometry(0.019, 0.024, 0.25, 14),
+      jointMat,
+      "AntennaStem",
+    );
     antennaStem.rotation.z = -0.20;
     antennaStem.position.y = 0.10;
     antenna.add(antennaStem);
-    const antennaTip = mesh(new THREE.SphereGeometry(0.06, 16, 12), glowMat, "AntennaTip");
-    antennaTip.position.set(0.026, 0.25, 0);
+
+    const antennaTip = mesh(
+      new THREE.SphereGeometry(0.055, 18, 14),
+      glowMat,
+      "AntennaTip",
+    );
+    antennaTip.position.set(0.025, 0.235, 0);
     antenna.add(antennaTip);
 
     const leftArm = this.createRobotArm("left", theme);
@@ -367,7 +528,14 @@ export class HumanAvatarRuntime {
 
     this.modelRoot = root;
     this.robot = {
-      root, body, pelvis, headPivot, eyeLeft, eyeRight, mouth, antenna,
+      root,
+      body,
+      pelvis,
+      headPivot,
+      eyeLeft,
+      eyeRight,
+      mouth,
+      antenna,
       leftShoulder: leftArm.shoulder,
       rightShoulder: rightArm.shoulder,
       leftElbow: leftArm.lowerPivot,
@@ -377,20 +545,25 @@ export class HumanAvatarRuntime {
       leftKnee: leftLeg.lowerPivot,
       rightKnee: rightLeg.lowerPivot,
     };
+
     this.scene.add(root);
-    this.baseScale = 0.72;
+    this.baseScale = 0.82;
+    this.posture = "standing";
+    this.postureAmount = 0;
     this.currentKey = key;
     this.applyScale();
+
     this.lastDiagnostics = {
       loaded: true,
       skinnedMeshes: 0,
-      materials: 7,
+      materials: 10,
       texturedMaterials: 1,
       bones: 0,
       vrm: false,
       procedural: true,
-      parts: 22,
+      parts: 30,
     };
+
     this.status("", "ready");
   }
 
@@ -529,6 +702,10 @@ export class HumanAvatarRuntime {
     this.state = STATES.has(next) ? next : "idle";
   }
 
+  setPosture(next) {
+    this.posture = next === "sitting" ? "sitting" : "standing";
+  }
+
   setSpeechLevel(level) {
     this.speechLevel = clamp(Number(level || 0), 0, 1);
   }
@@ -575,71 +752,103 @@ export class HumanAvatarRuntime {
   animateRobot(t) {
     const r = this.robot;
     if (!r) return;
+
     const motion = this.movement;
-    const breathe = Math.sin(t * 1.8) * 0.025 * motion;
-    const sway = Math.sin(t * 0.8) * 0.035 * motion;
+    const breathe = Math.sin(t * 1.65) * 0.022 * motion;
+    const sway = Math.sin(t * 0.72) * 0.032 * motion;
+    const microLook = Math.sin(t * 0.31) * 0.055 * motion;
     const walk = Math.sin(t * 7.0) * motion;
     const beat = Math.sin(t * 4.4) * motion;
 
-    r.root.position.y = breathe;
-    r.root.rotation.z = sway * 0.18;
+    const targetSit = this.posture === "sitting" ? 1 : 0;
+    this.postureAmount += (targetSit - this.postureAmount) * 0.085;
+    const sit = this.postureAmount;
+
+    r.root.position.y = breathe - sit * 0.24;
+    r.root.rotation.z = sway * 0.15;
     r.body.rotation.y = sway * 0.22;
-    r.headPivot.rotation.set(-this.lookY * 0.055, this.lookX * 0.09 + sway * 0.25, 0);
-    r.leftShoulder.rotation.set(0, 0, 0.12 + sway * 0.35);
-    r.rightShoulder.rotation.set(0, 0, -0.12 - sway * 0.35);
-    r.leftElbow.rotation.set(0, 0, 0.08);
-    r.rightElbow.rotation.set(0, 0, -0.08);
-    r.leftHip.rotation.set(0, 0, 0);
-    r.rightHip.rotation.set(0, 0, 0);
-    r.leftKnee.rotation.set(0, 0, 0);
-    r.rightKnee.rotation.set(0, 0, 0);
+
+    r.headPivot.rotation.set(
+      -this.lookY * 0.05 + Math.sin(t * 0.43) * 0.016,
+      this.lookX * 0.085 + sway * 0.22 + microLook,
+      Math.sin(t * 0.55) * 0.012,
+    );
+
+    r.leftShoulder.rotation.set(-sit * 0.32, 0, 0.11 + sway * 0.27 + sit * 0.16);
+    r.rightShoulder.rotation.set(-sit * 0.32, 0, -0.11 - sway * 0.27 - sit * 0.16);
+
+    r.leftElbow.rotation.set(0, 0, 0.07 + sit * 0.42);
+    r.rightElbow.rotation.set(0, 0, -0.07 - sit * 0.42);
+
+    r.leftHip.rotation.set(-sit * 1.02, 0, 0);
+    r.rightHip.rotation.set(-sit * 1.02, 0, 0);
+    r.leftKnee.rotation.set(sit * 1.24, 0, 0);
+    r.rightKnee.rotation.set(sit * 1.24, 0, 0);
 
     if (this.state === "listening" || this.state === "attentive") {
-      r.headPivot.rotation.x = -0.08;
-      r.headPivot.rotation.z = 0.045;
-      r.leftShoulder.rotation.z += 0.08;
-      r.rightShoulder.rotation.z -= 0.08;
+      r.headPivot.rotation.x -= 0.07;
+      r.headPivot.rotation.z += 0.035;
+      r.leftShoulder.rotation.z += 0.055;
+      r.rightShoulder.rotation.z -= 0.055;
     } else if (this.state === "thinking") {
-      r.headPivot.rotation.y = -0.23;
-      r.headPivot.rotation.z = -0.07;
-      r.rightShoulder.rotation.z = -0.52;
-      r.rightShoulder.rotation.x = -0.18;
-      r.rightElbow.rotation.z = -0.68;
+      r.headPivot.rotation.y -= 0.20;
+      r.headPivot.rotation.z -= 0.055;
+      r.rightShoulder.rotation.z = -0.45;
+      r.rightShoulder.rotation.x = -0.15;
+      r.rightElbow.rotation.z = -0.62;
     } else if (this.state === "speaking") {
-      r.rightShoulder.rotation.z = -0.24 - beat * 0.18;
-      r.rightElbow.rotation.z = -0.22 - Math.max(0, beat) * 0.34;
-      r.leftShoulder.rotation.z = 0.18 + beat * 0.08;
-      r.headPivot.rotation.y += beat * 0.025;
+      r.rightShoulder.rotation.z = -0.21 - beat * 0.15;
+      r.rightElbow.rotation.z = -0.20 - Math.max(0, beat) * 0.30;
+      r.leftShoulder.rotation.z = 0.15 + beat * 0.06;
+      r.headPivot.rotation.y += beat * 0.022;
     } else if (this.state === "greeting") {
-      r.rightShoulder.rotation.z = -1.18;
-      r.rightShoulder.rotation.x = -0.18;
-      r.rightElbow.rotation.z = -0.55 + Math.sin(t * 8) * 0.28;
-      r.headPivot.rotation.z = 0.05;
-    } else if (this.state === "walking") {
-      r.leftHip.rotation.x = walk * 0.46;
-      r.rightHip.rotation.x = -walk * 0.46;
-      r.leftKnee.rotation.x = Math.max(0, -walk) * 0.42;
-      r.rightKnee.rotation.x = Math.max(0, walk) * 0.42;
-      r.leftShoulder.rotation.x = -walk * 0.34;
-      r.rightShoulder.rotation.x = walk * 0.34;
-      r.root.position.y += Math.abs(walk) * 0.035;
+      r.rightShoulder.rotation.z = -1.08;
+      r.rightShoulder.rotation.x = -0.17;
+      r.rightElbow.rotation.z = -0.48 + Math.sin(t * 8) * 0.25;
+      r.headPivot.rotation.z += 0.045;
+    } else if (this.state === "walking" && sit < 0.2) {
+      r.leftHip.rotation.x = walk * 0.44;
+      r.rightHip.rotation.x = -walk * 0.44;
+      r.leftKnee.rotation.x = Math.max(0, -walk) * 0.40;
+      r.rightKnee.rotation.x = Math.max(0, walk) * 0.40;
+      r.leftShoulder.rotation.x = -walk * 0.31;
+      r.rightShoulder.rotation.x = walk * 0.31;
+      r.root.position.y += Math.abs(walk) * 0.032;
     } else if (this.state === "urgent") {
-      r.headPivot.rotation.x = -0.08;
-      r.leftShoulder.rotation.z = 0.34;
-      r.rightShoulder.rotation.z = -0.34;
+      r.headPivot.rotation.x -= 0.07;
+      r.leftShoulder.rotation.z = 0.29;
+      r.rightShoulder.rotation.z = -0.29;
+    } else if (this.state === "idle" && sit < 0.2) {
+      const idleCycle = t % 11.0;
+      if (idleCycle > 7.2 && idleCycle < 9.2) {
+        const gesture = Math.sin((idleCycle - 7.2) * Math.PI / 2);
+        r.leftShoulder.rotation.z += gesture * 0.09;
+        r.headPivot.rotation.y += gesture * 0.035;
+      }
     }
 
-    const blinkCycle = t % 4.6;
-    const blink = blinkCycle > 4.38 && blinkCycle < 4.56
-      ? Math.abs(Math.sin(((blinkCycle - 4.38) / 0.18) * Math.PI))
-      : 0;
+    const blinkCycle = t % 4.7;
+    const blink =
+      blinkCycle > 4.47 && blinkCycle < 4.64
+        ? Math.abs(Math.sin(((blinkCycle - 4.47) / 0.17) * Math.PI))
+        : 0;
+
     const eyeY = Math.max(0.12, 1 - blink * 0.88);
-    r.eyeLeft.scale.y = eyeY * 0.62;
-    r.eyeRight.scale.y = eyeY * 0.62;
-    const talk = this.state === "speaking" ? clamp(this.speechLevel * 1.5, 0.15, 1) : 0.18;
+    r.eyeLeft.scale.y = eyeY * 0.58;
+    r.eyeRight.scale.y = eyeY * 0.58;
+
+    const talk =
+      this.state === "speaking" || this.state === "greeting"
+        ? clamp(this.speechLevel * 1.5, 0.16, 1)
+        : 0.18;
+
     r.mouth.scale.y = talk;
-    r.mouth.scale.x = this.state === "speaking" ? 1 + talk * 0.25 : 1;
-    r.antenna.rotation.z = Math.sin(t * 2.2) * 0.04;
+    r.mouth.scale.x =
+      this.state === "speaking" || this.state === "greeting"
+        ? 1 + talk * 0.24
+        : 1;
+
+    r.antenna.rotation.z = Math.sin(t * 2.0) * 0.035;
   }
 
   animateHuman(t) {

@@ -319,7 +319,8 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     catch (error) { cloudWarning = readableError(error); }
     if (cloudWarning) message(`Agent is live. Cloud profile needs attention: ${cloudWarning}`, "warning");
     else message("Executive Agent is live. It will greet you and listen for its wake name.");
-    setTimeout(() => void window.akCompanion.hideDashboard(), cloudWarning ? 2400 : 900);
+    // Keep the Owner Control Center visible. The live agent appears beside it
+    // and continues running if the owner later closes the dashboard manually.
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
@@ -377,14 +378,16 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     const result = q("voice-test-result");
     result.className = "test-result";
     result.textContent = "Generating test speech…";
-    const text = q("preferred-language").value === "en" ? "Hello. Your Executive Companion voice is working." : "Assalam o Alaikum. Executive Companion ki voice test ho rahi hai.";
+    const text = q("preferred-language").value === "en"
+      ? "Hello. Your Executive Companion cloud voice is working clearly."
+      : "Assalam o Alaikum Boss. Aap ke Executive Companion ki real cloud voice test ho rahi hai.";
     try {
       const data = await window.akCompanion.voiceSynthesize({ text, preferred_language: q("preferred-language").value });
       if (!data?.audio_base64) throw new Error("Voice service returned no audio.");
       const audio = new Audio(`data:audio/mpeg;base64,${data.audio_base64}`);
       await audio.play();
       result.classList.add("ok");
-      result.textContent = "Voice playback passed.";
+      result.textContent = "Google Cloud voice playback passed.";
     } catch (error) {
       result.classList.add("error");
       result.textContent = readableError(error);

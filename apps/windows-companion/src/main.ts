@@ -245,7 +245,7 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
     minHeight: 640,
     show: false,
     title: `${APP_NAME} — Owner Dashboard`,
-    backgroundColor: "#07111f",
+    backgroundColor: "#eef4ff",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -270,8 +270,8 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
 
 function avatarBounds(position: AvatarPosition): Electron.Rectangle {
   const display = screen.getPrimaryDisplay();
-  const width = 430;
-  const height = Math.min(820, Math.max(620, display.workArea.height - 24));
+  const width = 360;
+  const height = Math.min(700, Math.max(540, display.workArea.height - 80));
   const x =
     position === "left"
       ? display.workArea.x + 16

@@ -120,8 +120,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   function speechCode(language) {
     return ({
       en: "en-US",
-      roman_ur: "ur-IN",
-      ur: "ur-IN",
+      roman_ur: "ur-PK",
+      ur: "ur-PK",
       hi: "hi-IN",
       zh: "cmn-CN",
     })[language] || "en-US";
@@ -155,6 +155,25 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       .trim();
   }
 
+  function phoneticWakeKey(value) {
+    const map = {
+      "ا":"a","آ":"a","ب":"b","پ":"p","ت":"t","ٹ":"t","ث":"s",
+      "ج":"j","چ":"ch","ح":"h","خ":"kh","د":"d","ڈ":"d","ذ":"z",
+      "ر":"r","ڑ":"r","ز":"z","ژ":"z","س":"s","ش":"sh","ص":"s",
+      "ض":"z","ط":"t","ظ":"z","ع":"","غ":"gh","ف":"f","ق":"q",
+      "ک":"k","گ":"g","ل":"l","م":"m","ن":"n","ں":"n","و":"o",
+      "ہ":"h","ھ":"h","ء":"","ی":"i","ے":"e"
+    };
+
+    const raw = String(value || "");
+    let converted = "";
+    for (const char of raw) converted += map[char] ?? char;
+
+    return normalizeWords(converted)
+      .replace(/[aeiou]/g, "")
+      .replace(/\s+/g, "");
+  }
+
   function wakeCandidates() {
     return [profile.wake_name, profile.assistant_name]
       .map(normalizeWords)
@@ -163,12 +182,20 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function hasWakeName(text) {
     const normalized = normalizeWords(text);
-    return wakeCandidates().some(
+
+    const direct = wakeCandidates().some(
       (name) =>
         normalized === name ||
         normalized.startsWith(`${name} `) ||
         normalized.includes(` ${name} `),
     );
+    if (direct) return true;
+
+    const spokenKey = phoneticWakeKey(text);
+    return wakeCandidates().some((name) => {
+      const nameKey = phoneticWakeKey(name);
+      return nameKey.length >= 2 && spokenKey.includes(nameKey);
+    });
   }
 
   function conversationIsActive() {
@@ -217,7 +244,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       return;
     }
     void refreshAvatar();
-    if (snapshot?.paired && snapshot?.status === "online" && !localSettings.mic_muted) {
+    if (snapshot?.paired && !localSettings.mic_muted) {
       void startMicrophone();
     } else if (localSettings.mic_muted) {
       stopMicrophone();
@@ -346,42 +373,43 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     });
   }
 
-  function speakBrowserFallback(text, state = "speaking") {
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance || quietNow()) return Promise.resolve();
-    stopCurrentAudio();
-    return new Promise((resolve) => {
-      const utterance = new SpeechSynthesisUtterance(String(text || ""));
-      utterance.lang = preferredLanguage === "en" ? "en-US" : preferredLanguage === "hi" ? "hi-IN" : "ur-PK";
-      utterance.rate = 0.96;
-      speaking = true;
-      setState(state);
-      let phase = 0;
-      const timer = setInterval(() => { phase += 0.7; human.setSpeechLevel(0.35 + Math.abs(Math.sin(phase)) * 0.45); }, 90);
-      const finish = () => { clearInterval(timer); human.setSpeechLevel(0); speaking = false; postSpeechGuardUntil = Date.now() + 700; resolve(); };
-      utterance.onend = finish;
-      utterance.onerror = finish;
-      window.speechSynthesis.speak(utterance);
-    });
-  }
-
   async function speakText(text, state = "speaking") {
     const value = String(text || "").trim();
     if (!value || containsInternalText(value)) return;
+
     showBubble(value, state === "greeting" ? 11000 : 7600);
     if (quietNow()) return;
+
     try {
-      const speech = await window.akCompanion.voiceSynthesize({ text: value, preferred_language: preferredLanguage });
-      if (speech?.audio_base64) { await playBase64(String(speech.audio_base64), state); return; }
-    } catch {}
-    await speakBrowserFallback(value, state);
+      const speech = await window.akCompanion.voiceSynthesize({
+        text: value,
+        preferred_language: preferredLanguage,
+      });
+
+      if (!speech?.audio_base64) {
+        throw new Error("Google Cloud voice returned no audio.");
+      }
+
+      await playBase64(String(speech.audio_base64), state);
+    } catch (error) {
+      human.setSpeechLevel(0);
+      speaking = false;
+      human.status(
+        `Real cloud voice unavailable · ${safeError(error)}`,
+        "warning",
+      );
+    }
   }
 
   async function greetOnActivation() {
     if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop) return;
     greetedThisPresence = true;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
-    const greeting = preferredLanguage === "en" ? `Hello ${owner}. I am live and ready.` : `Assalam o Alaikum ${owner}. Main live hoon aur aap ke liye tayyar hoon.`;
+    const greeting = preferredLanguage === "en"
+      ? `Hello ${owner}. Good to see you. Your Executive Companion is live and ready. What would you like to work on first?`
+      : `Assalam o Alaikum ${owner}. Aap se mil kar acha laga. Aap ka Executive Companion live hai. Batayein, aaj hum kis kaam se shuru karein?`;
     await refreshAvatar();
+    human.setPosture("standing");
     await speakText(greeting, "greeting");
     activateConversation();
     void maybeStartupBriefing();
@@ -449,6 +477,32 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const value = normalizeWords(text);
     const hasAny = (items) => items.some((item) => value.includes(item));
 
+    if (hasAny([
+      "sit down","sit ho jao","baith jao","beth jao","baitho","betho",
+    ])) {
+      human.setPosture("sitting");
+      await speakLocalConfirmation("Theek hai Boss, main baith gaya.");
+      return true;
+    }
+
+    if (hasAny([
+      "stand up","stand ho jao","khare ho jao","khara ho jao",
+      "uth jao","utho",
+    ])) {
+      human.setPosture("standing");
+      await speakLocalConfirmation("Theek hai Boss, main khara ho gaya.");
+      return true;
+    }
+
+    if (hasAny([
+      "wave","wave karo","salam karo","hello karo",
+    ])) {
+      human.setPosture("standing");
+      setState("greeting");
+      await speakLocalConfirmation("Ji Boss, main yahin hoon.");
+      return true;
+    }
+
     if (hasAny(["move left", "left side", "left jao", "left chalo", "baye jao", "baen jao"])) {
       const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "left" });
       applyLocalSettings(next);
@@ -514,6 +568,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       const addressed = hasWakeName(text);
       if (!conversationIsActive() && !addressed) {
+        human.status(
+          `Mic live · waiting for "${String(profile.wake_name || profile.assistant_name || "Astra")}"`,
+          "ready",
+        );
         setState("idle");
         return;
       }
@@ -629,7 +687,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       noiseFloor = Math.max(0.003, Math.min(0.02, noiseFloor * 0.985 + rms * 0.015));
     }
 
-    const threshold = Math.max(0.023, noiseFloor * 3.4);
+    const threshold = Math.max(0.015, noiseFloor * 2.8);
     const loud = rms > threshold;
 
     if (speaking) {
@@ -647,7 +705,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (!recorder) {
       loudFrames = loud ? loudFrames + 1 : 0;
-      if (loudFrames >= 7) {
+      if (loudFrames >= 5) {
         loudFrames = 0;
         beginUtterance();
       }
@@ -657,7 +715,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (loud) lastLoudAt = Date.now();
     const elapsed = Date.now() - utteranceStartedAt;
     const silentFor = Date.now() - lastLoudAt;
-    if ((elapsed > 700 && silentFor > 1100) || elapsed > 16_000) {
+    if ((elapsed > 650 && silentFor > 950) || elapsed > 16_000) {
       void finishUtterance();
     }
   }
@@ -666,7 +724,6 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (
       stream ||
       !snapshot?.paired ||
-      snapshot?.status !== "online" ||
       !localSettings.agent_enabled ||
       localSettings.mic_muted ||
       localSettings.emergency_stop
@@ -693,7 +750,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       if (monitorTimer) clearInterval(monitorTimer);
       monitorTimer = setInterval(monitorVoice, 50);
       setState("idle");
-    } catch {
+      human.status(
+        `Mic live · say "${String(profile.wake_name || profile.assistant_name || "Astra")}"`,
+        "ready",
+      );
+    } catch (error) {
+      human.status(`Microphone unavailable · ${safeError(error)}`, "warning");
       showBubble("Microphone permission is required for hands-free voice activation.", 6000);
     }
   }
@@ -723,7 +785,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   async function applySnapshot(next) {
     snapshot = next || {};
-    if (snapshot.paired && snapshot.status === "online" && localSettings.agent_enabled && !localSettings.emergency_stop) {
+    if (snapshot.paired && localSettings.agent_enabled && !localSettings.emergency_stop) {
       await refreshProfile();
       await refreshAvatar();
       await startMicrophone();
@@ -774,7 +836,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     });
 
   setInterval(() => {
-    if (snapshot?.paired && snapshot?.status === "online" && localSettings.agent_enabled) void refreshProfile();
+    if (snapshot?.paired && localSettings.agent_enabled) void refreshProfile();
   }, 15000);
 
   window.addEventListener("beforeunload", () => {

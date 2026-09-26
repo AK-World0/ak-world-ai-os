@@ -71,8 +71,38 @@
               </div>
             </div>
             <div class="hero-visual" aria-hidden="true">
-              <div class="bot-orb"><div class="bot-face"><span></span><span></span><i></i></div></div>
-              <div class="signal-ring ring-a"></div><div class="signal-ring ring-b"></div>
+              <div class="visual-aura aura-one"></div>
+              <div class="visual-aura aura-two"></div>
+
+              <div class="dashboard-bot">
+                <div class="db-antenna"><i></i><b></b></div>
+
+                <div class="db-head">
+                  <i class="db-ear db-ear-left"></i>
+                  <i class="db-ear db-ear-right"></i>
+                  <div class="db-visor">
+                    <span class="db-eye db-eye-left"></span>
+                    <span class="db-eye db-eye-right"></span>
+                    <em class="db-smile"></em>
+                  </div>
+                </div>
+
+                <div class="db-neck"></div>
+
+                <div class="db-body">
+                  <div class="db-core">AK</div>
+                </div>
+
+                <div class="db-arm db-arm-left"><i></i></div>
+                <div class="db-arm db-arm-right"><i></i></div>
+
+                <div class="db-leg db-leg-left"><i></i></div>
+                <div class="db-leg db-leg-right"><i></i></div>
+              </div>
+
+              <div class="dashboard-bot-shadow"></div>
+              <div class="signal-ring ring-a"></div>
+              <div class="signal-ring ring-b"></div>
             </div>
           </article>
 
@@ -121,7 +151,7 @@
       </section>
 
       <section class="panel-page" data-page="avatars">
-        <div class="section-intro"><div><p class="eyebrow">APPEARANCE</p><h2>Choose the desktop presence</h2><p>The default choices are reliable procedural 3D robots, so you do not get a white mannequin or T-pose. You can still import your own licensed VRM/GLB later.</p></div><div class="purpose-card"><strong>Desktop behavior</strong><p>The agent is click-through, stays out of the way, and can move left/right or change size by dashboard or voice.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">APPEARANCE</p><h2>Choose the desktop presence</h2><p>Choose a polished compact desktop robot inspired by a premium personal assistant. Built-in agents support natural idle motion, greeting, walking, sitting and standing.</p></div><div class="purpose-card"><strong>Desktop behavior</strong><p>The live agent stays click-through, can move left/right, become smaller/larger, sit, stand and walk across the desktop without blocking your normal work.</p></div></div>
         <article class="card">
           <div class="card-head"><div><h3>Robot gallery</h3><p>Pick a style, then set size and screen side.</p></div><button id="import-avatar" class="button ghost">Import licensed VRM / GLB</button></div>
           <div id="avatar-grid" class="avatar-grid"></div>
@@ -136,7 +166,7 @@
       </section>
 
       <section class="panel-page" data-page="voice">
-        <div class="section-intro"><div><p class="eyebrow">VOICE & LANGUAGE</p><h2>Control how the companion listens and speaks</h2><p>Speech capture starts only while the agent is live. The wake name gates normal conversation before a command is sent for processing.</p></div><div class="purpose-card"><strong>Voice path</strong><p>Microphone → speech-to-text → wake check → Executive Brain → speech reply. Local browser speech is used as a fallback for greetings if cloud TTS is unavailable.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">VOICE & LANGUAGE</p><h2>Control how the companion listens and speaks</h2><p>Speech capture starts only while the agent is live. The wake name gates normal conversation before a command is sent for processing.</p></div><div class="purpose-card"><strong>Voice path</strong><p>Microphone → Google Cloud speech-to-text → wake check → Executive Brain → Google Cloud speech reply. Low-quality Windows/browser speech is not used as the normal fallback.</p></div></div>
         <article class="card form-card">
           <div class="form-grid three-even">
             <label>Voice presentation<select id="voice-gender"><option value="female">Female</option><option value="male">Male</option></select></label>
@@ -144,7 +174,7 @@
             <label>Default language<select id="preferred-language"><option value="roman_ur">Roman Urdu</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option><option value="zh">Chinese</option></select></label>
             <label class="span-2">Optional provider voice name<input id="voice-name" type="text" maxlength="120" placeholder="Leave blank for automatic voice" /></label>
           </div>
-          <div class="test-row"><button id="test-voice" class="button primary">Test speaking voice</button><button id="test-voice-api" class="button ghost">Check voice connection</button><span id="voice-test-result" class="test-result">Not tested yet</span></div>
+          <div class="test-row"><button id="test-voice" class="button primary">Test speaking voice</button><button id="test-voice-api" class="button ghost">Check voice connection</button><span id="voice-test-result" class="test-result">Google Cloud voice not tested yet</span></div>
         </article>
       </section>
 
