@@ -18,7 +18,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     wake_name: "Astra",
     preferred_language: "roman_ur",
     avatar_id: "executive_female_1",
-    avatar_scale: 70,
+    avatar_scale: 45,
     avatar_position: "right",
     personality_style: "adaptive",
     movement_level: "normal",
@@ -36,7 +36,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     quiet_hours_end: "07:00",
     agent_enabled: false,
     owner_name: "Boss",
-    avatar_scale: 70,
+    avatar_scale: 45,
     avatar_position: "right",
     active_avatar_id: "ak_bot_blue",
   };
@@ -49,6 +49,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let monitorTimer = null;
   let recorder = null;
   let chunks = [];
+  let prerollChunks = [];
+  let utteranceActive = false;
   let utteranceStartedAt = 0;
   let lastLoudAt = 0;
   let loudFrames = 0;
@@ -64,6 +66,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let startupBriefAttempted = false;
   let greetedThisPresence = false;
   let postSpeechGuardUntil = 0;
+  let lifeTimer = null;
+  let lifeBeat = 0;
 
   const INTERNAL_MARKERS = [
     "chat analysis",
@@ -103,13 +107,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     return INTERNAL_MARKERS.some((marker) => lower.includes(marker));
   }
 
-  function showBubble(text, holdMs = 7600) {
+  function showBubble(text, holdMs = 5200) {
     const value = String(text || "").trim();
     if (!value || containsInternalText(value)) return;
-    speechText.textContent = value;
+    const preview = value.length > 165 ? `${value.slice(0, 162).trimEnd()}…` : value;
+    speechText.textContent = preview;
     bubble.classList.add("visible");
     if (bubbleTimer) clearTimeout(bubbleTimer);
-    bubbleTimer = setTimeout(() => bubble.classList.remove("visible"), holdMs);
+    bubbleTimer = setTimeout(() => bubble.classList.remove("visible"), Math.min(6500, holdMs));
   }
 
   function safeError(error) {
@@ -204,6 +209,49 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function activateConversation() {
     conversationActiveUntil = Date.now() + 45_000;
+  }
+
+  function clearLifeTimer() {
+    if (lifeTimer) clearTimeout(lifeTimer);
+    lifeTimer = null;
+  }
+
+  function scheduleLife(delay = 12000) {
+    clearLifeTimer();
+    if (!localSettings.agent_enabled || localSettings.emergency_stop) return;
+    lifeTimer = setTimeout(() => void runLifeBeat(), delay);
+  }
+
+  async function runLifeBeat() {
+    if (!localSettings.agent_enabled || localSettings.emergency_stop) return;
+    if (speaking || busyGenerating || utteranceActive || conversationIsActive()) {
+      scheduleLife(9000);
+      return;
+    }
+
+    lifeBeat = (lifeBeat + 1) % 4;
+    try {
+      if (lifeBeat === 0) {
+        setState("attentive");
+        setTimeout(() => { if (!speaking && !busyGenerating) setState("idle"); }, 2600);
+      } else if (lifeBeat === 1) {
+        human.setPosture("standing");
+        await window.akCompanion.avatarRoam(localSettings.avatar_position === "right" ? -72 : 72);
+      } else if (lifeBeat === 2) {
+        human.setPosture("sitting");
+        setState("attentive");
+        setTimeout(() => {
+          if (!speaking && !busyGenerating && localSettings.agent_enabled) {
+            human.setPosture("standing");
+            setState("idle");
+          }
+        }, 4200);
+      } else {
+        setState("greeting");
+        setTimeout(() => { if (!speaking && !busyGenerating) setState("idle"); }, 1800);
+      }
+    } catch {}
+    scheduleLife(14000 + (lifeBeat * 2500));
   }
 
   function quietNow() {
@@ -412,6 +460,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     human.setPosture("standing");
     await speakText(greeting, "greeting");
     activateConversation();
+    setTimeout(() => {
+      if (localSettings.agent_enabled && !speaking && !busyGenerating) {
+        void window.akCompanion.avatarRoam(localSettings.avatar_position === "right" ? -58 : 58);
+      }
+    }, 2200);
+    scheduleLife(10000);
     void maybeStartupBriefing();
   }
 
@@ -503,6 +557,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       return true;
     }
 
+    if (hasAny(["walk", "walk karo", "chalo", "thora chalo", "thoda chalo", "aage chalo"])) {
+      human.setPosture("standing");
+      const delta = localSettings.avatar_position === "right" ? -95 : 95;
+      await window.akCompanion.avatarRoam(delta);
+      await speakLocalConfirmation("Ji Boss, main chal kar position change kar raha hoon.");
+      return true;
+    }
+
     if (hasAny(["move left", "left side", "left jao", "left chalo", "baye jao", "baen jao"])) {
       const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "left" });
       applyLocalSettings(next);
@@ -566,6 +628,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         return;
       }
 
+      human.status(`Heard: ${text.slice(0, 72)}`, "ready");
       const addressed = hasWakeName(text);
       if (!conversationIsActive() && !addressed) {
         human.status(
@@ -624,46 +687,32 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function finishUtterance() {
-    if (!recorder || recorder.state === "inactive") return;
-    const active = recorder;
-    recorder = null;
-
-    const blob = await new Promise((resolve) => {
-      active.addEventListener(
-        "stop",
-        () => resolve(new Blob(chunks, { type: active.mimeType || "audio/webm" })),
-        { once: true },
-      );
-      active.stop();
-    });
-
+    if (!utteranceActive) return;
+    utteranceActive = false;
+    const captured = chunks.slice();
     chunks = [];
     utteranceStartedAt = 0;
     lastLoudAt = 0;
+    if (!captured.length) return;
+    const blob = new Blob(captured, { type: recorder?.mimeType || "audio/webm" });
     void handleUtterance(blob);
   }
 
   function beginUtterance() {
-    if (!stream || busyGenerating || recorder || localSettings.mic_muted || localSettings.emergency_stop) return;
+    if (!stream || busyGenerating || utteranceActive || !recorder || recorder.state !== "recording" || localSettings.mic_muted || localSettings.emergency_stop) return;
 
     if (speaking) {
       setState("interrupted");
       stopCurrentAudio();
     }
 
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-      ? "audio/webm;codecs=opus"
-      : "audio/webm";
-
-    chunks = [];
-    recorder = new MediaRecorder(stream, { mimeType: mime });
-    recorder.ondataavailable = (event) => {
-      if (event.data.size) chunks.push(event.data);
-    };
-    recorder.start(180);
+    chunks = prerollChunks.slice();
+    prerollChunks = [];
+    utteranceActive = true;
     utteranceStartedAt = Date.now();
     lastLoudAt = Date.now();
     setState("listening");
+    human.status("Listening…", "ready");
   }
 
   function monitorVoice() {
@@ -683,7 +732,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     for (const sample of data) sum += sample * sample;
     const rms = Math.sqrt(sum / Math.max(1, data.length));
 
-    if (!recorder && !busyGenerating && !speaking) {
+    if (!utteranceActive && !busyGenerating && !speaking) {
       noiseFloor = Math.max(0.003, Math.min(0.02, noiseFloor * 0.985 + rms * 0.015));
     }
 
@@ -703,7 +752,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (busyGenerating) return;
 
-    if (!recorder) {
+    if (!utteranceActive) {
       loudFrames = loud ? loudFrames + 1 : 0;
       if (loudFrames >= 5) {
         loudFrames = 0;
@@ -747,6 +796,25 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       analyser.smoothingTimeConstant = 0.12;
       source.connect(analyser);
 
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      recorder = new MediaRecorder(stream, { mimeType: mime });
+      recorder.ondataavailable = (event) => {
+        if (!event.data.size) return;
+        if (speaking) {
+          prerollChunks = [];
+          return;
+        }
+        if (utteranceActive) {
+          chunks.push(event.data);
+        } else {
+          prerollChunks.push(event.data);
+          if (prerollChunks.length > 8) prerollChunks.shift();
+        }
+      };
+      recorder.start(120);
+
       if (monitorTimer) clearInterval(monitorTimer);
       monitorTimer = setInterval(monitorVoice, 50);
       setState("idle");
@@ -761,13 +829,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   function stopMicrophone() {
+    clearLifeTimer();
     if (monitorTimer) clearInterval(monitorTimer);
     monitorTimer = null;
+    utteranceActive = false;
+    chunks = [];
+    prerollChunks = [];
     if (recorder && recorder.state !== "inactive") {
       try { recorder.stop(); } catch {}
     }
     recorder = null;
-    chunks = [];
     stream?.getTracks().forEach((track) => track.stop());
     stream = null;
     analyser = null;
@@ -790,6 +861,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       await refreshAvatar();
       await startMicrophone();
       if (!greetedThisPresence) void greetOnActivation();
+      else scheduleLife(11000);
     } else {
       stopMicrophone();
       setState("idle");
@@ -799,7 +871,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   window.__akAvatarSmokeLoad = async () => {
     const item = avatarById("ak_bot_blue");
     await human.loadProceduralRobot(item.theme, item.name);
-    human.setScale(70);
+    human.setScale(45);
     human.setMovement("normal");
     setState("greeting");
     await new Promise((resolve) => setTimeout(resolve, 950));

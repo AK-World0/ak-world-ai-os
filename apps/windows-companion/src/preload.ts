@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   hideDashboard: () => ipcRenderer.invoke("companion:hide-dashboard"),
   setAgentLive: (enabled: boolean) => ipcRenderer.invoke("companion:set-agent-live", enabled),
   localAppLaunch: (alias: string) => ipcRenderer.invoke("companion:local-app-launch", alias),
+  avatarRoam: (delta: number) => ipcRenderer.invoke("companion:avatar-roam", delta),
 
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) =>

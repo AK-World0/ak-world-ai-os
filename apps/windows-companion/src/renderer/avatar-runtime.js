@@ -370,7 +370,7 @@ export class HumanAvatarRuntime {
       shell2Mat,
       "Pelvis",
     );
-    pelvis.scale.set(1.0, 0.66, 0.76);
+    pelvis.scale.set(0.92, 0.60, 0.70);
     pelvis.position.y = 0.31;
     root.add(pelvis);
 
@@ -379,7 +379,7 @@ export class HumanAvatarRuntime {
       shellMat,
       "Body",
     );
-    body.scale.set(1.0, 0.91, 0.72);
+    body.scale.set(0.94, 0.84, 0.68);
     body.position.y = 0.75;
     root.add(body);
 
@@ -424,7 +424,7 @@ export class HumanAvatarRuntime {
       shellMat,
       "Head",
     );
-    head.scale.set(1.17, 0.86, 0.84);
+    head.scale.set(1.24, 0.82, 0.78);
     headPivot.add(head);
 
     const face = mesh(
@@ -432,7 +432,7 @@ export class HumanAvatarRuntime {
       faceMat,
       "FacePanel",
     );
-    face.scale.set(1.04, 0.67, 0.73);
+    face.scale.set(1.07, 0.65, 0.70);
     face.position.z = 0.255;
     headPivot.add(face);
 
@@ -547,7 +547,7 @@ export class HumanAvatarRuntime {
     };
 
     this.scene.add(root);
-    this.baseScale = 0.82;
+    this.baseScale = 0.54;
     this.posture = "standing";
     this.postureAmount = 0;
     this.currentKey = key;

@@ -61,7 +61,7 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
   quiet_hours_end: "07:00",
   agent_enabled: false,
   owner_name: "Boss",
-  avatar_scale: 70,
+  avatar_scale: 45,
   avatar_position: "right",
   active_avatar_id: "ak_bot_blue",
   custom_model: null,
@@ -108,7 +108,11 @@ async function loadLocalSettings(): Promise<LocalAgentSettings> {
       schema_version: 1,
       agent_enabled: parsed.agent_enabled === true,
       owner_name: typeof parsed.owner_name === "string" && parsed.owner_name.trim() ? parsed.owner_name.trim().slice(0, 60) : "Boss",
-      avatar_scale: Math.max(20, Math.min(180, Number(parsed.avatar_scale ?? 100) || 100)),
+      avatar_scale: (() => {
+        const rawScale = Math.max(20, Math.min(180, Number(parsed.avatar_scale ?? 45) || 45));
+        const robotId = String(parsed.active_avatar_id || DEFAULT_LOCAL_SETTINGS.active_avatar_id);
+        return robotId.startsWith("ak_bot_") && rawScale === 70 ? 45 : rawScale;
+      })(),
       avatar_position: parsed.avatar_position === "left" ? "left" : "right",
       custom_model: parsed.custom_model ?? null,
     };
@@ -270,13 +274,13 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
 
 function avatarBounds(position: AvatarPosition): Electron.Rectangle {
   const display = screen.getPrimaryDisplay();
-  const width = 360;
-  const height = Math.min(700, Math.max(540, display.workArea.height - 80));
+  const width = 300;
+  const height = Math.min(560, Math.max(500, display.workArea.height - 180));
   const x =
     position === "left"
-      ? display.workArea.x + 16
-      : display.workArea.x + display.workArea.width - width - 16;
-  const y = display.workArea.y + display.workArea.height - height - 6;
+      ? display.workArea.x + 18
+      : display.workArea.x + display.workArea.width - width - 18;
+  const y = display.workArea.y + display.workArea.height - height - 8;
   return { x, y, width, height };
 }
 
@@ -359,6 +363,44 @@ async function animateAvatarPosition(position: AvatarPosition): Promise<void> {
       }
     }, 20);
   });
+}
+
+async function animateAvatarRoam(deltaX: number, durationMs = 1100): Promise<boolean> {
+  if (!avatarWindow || avatarWindow.isDestroyed() || !avatarShouldBeVisible()) return false;
+  const display = screen.getDisplayMatching(avatarWindow.getBounds());
+  const [startX, startY] = avatarWindow.getPosition();
+  const bounds = avatarWindow.getBounds();
+  const minX = display.workArea.x + 10;
+  const maxX = display.workArea.x + display.workArea.width - bounds.width - 10;
+  const targetX = Math.max(minX, Math.min(maxX, startX + Math.round(deltaX)));
+  if (Math.abs(targetX - startX) < 4) return false;
+
+  if (avatarMoveTimer) clearInterval(avatarMoveTimer);
+  avatarWindow.webContents.send("companion:avatar-motion", "walking");
+
+  await new Promise<void>((resolve) => {
+    const frames = Math.max(24, Math.round(durationMs / 20));
+    let frame = 0;
+    avatarMoveTimer = setInterval(() => {
+      if (!avatarWindow || avatarWindow.isDestroyed()) {
+        if (avatarMoveTimer) clearInterval(avatarMoveTimer);
+        avatarMoveTimer = null;
+        resolve();
+        return;
+      }
+      frame += 1;
+      const t = Math.min(1, frame / frames);
+      const eased = 0.5 - Math.cos(Math.PI * t) / 2;
+      avatarWindow.setPosition(Math.round(startX + (targetX - startX) * eased), startY, false);
+      if (t >= 1) {
+        if (avatarMoveTimer) clearInterval(avatarMoveTimer);
+        avatarMoveTimer = null;
+        avatarWindow.webContents.send("companion:avatar-motion", "idle");
+        resolve();
+      }
+    }, 20);
+  });
+  return true;
 }
 
 async function importCustomAvatarModel(): Promise<LocalAgentSettings> {
@@ -706,6 +748,12 @@ app.whenReady().then(async () => {
       await syncAvatarPresence(next);
       rebuildTrayMenu();
       return next;
+    });
+
+    ipcMain.handle("companion:avatar-roam", async (_event, delta: unknown) => {
+      if (!currentLocalSettings.agent_enabled || currentLocalSettings.emergency_stop) return false;
+      const raw = typeof delta === "number" && Number.isFinite(delta) ? delta : 70;
+      return animateAvatarRoam(Math.max(-180, Math.min(180, raw)));
     });
 
     ipcMain.handle("companion:local-app-launch", async (_event, alias: unknown) => {
