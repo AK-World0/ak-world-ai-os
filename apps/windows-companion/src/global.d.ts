@@ -11,6 +11,7 @@ declare global {
       hideDashboard(): Promise<unknown>;
       setAgentLive(enabled: boolean): Promise<any>;
       localAppLaunch(alias: string): Promise<any>;
+      localOwnerAction(action: string, payload: Record<string, unknown>): Promise<any>;
       avatarRoam(delta: number): Promise<any>;
       localSettingsGet(): Promise<any>;
       localSettingsUpdate(payload: unknown): Promise<any>;

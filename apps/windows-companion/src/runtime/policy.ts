@@ -43,15 +43,23 @@ export function knownWindowsApp(input: unknown): { exe: string; args: string[]; 
     throw new Error("A supported app alias is required.");
   }
   const key = input.trim().toLowerCase();
+  const home = os.homedir();
   const apps: Record<string, { exe: string; args: string[]; label: string }> = {
     notepad: { exe: "notepad.exe", args: [], label: "Notepad" },
     calculator: { exe: "calc.exe", args: [], label: "Calculator" },
     explorer: { exe: "explorer.exe", args: [], label: "File Explorer" },
     paint: { exe: "mspaint.exe", args: [], label: "Paint" },
+    browser: { exe: "explorer.exe", args: ["https://www.google.com/"], label: "Default Browser" },
+    settings: { exe: "explorer.exe", args: ["ms-settings:"], label: "Windows Settings" },
+    task_manager: { exe: "taskmgr.exe", args: [], label: "Task Manager" },
+    snipping_tool: { exe: "SnippingTool.exe", args: [], label: "Snipping Tool" },
+    downloads: { exe: "explorer.exe", args: [path.join(home, "Downloads")], label: "Downloads" },
+    documents: { exe: "explorer.exe", args: [path.join(home, "Documents")], label: "Documents" },
+    desktop: { exe: "explorer.exe", args: [path.join(home, "Desktop")], label: "Desktop" },
   };
   const app = apps[key];
   if (!app) {
-    throw new Error("Unsupported app alias. Companion supports notepad, calculator, explorer, paint.");
+    throw new Error("Unsupported app alias. This action is outside the Companion safe allowlist.");
   }
   return app;
 }

@@ -11,6 +11,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   if (!stage || !bubble || !speechText || !canvas || !window.akCompanion) return;
 
   const human = new HumanAvatarRuntime(canvas, engineStatus);
+  human.setPresentationMode("desktop");
 
   let snapshot = null;
   let profile = {
@@ -49,7 +50,6 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let monitorTimer = null;
   let recorder = null;
   let chunks = [];
-  let prerollChunks = [];
   let utteranceActive = false;
   let utteranceStartedAt = 0;
   let lastLoudAt = 0;
@@ -305,18 +305,32 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       const desired = String(localSettings.active_avatar_id || "ak_bot_blue");
       const item = avatarById(desired);
 
-      if (item.slot) {
+      if (item.kind === "human") {
+        const payload = item.slot
+          ? await window.akCompanion.avatarCustomPayload(item.slot)
+          : null;
+        if (payload?.info?.sha256) {
+          const key = `${item.slot}:${payload.info.sha256}`;
+          if (force || key !== loadedAvatarKey) {
+            await human.loadCustom(payload);
+            loadedAvatarKey = key;
+          }
+        } else {
+          const key = `builtin-human:${item.builtIn || item.presentation}`;
+          if (force || key !== loadedAvatarKey) {
+            await human.loadBuiltInHuman(item.builtIn || item.presentation);
+            loadedAvatarKey = key;
+          }
+        }
+        return;
+      }
+
+      if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
         if (!payload?.info?.sha256) {
-          human.status(
-            item.kind === "human"
-              ? `Import the ${item.presentation} executive avatar in the dashboard first.`
-              : "Import a rigged custom robot in the dashboard first.",
-            "warning",
-          );
+          human.status("Import the custom rigged robot in the dashboard first.", "warning");
           return;
         }
-
         const key = `${item.slot}:${payload.info.sha256}`;
         if (force || key !== loadedAvatarKey) {
           await human.loadCustom(payload);
@@ -327,17 +341,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       const key = `robot:${item.asset || "expressive"}:${item.id}`;
       if (!force && key === loadedAvatarKey) return;
-
       await human.loadRobotAsset(
         item.asset || "expressive",
         item.theme || "blue",
         item.name,
       );
       loadedAvatarKey = key;
-
       const diag = human.diagnostics();
-      if (!diag.loaded || diag.expressive !== true || Number(diag.animations || 0) < 1) {
-        throw new Error("Selected rigged robot failed runtime validation.");
+      if (!diag.loaded || diag.expressive !== true || diag.inView !== true || Number(diag.animations || 0) < 1) {
+        throw new Error("Selected rigged robot failed runtime visibility validation.");
       }
     } catch (error) {
       human.status(safeError(error), "warning");
@@ -550,89 +562,111 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   async function handleLocalCompanionControl(text) {
     const value = normalizeWords(text);
     const hasAny = (items) => items.some((item) => value.includes(item));
+    const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
 
-    if (hasAny([
-      "sit down","sit ho jao","baith jao","beth jao","baitho","betho",
-    ])) {
+    if (hasAny(["sit down","sit ho jao","baith jao","beth jao","baitho","betho","بیٹھ جاؤ","بیٹھو"])) {
       human.setPosture("sitting");
-      await speakLocalConfirmation("Theek hai Boss, main baith gaya.");
+      await speakLocalConfirmation(`Theek hai ${owner}, main baith gaya.`);
       return true;
     }
 
-    if (hasAny([
-      "stand up","stand ho jao","khare ho jao","khara ho jao",
-      "uth jao","utho",
-    ])) {
+    if (hasAny(["stand up","stand ho jao","khare ho jao","khara ho jao","uth jao","utho","کھڑے ہو جاؤ","اٹھ جاؤ","اٹھو"])) {
       human.setPosture("standing");
-      await speakLocalConfirmation("Theek hai Boss, main khara ho gaya.");
+      await speakLocalConfirmation(`Theek hai ${owner}, main khara ho gaya.`);
       return true;
     }
 
-    if (hasAny([
-      "wave","wave karo","salam karo","hello karo",
-    ])) {
+    if (hasAny(["wave","wave karo","salam karo","hello karo","سلام کرو","ہاتھ ہلاؤ"])) {
       human.setPosture("standing");
       setState("greeting");
-      await speakLocalConfirmation("Ji Boss, main yahin hoon.");
+      await speakLocalConfirmation(`Ji ${owner}, main yahin hoon.`);
       return true;
     }
 
-    if (hasAny(["walk", "walk karo", "chalo", "thora chalo", "thoda chalo", "aage chalo"])) {
+    if (hasAny(["walk", "walk karo", "chalo", "thora chalo", "thoda chalo", "aage chalo", "چلو", "آگے چلو"])) {
       human.setPosture("standing");
       const delta = localSettings.avatar_position === "right" ? -95 : 95;
       await window.akCompanion.avatarRoam(delta);
-      await speakLocalConfirmation("Ji Boss, main chal kar position change kar raha hoon.");
+      await speakLocalConfirmation(`Ji ${owner}, main position change kar raha hoon.`);
       return true;
     }
 
-    if (hasAny(["move left", "left side", "left jao", "left chalo", "baye jao", "baen jao"])) {
+    if (hasAny(["move left", "left side", "left jao", "left chalo", "baye jao", "baen jao", "بائیں جاؤ", "لیفٹ جاؤ"])) {
       const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "left" });
       applyLocalSettings(next);
-      await speakLocalConfirmation("Theek hai, main left side par aa gaya.");
+      await speakLocalConfirmation(`Theek hai ${owner}, main left side par aa gaya.`);
       return true;
     }
 
-    if (hasAny(["move right", "right side", "right jao", "right chalo", "daye jao", "daen jao"])) {
+    if (hasAny(["move right", "right side", "right jao", "right chalo", "daye jao", "daen jao", "دائیں جاؤ", "رائٹ جاؤ"])) {
       const next = await window.akCompanion.localSettingsUpdate({ avatar_position: "right" });
       applyLocalSettings(next);
-      await speakLocalConfirmation("Theek hai, main right side par aa gaya.");
+      await speakLocalConfirmation(`Theek hai ${owner}, main right side par aa gaya.`);
       return true;
     }
 
-    if (hasAny(["smaller", "small ho", "chote ho", "chota ho", "size kam"])) {
+    if (hasAny(["smaller", "small ho", "chote ho", "chota ho", "size kam", "size chota", "چھوٹے ہو جاؤ", "سائز کم کرو"])) {
       const nextScale = Math.max(20, Number(localSettings.avatar_scale || profile.avatar_scale || 100) - 10);
       const next = await window.akCompanion.localSettingsUpdate({ avatar_scale: nextScale });
       applyLocalSettings(next);
-      await speakLocalConfirmation(`Theek hai, size ${nextScale} percent kar diya.`);
+      await speakLocalConfirmation(`Theek hai ${owner}, size ${nextScale} percent kar diya.`);
       return true;
     }
 
-    if (hasAny(["bigger", "larger", "big ho", "bare ho", "bara ho", "size barhao", "size barha"])) {
+    if (hasAny(["bigger", "larger", "big ho", "bare ho", "bara ho", "size barhao", "size barha", "بڑے ہو جاؤ", "سائز بڑھاؤ"])) {
       const nextScale = Math.min(180, Number(localSettings.avatar_scale || profile.avatar_scale || 100) + 10);
       const next = await window.akCompanion.localSettingsUpdate({ avatar_scale: nextScale });
       applyLocalSettings(next);
-      await speakLocalConfirmation(`Theek hai, size ${nextScale} percent kar diya.`);
+      await speakLocalConfirmation(`Theek hai ${owner}, size ${nextScale} percent kar diya.`);
       return true;
     }
 
-    if (hasAny(["go offline", "offline ho jao", "hide yourself", "screen se hat jao"])) {
-      await speakLocalConfirmation("Theek hai, main offline ho raha hoon.");
+    if (hasAny(["go offline", "offline ho jao", "hide yourself", "screen se hat jao", "band ho jao", "آف لائن ہو جاؤ", "بند ہو جاؤ"])) {
+      await speakLocalConfirmation(`Theek hai ${owner}, main offline ho raha hoon.`);
       await window.akCompanion.setAgentLive(false);
       return true;
     }
 
     const appCommands = [
-      { words: ["open notepad", "notepad kholo", "notepad khol"], alias: "notepad", reply: "Notepad khol raha hoon." },
-      { words: ["open calculator", "calculator kholo", "calculator khol"], alias: "calculator", reply: "Calculator khol raha hoon." },
-      { words: ["open explorer", "file explorer kholo", "files kholo", "computer kholo"], alias: "explorer", reply: "File Explorer khol raha hoon." },
-      { words: ["open paint", "paint kholo", "paint khol"], alias: "paint", reply: "Paint khol raha hoon." },
+      { words: ["notepad", "note pad", "نوٹ پیڈ"], alias: "notepad", reply: "Notepad khol raha hoon." },
+      { words: ["calculator", "calc", "کیلکولیٹر"], alias: "calculator", reply: "Calculator khol raha hoon." },
+      { words: ["file explorer", "explorer", "files kholo", "computer kholo", "فائل ایکسپلورر", "فائلیں"], alias: "explorer", reply: "File Explorer khol raha hoon." },
+      { words: ["paint", "mspaint", "پینٹ"], alias: "paint", reply: "Paint khol raha hoon." },
+      { words: ["browser", "internet", "google kholo", "web kholo", "براؤزر", "انٹرنیٹ", "گوگل"], alias: "browser", reply: "Browser khol raha hoon." },
+      { words: ["windows settings", "settings kholo", "setting kholo", "سیٹنگز", "ونڈوز سیٹنگز"], alias: "settings", reply: "Windows Settings khol raha hoon." },
+      { words: ["task manager", "taskmanager", "ٹاسک مینیجر"], alias: "task_manager", reply: "Task Manager khol raha hoon." },
+      { words: ["snipping tool", "screenshot tool", "snip tool", "سنیپنگ ٹول", "اسکرین شاٹ ٹول"], alias: "snipping_tool", reply: "Snipping Tool khol raha hoon." },
+      { words: ["downloads folder", "downloads kholo", "download folder", "ڈاؤن لوڈز", "ڈاؤن لوڈ فولڈر"], alias: "downloads", reply: "Downloads folder khol raha hoon." },
+      { words: ["documents folder", "documents kholo", "document folder", "ڈاکیومنٹس", "دستاویزات"], alias: "documents", reply: "Documents folder khol raha hoon." },
+      { words: ["desktop folder", "desktop kholo", "ڈیسک ٹاپ"], alias: "desktop", reply: "Desktop folder khol raha hoon." },
     ];
-    for (const command of appCommands) {
-      if (hasAny(command.words)) {
-        await window.akCompanion.localAppLaunch(command.alias);
-        await speakLocalConfirmation(command.reply);
-        return true;
+
+    const launchIntent = hasAny([
+      "open", "khol", "kholo", "chalao", "start", "launch", "dikhao", "کھولو", "چلاؤ", "دکھاؤ",
+    ]);
+    if (launchIntent) {
+      for (const command of appCommands) {
+        if (hasAny(command.words)) {
+          await window.akCompanion.localAppLaunch(command.alias);
+          await speakLocalConfirmation(`${owner}, ${command.reply}`);
+          return true;
+        }
       }
+    }
+
+    if (hasAny([
+      "read clipboard", "clipboard read", "clipboard me kya hai", "clipboard mein kya hai",
+      "clipboard par kya hai", "clipboard batao", "کلپ بورڈ میں کیا ہے", "کلپ بورڈ بتاؤ",
+    ])) {
+      const result = await window.akCompanion.localOwnerAction("clipboard.read", {});
+      const clipboard = String(result?.result?.text || "").trim();
+      if (!clipboard) {
+        await speakLocalConfirmation(`${owner}, clipboard khaali hai.`);
+      } else {
+        const preview = clipboard.length > 220 ? `${clipboard.slice(0, 217)}…` : clipboard;
+        await speakLocalConfirmation(`${owner}, clipboard mein ${preview}`);
+      }
+      return true;
     }
 
     return false;
@@ -705,27 +739,72 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function finishUtterance() {
-    if (!utteranceActive) return;
+    if (!utteranceActive || !recorder) return;
     utteranceActive = false;
-    const captured = chunks.slice();
+    const activeRecorder = recorder;
+    recorder = null;
+    const activeChunks = chunks;
     chunks = [];
     utteranceStartedAt = 0;
     lastLoudAt = 0;
-    if (!captured.length) return;
-    const blob = new Blob(captured, { type: recorder?.mimeType || "audio/webm" });
+
+    const blob = await new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve(new Blob(activeChunks, { type: activeRecorder.mimeType || "audio/webm" }));
+      };
+      activeRecorder.ondataavailable = (event) => {
+        if (event.data?.size) activeChunks.push(event.data);
+      };
+      activeRecorder.onstop = finish;
+      activeRecorder.onerror = finish;
+      try {
+        if (activeRecorder.state !== "inactive") activeRecorder.stop();
+        else finish();
+      } catch {
+        finish();
+      }
+    });
+
+    if (blob.size < 64) return;
     void handleUtterance(blob);
   }
 
   function beginUtterance() {
-    if (!stream || busyGenerating || utteranceActive || !recorder || recorder.state !== "recording" || localSettings.mic_muted || localSettings.emergency_stop) return;
+    if (
+      !stream ||
+      busyGenerating ||
+      utteranceActive ||
+      recorder ||
+      localSettings.mic_muted ||
+      localSettings.emergency_stop
+    ) return;
 
     if (speaking) {
       setState("interrupted");
       stopCurrentAudio();
     }
 
-    chunks = prerollChunks.slice();
-    prerollChunks = [];
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : "audio/webm";
+    const activeRecorder = new MediaRecorder(stream, { mimeType: mime });
+    const activeChunks = [];
+    chunks = activeChunks;
+    recorder = activeRecorder;
+    activeRecorder.ondataavailable = (event) => {
+      if (event.data?.size) activeChunks.push(event.data);
+    };
+    activeRecorder.onerror = () => {
+      if (recorder === activeRecorder) recorder = null;
+      utteranceActive = false;
+      chunks = [];
+      setState("idle");
+    };
+    activeRecorder.start(100);
+
     utteranceActive = true;
     utteranceStartedAt = Date.now();
     lastLoudAt = Date.now();
@@ -761,7 +840,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       // Keep real barge-in, but require a much stronger sustained near-field
       // signal so the Companion does not transcribe its own speaker output.
       loudFrames = loud && rms > Math.max(0.085, threshold * 3.4) ? loudFrames + 1 : 0;
-      if (loudFrames >= 14) {
+      if (loudFrames >= 8) {
         loudFrames = 0;
         beginUtterance();
       }
@@ -772,7 +851,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (!utteranceActive) {
       loudFrames = loud ? loudFrames + 1 : 0;
-      if (loudFrames >= 5) {
+      if (loudFrames >= 2) {
         loudFrames = 0;
         beginUtterance();
       }
@@ -782,7 +861,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (loud) lastLoudAt = Date.now();
     const elapsed = Date.now() - utteranceStartedAt;
     const silentFor = Date.now() - lastLoudAt;
-    if ((elapsed > 520 && silentFor > 520) || elapsed > 14_000) {
+    if ((elapsed > 500 && silentFor > 650) || elapsed > 14_000) {
       void finishUtterance();
     }
   }
@@ -814,24 +893,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       analyser.smoothingTimeConstant = 0.12;
       source.connect(analyser);
 
-      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      recorder = new MediaRecorder(stream, { mimeType: mime });
-      recorder.ondataavailable = (event) => {
-        if (!event.data.size) return;
-        if (speaking) {
-          prerollChunks = [];
-          return;
-        }
-        if (utteranceActive) {
-          chunks.push(event.data);
-        } else {
-          prerollChunks.push(event.data);
-          if (prerollChunks.length > 8) prerollChunks.shift();
-        }
-      };
-      recorder.start(120);
+      recorder = null;
+      chunks = [];
 
       if (monitorTimer) clearInterval(monitorTimer);
       monitorTimer = setInterval(monitorVoice, 50);
@@ -849,11 +912,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     monitorTimer = null;
     utteranceActive = false;
     chunks = [];
-    prerollChunks = [];
-    if (recorder && recorder.state !== "inactive") {
-      try { recorder.stop(); } catch {}
+    if (recorder) {
+      const activeRecorder = recorder;
+      recorder = null;
+      activeRecorder.ondataavailable = null;
+      activeRecorder.onstop = null;
+      activeRecorder.onerror = null;
+      if (activeRecorder.state !== "inactive") {
+        try { activeRecorder.stop(); } catch {}
+      }
     }
-    recorder = null;
     stream?.getTracks().forEach((track) => track.stop());
     stream = null;
     analyser = null;

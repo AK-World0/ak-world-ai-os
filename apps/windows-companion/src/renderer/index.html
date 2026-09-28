@@ -65,6 +65,11 @@
                 <span id="hero-language" class="chip">Roman Urdu</span>
                 <span id="hero-avatar" class="chip">AK Nova</span>
               </div>
+              <div class="hero-character-pick" aria-label="Quick companion selection">
+                <button type="button" data-quick-avatar="human_female"><span>Female</span><small>natural female voice</small></button>
+                <button type="button" data-quick-avatar="human_male"><span>Male</span><small>natural male voice</small></button>
+                <button type="button" data-quick-avatar="ak_bot_blue"><span>Robot</span><small>compact desktop agent</small></button>
+              </div>
               <div class="hero-actions">
                 <button class="button live" data-jump="avatars">Choose companion</button>
                 <button class="button ghost" data-jump="voice">Test voice</button>
@@ -180,12 +185,12 @@
       </section>
 
       <section class="panel-page" data-page="devices">
-        <div class="section-intro"><div><p class="eyebrow">DEVICES & CONTROLS</p><h2>Manage this Windows companion securely</h2><p>Pairing connects the desktop runtime to your tenant. Local safe commands currently include Notepad, Calculator, File Explorer and Paint.</p></div><div class="purpose-card"><strong>Pair once</strong><p>Do not reset pairing during normal updates. Existing secure device identity should survive app upgrades.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">DEVICES & CONTROLS</p><h2>Manage this Windows companion securely</h2><p>Pairing connects the desktop runtime to your tenant. Voice actions use a fixed safe allowlist for apps, folders and owner-requested clipboard actions.</p></div><div class="purpose-card"><strong>Pair once</strong><p>Do not reset pairing during normal updates. Existing secure device identity should survive app upgrades.</p></div></div>
         <article class="card"><div id="pairing-zone"><label>One-time pairing token<input id="pairing-token" type="password" autocomplete="off" /></label><button id="pair-button" class="button primary">Pair device</button></div><div class="toggle-grid"><label class="toggle-row"><span><strong>Start with Windows</strong><small>Launch the companion runtime when Windows starts.</small></span><input id="autostart" type="checkbox" /></label></div><button id="disconnect-button" class="button danger">Reset secure pairing</button></article>
       </section>
 
       <section class="panel-page" data-page="governance">
-        <div class="section-intro"><div><p class="eyebrow">PERMISSIONS & APPROVALS</p><h2>Give the agent useful authority without losing control</h2><p>Read/write/execute actions remain scoped and auditable. High-risk business actions remain approval-gated.</p></div><div class="purpose-card"><strong>Local safe actions</strong><p>Basic app launch commands are a fixed allowlist. Arbitrary shell execution is not enabled.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">PERMISSIONS & APPROVALS</p><h2>Give the agent useful authority without losing control</h2><p>Read/write/execute actions remain scoped and auditable. High-risk business actions remain approval-gated.</p></div><div class="purpose-card"><strong>Local safe actions</strong><p>App/folder launch and owner-requested clipboard actions use fixed local policy. Arbitrary shell execution is not enabled.</p></div></div>
         <article class="card"><div class="permission-grid"><span>Read</span><span>Write</span><span>Execute</span><span>Delete</span><span>Publish</span><span>Payments</span></div><div id="approval-list" class="approval-list"></div></article>
       </section>
 

@@ -16,6 +16,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   const dashboardAgent = dashboardAgentCanvas
     ? new HumanAvatarRuntime(dashboardAgentCanvas, null)
     : null;
+  if (dashboardAgent) dashboardAgent.setPresentationMode("dashboard");
   let dashboardAgentKey = "";
 
   function selectedAvatarItem() {
@@ -28,6 +29,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   async function selectedModelReady() {
     const item = selectedAvatarItem();
+    if (item.kind === "human" && item.builtIn) return true;
     if (!item.slot) return true;
     try {
       const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -42,14 +44,30 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const item = selectedAvatarItem();
 
     try {
-      if (item.slot) {
+      if (item.kind === "human") {
+        const payload = item.slot
+          ? await window.akCompanion.avatarCustomPayload(item.slot)
+          : null;
+        if (payload?.info?.sha256) {
+          const key = `${item.slot}:${payload.info.sha256}`;
+          if (dashboardAgentKey !== key) {
+            await dashboardAgent.loadCustom(payload);
+            dashboardAgentKey = key;
+          }
+        } else {
+          const key = `builtin-human:${item.builtIn || item.presentation}`;
+          if (dashboardAgentKey !== key) {
+            await dashboardAgent.loadBuiltInHuman(item.builtIn || item.presentation);
+            dashboardAgentKey = key;
+          }
+        }
+      } else if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
         if (!payload?.info?.sha256) {
           dashboardAgent.clearModel();
           dashboardAgentKey = "";
           return;
         }
-
         const key = `${item.slot}:${payload.info.sha256}`;
         if (dashboardAgentKey !== key) {
           await dashboardAgent.loadCustom(payload);
@@ -67,12 +85,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         }
       }
 
-      dashboardAgent.setScale(item.kind === "human" ? 82 : 68);
+      dashboardAgent.setScale(item.kind === "human" ? 64 : 58);
       dashboardAgent.setMovement("subtle");
       dashboardAgent.setPosture(item.kind === "human" ? "standing" : "sitting");
       dashboardAgent.setState("attentive");
-    } catch {
+    } catch (error) {
       dashboardAgentKey = "";
+      console.warn("AK_DASHBOARD_AGENT_PREVIEW_ERROR", readableError(error));
     }
   }
 
@@ -123,6 +142,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   navButtons.forEach((button) => button.addEventListener("click", () => nav(button.dataset.target)));
   document.querySelectorAll("[data-jump]").forEach((button) => {
     button.addEventListener("click", () => nav(button.dataset.jump));
+  });
+  document.querySelectorAll("[data-quick-avatar]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = String(button.dataset.quickAvatar || "");
+      if (!AVATAR_CATALOG.some((item) => item.id === id)) return;
+      selectedAvatar = id;
+      renderAvatarSelection();
+    });
   });
 
   function languageLabel(value) {
@@ -205,13 +232,24 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       if (!badge) continue;
       try {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
-        badge.textContent = payload?.info?.original_name
-          ? `READY · ${payload.info.original_name}`
-          : "MODEL REQUIRED";
-        badge.classList.toggle("ready", Boolean(payload?.info?.sha256));
+        if (payload?.info?.original_name) {
+          badge.textContent = `CUSTOM · ${payload.info.original_name}`;
+          badge.classList.add("ready");
+        } else if (item.kind === "human" && item.builtIn) {
+          badge.textContent = "BUILT-IN READY";
+          badge.classList.add("ready");
+        } else {
+          badge.textContent = "MODEL REQUIRED";
+          badge.classList.remove("ready");
+        }
       } catch {
-        badge.textContent = "MODEL REQUIRED";
-        badge.classList.remove("ready");
+        if (item.kind === "human" && item.builtIn) {
+          badge.textContent = "BUILT-IN READY";
+          badge.classList.add("ready");
+        } else {
+          badge.textContent = "MODEL REQUIRED";
+          badge.classList.remove("ready");
+        }
       }
     }
   }
@@ -245,8 +283,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       importButton.type = "button";
       importButton.className = "avatar-import-mini";
       importButton.textContent =
-        item.slot === "female" ? "Import female model" :
-        item.slot === "male" ? "Import male model" :
+        item.slot === "female" ? "Replace female model" :
+        item.slot === "male" ? "Replace male model" :
         "Import custom robot";
 
       importButton.addEventListener("click", async () => {
@@ -531,11 +569,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (!(await selectedModelReady())) {
       const item = selectedAvatarItem();
-      throw new Error(
-        item.kind === "human"
-          ? `Import the realistic ${item.presentation} rigged avatar before making it live.`
-          : "Import the selected custom robot before making it live."
-      );
+      throw new Error("Import the selected custom robot before making it live.");
     }
 
     await saveCloudProfile();
@@ -696,6 +730,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (next?.status === "online") void refreshBriefing();
   });
   window.akCompanion.onLocalSettings((next) => applyLocal(next));
+
+  window.__akDashboardAgentSmoke = async (avatarId = "ak_bot_blue") => {
+    const requested = AVATAR_CATALOG.some((item) => item.id === avatarId)
+      ? avatarId
+      : "ak_bot_blue";
+    selectedAvatar = requested;
+    await refreshDashboardAgent();
+    await new Promise((resolve) => setTimeout(resolve, 240));
+    return dashboardAgent?.diagnostics?.() || {};
+  };
 
   renderAvatarCards();
   Promise.all([window.akCompanion.getSnapshot(), window.akCompanion.localSettingsGet()])

@@ -15,6 +15,7 @@ import {
   Tray,
 } from "electron";
 import { claimPairing } from "./runtime/api";
+import { executeLocalOwnerAction } from "./runtime/actions";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
 import { notificationDisplayText } from "./runtime/notifications";
@@ -694,7 +695,7 @@ async function runSmokeCheck(): Promise<void> {
   if (!mainWindow || !avatarWindow) throw new Error("Smoke windows were not created.");
 
   const dashboardOk = await mainWindow.webContents.executeJavaScript(
-    "Boolean(document.querySelector('#dashboard-root') && window.akCompanion && typeof window.akCompanion.getSnapshot === 'function')",
+    "Boolean(document.querySelector('#dashboard-root') && window.akCompanion && typeof window.akCompanion.getSnapshot === 'function' && typeof window.__akDashboardAgentSmoke === 'function')",
     true,
   );
   const avatarBridgeOk = await avatarWindow.webContents.executeJavaScript(
@@ -705,6 +706,49 @@ async function runSmokeCheck(): Promise<void> {
   if (!dashboardOk || !avatarBridgeOk) {
     throw new Error(`Renderer smoke failed dashboard=${dashboardOk} avatarBridge=${avatarBridgeOk}`);
   }
+
+  const dashboardRobot = await mainWindow.webContents.executeJavaScript(
+    'window.__akDashboardAgentSmoke("ak_bot_blue")',
+    true,
+  ) as Record<string, unknown>;
+  const dashboardFemale = await mainWindow.webContents.executeJavaScript(
+    'window.__akDashboardAgentSmoke("human_female")',
+    true,
+  ) as Record<string, unknown>;
+  const dashboardMale = await mainWindow.webContents.executeJavaScript(
+    'window.__akDashboardAgentSmoke("human_male")',
+    true,
+  ) as Record<string, unknown>;
+
+  const dashboardVisible = (value: Record<string, unknown>) =>
+    value?.loaded === true &&
+    value?.inView === true &&
+    Number(value?.boundsHeight || 0) > 0.25;
+
+  const robotPreviewOk =
+    dashboardVisible(dashboardRobot) &&
+    dashboardRobot?.expressive === true &&
+    Number(dashboardRobot?.animations || 0) >= 1;
+  const femalePreviewOk =
+    dashboardVisible(dashboardFemale) &&
+    dashboardFemale?.vrm === true &&
+    Number(dashboardFemale?.skinnedMeshes || 0) >= 1 &&
+    Number(dashboardFemale?.bones || 0) >= 10;
+  const malePreviewOk =
+    dashboardVisible(dashboardMale) &&
+    dashboardMale?.vrm === true &&
+    Number(dashboardMale?.skinnedMeshes || 0) >= 1 &&
+    Number(dashboardMale?.bones || 0) >= 10;
+
+  if (!robotPreviewOk || !femalePreviewOk || !malePreviewOk) {
+    throw new Error(
+      `Dashboard preview smoke failed robot=${JSON.stringify(dashboardRobot)} female=${JSON.stringify(dashboardFemale)} male=${JSON.stringify(dashboardMale)}`,
+    );
+  }
+
+  console.log("AK_DASHBOARD_ROBOT_PREVIEW=PASS");
+  console.log("AK_DASHBOARD_FEMALE_PREVIEW=PASS");
+  console.log("AK_DASHBOARD_MALE_PREVIEW=PASS");
 
   const diagnostics = await avatarWindow.webContents.executeJavaScript(
     "window.__akAvatarSmokeLoad()",
@@ -721,14 +765,15 @@ async function runSmokeCheck(): Promise<void> {
   const expressive = diagnostics?.expressive === true;
   const animations = Number(diagnostics?.animations || 0);
   const relaxedPose = diagnostics?.relaxedPose === true;
-  const validLegacyRobot = loaded && procedural && relaxedPose && parts >= 12;
+  const inView = diagnostics?.inView === true;
+  const validLegacyRobot = loaded && inView && procedural && relaxedPose && parts >= 12;
   const validExpressiveRobot =
-    loaded && expressive && relaxedPose && skinnedMeshes >= 1 && animations >= 8;
-  const validCustomHuman = loaded && vrm && relaxedPose && skinnedMeshes >= 1 && bones >= 10;
+    loaded && inView && expressive && relaxedPose && skinnedMeshes >= 1 && animations >= 8;
+  const validCustomHuman = loaded && inView && vrm && relaxedPose && skinnedMeshes >= 1 && bones >= 10;
 
   if (!validLegacyRobot && !validExpressiveRobot && !validCustomHuman) {
     throw new Error(
-      `Avatar smoke failed loaded=${loaded} expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+      `Avatar smoke failed loaded=${loaded} inView=${inView} expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
     );
   }
 
@@ -925,6 +970,20 @@ app.whenReady().then(async () => {
       });
       child.unref();
       return { ok: true, app: appInfo.label };
+    });
+
+    ipcMain.handle("companion:local-owner-action", async (_event, action: unknown, payload: unknown) => {
+      if (!currentLocalSettings.agent_enabled || currentLocalSettings.emergency_stop) {
+        throw new Error("Make the Executive Agent live before using voice device actions.");
+      }
+      if (typeof action !== "string" || !payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("Invalid local owner action request.");
+      }
+      const result = await executeLocalOwnerAction(action, payload as Record<string, unknown>);
+      if (result.outcome !== "success") {
+        throw new Error(result.errorMessage || "Local owner action failed.");
+      }
+      return result;
     });
 
     ipcMain.handle("companion:avatar-import-model", (_event, slot: unknown) =>

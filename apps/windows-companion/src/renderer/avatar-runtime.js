@@ -3,6 +3,13 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
 import godotRobotUrl from "./assets/GodotRobot.glb?url";
+import femaleExecutiveUrl from "./assets/avatars/Asian_F_1_Busi.vrm?url";
+import maleExecutiveUrl from "./assets/avatars/Asian_M_1_Busi.vrm?url";
+
+const BUILTIN_HUMAN_URLS = Object.freeze({
+  female: femaleExecutiveUrl,
+  male: maleExecutiveUrl,
+});
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -132,6 +139,7 @@ export class HumanAvatarRuntime {
     this.expressiveReturnTimer = null;
     this.expressiveFace = null;
     this.currentKey = "";
+    this.presentationMode = "desktop";
     this.baseScale = 1;
     this.ownerScale = 1;
     this.movement = 1;
@@ -674,6 +682,12 @@ export class HumanAvatarRuntime {
     await this.loadBuffer(decodeBase64(payload.base64), key, payload.info.original_name || "Custom avatar");
   }
 
+  async loadBuiltInHuman(presentation = "female") {
+    const keyName = presentation === "male" ? "male" : "female";
+    const url = BUILTIN_HUMAN_URLS[keyName];
+    await this.loadUrl(url, `builtin-human:${keyName}`, `${keyName === "female" ? "Female" : "Male"} Executive`);
+  }
+
   async loadBuffer(buffer, key, label) {
     const loader = new GLTFLoader();
     loader.register((parser) => new VRMLoaderPlugin(parser));
@@ -814,15 +828,29 @@ export class HumanAvatarRuntime {
     if (!this.modelRoot) return;
     const scale = this.baseScale * this.ownerScale;
     this.modelRoot.scale.setScalar(scale);
-    this.modelRoot.position.set(0, this.robot ? 0.12 : 0, 0);
-    if (!this.robot) {
-      this.modelRoot.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(this.modelRoot);
-      const center = new THREE.Vector3();
-      box.getCenter(center);
-      this.modelRoot.position.set(-center.x, -box.min.y - 1.22, -center.z);
-      if (this.expressive) this.modelRoot.userData.akGroundY = this.modelRoot.position.y;
+
+    if (this.robot) {
+      this.modelRoot.position.set(0, 0.12, 0);
+      return;
     }
+
+    // Rigged GLB/VRM assets arrive with different origins. Centering by the
+    // scaled world bounds keeps both dashboard preview and floating companion
+    // inside the same camera frustum instead of pushing the model below view.
+    this.modelRoot.position.set(0, 0, 0);
+    this.modelRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.modelRoot);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    const targetY = this.presentationMode === "dashboard" ? 0.78 : 0.72;
+    this.modelRoot.position.set(-center.x, targetY - center.y, -center.z);
+    this.modelRoot.updateMatrixWorld(true);
+    if (this.expressive) this.modelRoot.userData.akGroundY = this.modelRoot.position.y;
+  }
+
+  setPresentationMode(mode) {
+    this.presentationMode = mode === "dashboard" ? "dashboard" : "desktop";
+    this.applyScale();
   }
 
   setScale(percent) {
@@ -1058,6 +1086,25 @@ export class HumanAvatarRuntime {
   }
 
   diagnostics() {
+    let inView = false;
+    let boundsHeight = 0;
+    let boundsWidth = 0;
+    if (this.modelRoot) {
+      this.modelRoot.updateMatrixWorld(true);
+      this.camera.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(this.modelRoot);
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      boundsHeight = Number(size.y.toFixed(4));
+      boundsWidth = Number(size.x.toFixed(4));
+      const matrix = new THREE.Matrix4().multiplyMatrices(
+        this.camera.projectionMatrix,
+        this.camera.matrixWorldInverse,
+      );
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix);
+      inView = frustum.intersectsBox(box);
+    }
+
     return {
       ...this.lastDiagnostics,
       state: this.state,
@@ -1066,6 +1113,10 @@ export class HumanAvatarRuntime {
       expressive: this.expressive === true,
       animations: this.actions.size,
       relaxedPose: this.robot || this.expressive ? true : Boolean(this.modelRoot),
+      presentationMode: this.presentationMode,
+      inView,
+      boundsHeight,
+      boundsWidth,
     };
   }
 

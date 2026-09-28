@@ -156,6 +156,50 @@ async function executeFileDelete(payload: Record<string, unknown>): Promise<Acti
   };
 }
 
+const DIRECT_OWNER_ACTIONS = new Set([
+  "app.launch",
+  "clipboard.read",
+  "clipboard.write",
+  "file.read",
+]);
+
+export async function executeLocalOwnerAction(
+  action: string,
+  payload: Record<string, unknown> = {},
+): Promise<ActionExecutionResult> {
+  if (!DIRECT_OWNER_ACTIONS.has(action)) {
+    return {
+      outcome: "failed",
+      result: { supported: false, action_type: action },
+      verification: { verified: false, method: "owner_action_requires_governed_lease" },
+      errorMessage: `Action ${action} requires the governed server command/approval path.`,
+    };
+  }
+
+  try {
+    switch (action) {
+      case "app.launch":
+        return await executeAppLaunch(payload);
+      case "clipboard.read":
+        return await executeClipboardRead();
+      case "clipboard.write":
+        return await executeClipboardWrite(payload);
+      case "file.read":
+        return await executeFileRead(payload);
+      default:
+        throw new Error("Unsupported direct owner action.");
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Windows owner action failed.";
+    return {
+      outcome: "failed",
+      result: {},
+      verification: { verified: false, method: "runtime_error" },
+      errorMessage: message.slice(0, 1800),
+    };
+  }
+}
+
 export async function executeDeviceAction(event: DeviceCommandEvent): Promise<ActionExecutionResult> {
   const action = event.payload.action_type;
   if (!SUPPORTED_ACTIONS.has(action)) {
