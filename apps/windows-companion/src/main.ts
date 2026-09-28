@@ -80,6 +80,7 @@ let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
 let avatarMoveTimer: NodeJS.Timeout | null = null;
+let avatarPresenceEpoch = 0;
 let currentLocalSettings: LocalAgentSettings = { ...DEFAULT_LOCAL_SETTINGS };
 
 function isPaired(): boolean {
@@ -149,26 +150,47 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
 }
 
 async function destroyAvatarWindow(): Promise<void> {
+  avatarPresenceEpoch += 1;
+
+  if (avatarMoveTimer) {
+    clearInterval(avatarMoveTimer);
+    avatarMoveTimer = null;
+  }
+
   if (!avatarWindow || avatarWindow.isDestroyed()) {
     avatarWindow = null;
     return;
   }
+
   const target = avatarWindow;
   avatarWindow = null;
+
+  try { target.webContents.send("companion:avatar-motion", "idle"); } catch {}
   try { target.hide(); } catch {}
   try { target.destroy(); } catch {}
 }
 
-async function syncAvatarPresence(settings: LocalAgentSettings = currentLocalSettings): Promise<void> {
+async function syncAvatarPresence(
+  settings: LocalAgentSettings = currentLocalSettings,
+): Promise<void> {
   currentLocalSettings = settings;
+
   if (!avatarShouldBeVisible(settings)) {
     await destroyAvatarWindow();
     return;
   }
+
+  const expectedEpoch = ++avatarPresenceEpoch;
+
   if (!avatarWindow || avatarWindow.isDestroyed()) {
-    await loadAvatarWindow(settings);
+    await loadAvatarWindow(settings, expectedEpoch);
     return;
   }
+
+  if (expectedEpoch !== avatarPresenceEpoch || !avatarShouldBeVisible(currentLocalSettings)) {
+    return;
+  }
+
   avatarWindow.webContents.send("companion:local-settings", settings);
   if (!avatarWindow.isVisible()) avatarWindow.showInactive();
 }
@@ -284,8 +306,11 @@ function avatarBounds(position: AvatarPosition): Electron.Rectangle {
   return { x, y, width, height };
 }
 
-async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
-  avatarWindow = new BrowserWindow({
+async function loadAvatarWindow(
+  settings: LocalAgentSettings,
+  expectedEpoch = avatarPresenceEpoch,
+): Promise<void> {
+  const createdWindow = new BrowserWindow({
     ...avatarBounds(settings.avatar_position),
     show: false,
     frame: false,
@@ -309,16 +334,34 @@ async function loadAvatarWindow(settings: LocalAgentSettings): Promise<void> {
     },
   });
 
-  avatarWindow.setAlwaysOnTop(true, "floating");
-  avatarWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
-  avatarWindow.setIgnoreMouseEvents(true, { forward: true });
+  avatarWindow = createdWindow;
 
-  await avatarWindow.loadFile(rendererFile("avatar.html"));
-  if (!SMOKE_MODE && avatarShouldBeVisible(settings)) avatarWindow.showInactive();
+  createdWindow.setAlwaysOnTop(true, "floating");
+  createdWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
+  createdWindow.setIgnoreMouseEvents(true, { forward: true });
 
-  avatarWindow.on("closed", () => {
-    avatarWindow = null;
+  createdWindow.on("closed", () => {
+    if (avatarWindow === createdWindow) avatarWindow = null;
   });
+
+  await createdWindow.loadFile(rendererFile("avatar.html"));
+
+  if (SMOKE_MODE) return;
+
+  const stillCurrent =
+    avatarWindow === createdWindow &&
+    expectedEpoch === avatarPresenceEpoch &&
+    avatarShouldBeVisible(currentLocalSettings);
+
+  if (!stillCurrent) {
+    try { createdWindow.hide(); } catch {}
+    try { createdWindow.destroy(); } catch {}
+    if (avatarWindow === createdWindow) avatarWindow = null;
+    return;
+  }
+
+  createdWindow.webContents.send("companion:local-settings", currentLocalSettings);
+  createdWindow.showInactive();
 }
 
 function configureAvatarMicrophonePermission(): void {
@@ -570,18 +613,22 @@ async function runSmokeCheck(): Promise<void> {
   const loaded = diagnostics?.loaded === true;
   const vrm = diagnostics?.vrm === true;
   const procedural = diagnostics?.procedural === true;
+  const expressive = diagnostics?.expressive === true;
+  const animations = Number(diagnostics?.animations || 0);
   const relaxedPose = diagnostics?.relaxedPose === true;
-  const validRobot = loaded && procedural && relaxedPose && parts >= 12;
+  const validLegacyRobot = loaded && procedural && relaxedPose && parts >= 12;
+  const validExpressiveRobot =
+    loaded && expressive && relaxedPose && skinnedMeshes >= 1 && animations >= 8;
   const validCustomHuman = loaded && vrm && relaxedPose && skinnedMeshes >= 1 && bones >= 10;
 
-  if (!validRobot && !validCustomHuman) {
+  if (!validLegacyRobot && !validExpressiveRobot && !validCustomHuman) {
     throw new Error(
-      `Avatar smoke failed loaded=${loaded} procedural=${procedural} parts=${parts} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+      `Avatar smoke failed loaded=${loaded} expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} vrm=${vrm} relaxed=${relaxedPose} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
     );
   }
 
   console.log(
-    `AK_AVATAR_SMOKE=PASS procedural=${procedural} parts=${parts} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
+    `AK_AVATAR_SMOKE=PASS expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
   );
   console.log("AK_RUNTIME_SMOKE=PASS");
 }

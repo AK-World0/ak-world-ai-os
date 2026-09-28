@@ -1,4 +1,5 @@
 import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
+import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
 (() => {
   if (!window.akCompanion) return;
@@ -11,6 +12,39 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
   const q = (id) => document.getElementById(id);
   const navButtons = [...document.querySelectorAll(".nav-item")];
   const pages = [...document.querySelectorAll(".panel-page")];
+  const dashboardAgentCanvas = q("dashboard-agent-canvas");
+  const dashboardAgent = dashboardAgentCanvas
+    ? new HumanAvatarRuntime(dashboardAgentCanvas, null)
+    : null;
+  let dashboardAgentKey = "";
+
+  async function refreshDashboardAgent() {
+    if (!dashboardAgent) return;
+
+    const item =
+      selectedAvatar !== "custom"
+        ? avatarById(selectedAvatar)
+        : avatarById("ak_bot_blue");
+
+    const key = `${item.id}:${item.theme || "blue"}`;
+    if (dashboardAgentKey !== key) {
+      dashboardAgentKey = key;
+      try {
+        await dashboardAgent.loadProceduralRobot(
+          item.theme || "blue",
+          item.name || "AK Nova",
+        );
+      } catch {
+        dashboardAgentKey = "";
+        return;
+      }
+    }
+
+    dashboardAgent.setScale(72);
+    dashboardAgent.setMovement("subtle");
+    dashboardAgent.setPosture("sitting");
+    dashboardAgent.setState("attentive");
+  }
 
   const pageTitles = {
     overview: "Executive overview",
@@ -125,6 +159,7 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
   function renderAvatarSelection() {
     document.querySelectorAll(".avatar-card").forEach((item) => item.classList.toggle("selected", item.dataset.avatarId === selectedAvatar));
     q("hero-avatar").textContent = selectedAvatar === "custom" ? "Custom Avatar" : avatarById(selectedAvatar).name;
+    void refreshDashboardAgent();
   }
 
   function applyProfile(value) {
@@ -352,7 +387,9 @@ import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
     try {
       const next = await window.akCompanion.setAgentLive(false);
       applyLocal(next);
-      message("Executive Agent is fully offline. The desktop presence and microphone runtime are closed.");
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      await window.akCompanion.setAgentLive(false);
+      message("Executive Agent is offline. The floating desktop presence and microphone are closed.");
       setTimeout(() => message(""), 3200);
     } catch (error) { message(readableError(error), "error"); }
     finally { button.disabled = false; }

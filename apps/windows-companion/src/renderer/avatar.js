@@ -87,7 +87,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   const LABELS = {
     idle: "Ready",
     attentive: "Attentive",
-    listening: "Listening",
+    listening: "Ready",
     thinking: "Thinking",
     speaking: "Speaking",
     greeting: "Good to see you",
@@ -454,8 +454,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     greetedThisPresence = true;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
     const greeting = preferredLanguage === "en"
-      ? `Hello ${owner}. Good to see you. Your Executive Companion is live and ready. What would you like to work on first?`
-      : `Assalam o Alaikum ${owner}. Aap se mil kar acha laga. Aap ka Executive Companion live hai. Batayein, aaj hum kis kaam se shuru karein?`;
+      ? `Hello ${owner}. I'm ready. What would you like me to do?`
+      : `Assalam o Alaikum ${owner}. Main ready hoon. Batayein, kya karna hai?`;
     await refreshAvatar();
     human.setPosture("standing");
     await speakText(greeting, "greeting");
@@ -466,7 +466,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       }
     }, 2200);
     scheduleLife(10000);
-    void maybeStartupBriefing();
+
   }
 
   async function maybeStartupBriefing() {
@@ -503,10 +503,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   async function transcribe(blob) {
     const audio_base64 = await blobBase64(blob);
+    const measuredRate = Math.round(Number(audioContext?.sampleRate || 48000));
+    const allowedRates = new Set([8000, 12000, 16000, 24000, 48000]);
+    const sampleRate = allowedRates.has(measuredRate) ? measuredRate : 48000;
+
     let result = await window.akCompanion.voiceTranscribe({
       audio_base64,
       encoding: "WEBM_OPUS",
-      sample_rate_hertz: 0,
+      sample_rate_hertz: sampleRate,
       language_code: speechCode(preferredLanguage),
     });
 
@@ -515,7 +519,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       result = await window.akCompanion.voiceTranscribe({
         audio_base64,
         encoding: "WEBM_OPUS",
-        sample_rate_hertz: 0,
+        sample_rate_hertz: sampleRate,
         language_code: preferredLanguage === "en" ? "ur-IN" : "en-US",
       });
       text = String(result?.transcript || "").trim();
@@ -628,13 +632,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         return;
       }
 
-      human.status(`Heard: ${text.slice(0, 72)}`, "ready");
+      console.info("AK_VOICE_TRANSCRIPT", text.slice(0, 120));
+      human.status("", "ready");
       const addressed = hasWakeName(text);
       if (!conversationIsActive() && !addressed) {
-        human.status(
-          `Mic live · waiting for "${String(profile.wake_name || profile.assistant_name || "Astra")}"`,
-          "ready",
-        );
+        human.status("", "ready");
         setState("idle");
         return;
       }
@@ -712,7 +714,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     utteranceStartedAt = Date.now();
     lastLoudAt = Date.now();
     setState("listening");
-    human.status("Listening…", "ready");
+    human.status("", "ready");
   }
 
   function monitorVoice() {
@@ -764,7 +766,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (loud) lastLoudAt = Date.now();
     const elapsed = Date.now() - utteranceStartedAt;
     const silentFor = Date.now() - lastLoudAt;
-    if ((elapsed > 650 && silentFor > 950) || elapsed > 16_000) {
+    if ((elapsed > 520 && silentFor > 520) || elapsed > 14_000) {
       void finishUtterance();
     }
   }
@@ -818,10 +820,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       if (monitorTimer) clearInterval(monitorTimer);
       monitorTimer = setInterval(monitorVoice, 50);
       setState("idle");
-      human.status(
-        `Mic live · say "${String(profile.wake_name || profile.assistant_name || "Astra")}"`,
-        "ready",
-      );
+      human.status("", "ready");
     } catch (error) {
       human.status(`Microphone unavailable · ${safeError(error)}`, "warning");
       showBubble("Microphone permission is required for hands-free voice activation.", 6000);

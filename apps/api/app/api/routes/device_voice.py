@@ -272,7 +272,11 @@ def _relay(path: str, payload: dict[str, Any]) -> dict[str, Any]:
 
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     stamp = str(int(time.time()))
-    signature = hmac.new(_relay_secret(), stamp.encode() + b"." + raw, hashlib.sha256).hexdigest()
+    signature = hmac.new(
+        _relay_secret(),
+        stamp.encode() + b"." + raw,
+        hashlib.sha256,
+    ).hexdigest()
 
     response = httpx.post(
         base + path,
@@ -285,17 +289,42 @@ def _relay(path: str, payload: dict[str, Any]) -> dict[str, Any]:
         timeout=60.0,
     )
 
+    data: dict[str, Any] | None = None
     try:
-        data = response.json()
-    except Exception as exc:
-        raise RuntimeError("Speech relay returned invalid JSON") from exc
+        parsed = response.json()
+        if isinstance(parsed, dict):
+            data = parsed
+    except Exception:
+        data = None
 
     if response.status_code >= 400:
-        detail = str(data.get("detail") or "Speech relay request failed")
-        raise RuntimeError(detail[:500])
+        if data is not None:
+            detail = str(data.get("detail") or f"Speech relay request failed ({response.status_code})")
+            raise RuntimeError(detail[:500])
+        raise RuntimeError(
+            f"Speech relay request failed ({response.status_code}; non-JSON response)"
+        )
+
+    if data is None:
+        raise RuntimeError("Speech relay returned a non-JSON success response")
 
     return data
 
+
+_WEBM_OPUS_RATES = {8000, 12000, 16000, 24000, 48000}
+
+
+def _normalize_stt_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    normalized = dict(payload)
+    encoding = str(normalized.get("encoding") or "").strip().upper()
+    if encoding == "WEBM_OPUS":
+        try:
+            rate = int(normalized.get("sample_rate_hertz") or 0)
+        except (TypeError, ValueError):
+            rate = 0
+        if rate not in _WEBM_OPUS_RATES:
+            normalized["sample_rate_hertz"] = 48000
+    return normalized
 
 def _speech_code(language: Language) -> str:
     return LANGUAGE_CODES.get(language, "en-US")
@@ -303,36 +332,52 @@ def _speech_code(language: Language) -> str:
 
 def _default_voice_name(language: Language, gender: VoiceGender) -> str:
     voices: dict[tuple[str, str], str] = {
-        ("en", "female"): "en-US-Wavenet-F",
-        ("en", "male"): "en-US-Wavenet-D",
-        ("roman_ur", "female"): "ur-IN-Wavenet-A",
-        ("roman_ur", "male"): "ur-IN-Wavenet-B",
-        ("ur", "female"): "ur-IN-Wavenet-A",
-        ("ur", "male"): "ur-IN-Wavenet-B",
-        ("hi", "female"): "hi-IN-Wavenet-E",
-        ("hi", "male"): "hi-IN-Wavenet-F",
+        ("en", "female"): "en-US-Chirp3-HD-Aoede",
+        ("en", "male"): "en-US-Chirp3-HD-Achird",
+        ("roman_ur", "female"): "ur-IN-Chirp3-HD-Aoede",
+        ("roman_ur", "male"): "ur-IN-Chirp3-HD-Achird",
+        ("ur", "female"): "ur-IN-Chirp3-HD-Aoede",
+        ("ur", "male"): "ur-IN-Chirp3-HD-Achird",
+        ("hi", "female"): "hi-IN-Chirp3-HD-Aoede",
+        ("hi", "male"): "hi-IN-Chirp3-HD-Achird",
     }
     return voices.get((language, gender), "")
 
+
+_LEGACY_DEFAULT_VOICES = {
+    "en-US-Wavenet-F",
+    "en-US-Wavenet-D",
+    "ur-IN-Wavenet-A",
+    "ur-IN-Wavenet-B",
+    "hi-IN-Wavenet-E",
+    "hi-IN-Wavenet-F",
+}
 
 def _tts_payload(*, text: str, language: Language, profile: dict[str, Any]) -> dict[str, Any]:
     gender = str(profile.get("voice_gender") or "female")
     if gender not in {"female", "male"}:
         gender = "female"
+
     custom_name = str(profile.get("voice_name") or "").strip()
+    if custom_name in _LEGACY_DEFAULT_VOICES:
+        custom_name = ""
+
     voice_name = custom_name or _default_voice_name(language, gender)  # type: ignore[arg-type]
-    speaking_rate = float(profile.get("speaking_rate") or 1.0)
-    speaking_rate = min(1.35, max(0.75, speaking_rate))
 
     payload: dict[str, Any] = {
         "text": text,
         "language_code": _speech_code(language),
-        "speaking_rate": speaking_rate,
     }
+
     if voice_name:
         payload["voice_name"] = voice_name
-    return payload
 
+    if "Chirp3-HD" not in voice_name:
+        speaking_rate = float(profile.get("speaking_rate") or 1.0)
+        speaking_rate = min(1.35, max(0.75, speaking_rate))
+        payload["speaking_rate"] = speaking_rate
+
+    return payload
 
 def _safe_fallback(language: Language) -> str:
     return {
@@ -457,7 +502,7 @@ def transcribe(
     device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
 
     try:
-        result = _relay("/stt", payload.model_dump())
+        result = _relay("/stt", _normalize_stt_payload(payload.model_dump()))
     except Exception as exc:
         raise HTTPException(
             status_code=503,

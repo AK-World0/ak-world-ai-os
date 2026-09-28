@@ -7,7 +7,7 @@ export const AVATAR_CATALOG = [
     outfit: "pearl white + electric blue",
     kind: "robot",
     theme: "blue",
-    description: "Friendly premium mini companion inspired by modern personal assistant robots.",
+    description: "Rigged animated desktop companion with authored idle, walk, sit, stand and wave motion.",
   },
   {
     id: "ak_bot_exec",
@@ -17,7 +17,7 @@ export const AVATAR_CATALOG = [
     outfit: "pearl silver + royal blue",
     kind: "robot",
     theme: "executive",
-    description: "Professional CEO-side finish with subtle motion and polished metallic detail.",
+    description: "Rigged executive robot with authored skeletal motion and a polished blue/silver runtime theme.",
   },
   {
     id: "ak_bot_night",
@@ -27,7 +27,7 @@ export const AVATAR_CATALOG = [
     outfit: "midnight graphite + cyan",
     kind: "robot",
     theme: "night",
-    description: "Low-glare premium assistant for evening work and focused sessions.",
+    description: "Rigged low-glare companion using the same authored animation system for focus sessions.",
   },
 ];
 

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -123,6 +124,12 @@ export class HumanAvatarRuntime {
     this.modelRoot = null;
     this.vrm = null;
     this.robot = null;
+    this.expressive = false;
+    this.mixer = null;
+    this.actions = new Map();
+    this.activeAction = null;
+    this.expressiveReturnTimer = null;
+    this.expressiveFace = null;
     this.currentKey = "";
     this.baseScale = 1;
     this.ownerScale = 1;
@@ -174,6 +181,16 @@ export class HumanAvatarRuntime {
     }
     this.modelRoot = null;
     this.robot = null;
+    this.expressive = false;
+    if (this.expressiveReturnTimer) clearTimeout(this.expressiveReturnTimer);
+    this.expressiveReturnTimer = null;
+    if (this.mixer) {
+      try { this.mixer.stopAllAction(); } catch {}
+    }
+    this.mixer = null;
+    this.actions.clear();
+    this.activeAction = null;
+    this.expressiveFace = null;
     this.vrm = null;
     this.bones.clear();
     this.baseRot.clear();
@@ -347,221 +364,177 @@ export class HumanAvatarRuntime {
     return badge;
   }
 
+  expressiveColors(themeName = "blue") {
+    const theme = THEMES[themeName] || THEMES.blue;
+    return {
+      shell: new THREE.Color(theme.shell),
+      shell2: new THREE.Color(theme.shell2),
+      accent: new THREE.Color(theme.accent),
+      face: new THREE.Color(theme.face),
+      glow: new THREE.Color(theme.glow),
+    };
+  }
+
+  applyExpressiveTheme(root, themeName = "blue") {
+    const colors = this.expressiveColors(themeName);
+    root.traverse((node) => {
+      if (!node.isMesh && !node.isSkinnedMesh) return;
+      node.castShadow = false;
+      node.receiveShadow = false;
+
+      const source = Array.isArray(node.material) ? node.material : [node.material];
+      const mapped = source.map((material) => {
+        if (!material) return material;
+        const next = material.clone();
+
+        if (next.map) {
+          next.map.colorSpace = THREE.SRGBColorSpace;
+          next.map.needsUpdate = true;
+        }
+
+        if (next.color) {
+          const hsl = {};
+          next.color.getHSL(hsl);
+          const name = String(material.name || node.name || "").toLowerCase();
+
+          if (
+            name.includes("eye") ||
+            name.includes("face") ||
+            name.includes("black") ||
+            hsl.l < 0.18
+          ) {
+            next.color.copy(colors.face);
+          } else if (
+            name.includes("yellow") ||
+            name.includes("orange") ||
+            hsl.s > 0.48
+          ) {
+            next.color.copy(colors.accent);
+          } else if (hsl.l > 0.64) {
+            next.color.copy(colors.shell);
+          } else {
+            next.color.copy(colors.shell2);
+          }
+        }
+
+        if ("metalness" in next) next.metalness = Math.max(0.18, Number(next.metalness || 0));
+        if ("roughness" in next) next.roughness = Math.min(0.48, Math.max(0.22, Number(next.roughness || 0.36)));
+        next.needsUpdate = true;
+        return next;
+      });
+
+      node.material = Array.isArray(node.material) ? mapped : mapped[0];
+    });
+  }
+
+  playExpressiveAction(name, { once = false, returnTo = "Idle", fade = 0.18 } = {}) {
+    if (!this.expressive || !this.mixer) return false;
+    const next = this.actions.get(name);
+    if (!next) return false;
+
+    if (this.expressiveReturnTimer) clearTimeout(this.expressiveReturnTimer);
+    this.expressiveReturnTimer = null;
+
+    const previous = this.activeAction;
+    if (previous && previous !== next) {
+      try { previous.fadeOut(fade); } catch {}
+    }
+
+    try {
+      next.reset();
+      next.enabled = true;
+      next.setEffectiveWeight(1);
+      next.setEffectiveTimeScale(1);
+      next.clampWhenFinished = once;
+      next.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+      next.fadeIn(fade);
+      next.play();
+      this.activeAction = next;
+    } catch {
+      return false;
+    }
+
+    if (once) {
+      const ms = Math.max(500, Math.round((next.getClip()?.duration || 1.2) * 1000));
+      this.expressiveReturnTimer = setTimeout(() => {
+        const fallback =
+          this.posture === "sitting" ? "Sitting" :
+          returnTo || "Idle";
+        this.playExpressiveAction(fallback, { once: false, fade: 0.20 });
+      }, ms + 100);
+    }
+
+    return true;
+  }
+
   async loadProceduralRobot(themeName = "blue", label = "AK Nova") {
-    const key = `robot:${themeName}`;
+    const key = `expressive:${themeName}`;
     if (this.currentKey === key) return;
 
     this.status(`Loading ${label}…`);
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync(robotExpressiveUrl);
+    const root = gltf.scene;
+    if (!root) throw new Error("Rigged robot asset contains no renderable scene.");
+
     this.clearModel();
-
-    const theme = THEMES[themeName] || THEMES.blue;
-    const root = new THREE.Group();
-    root.name = "AKPremiumDesktopRobot";
-
-    const shellMat = mat(theme.shell, 0.17, 0.22);
-    const shell2Mat = mat(theme.shell2, 0.27, 0.24);
-    const accentMat = mat(theme.accent, 0.46, 0.18);
-    const faceMat = mat(theme.face, 0.72, 0.08);
-    const glowMat = emissiveMat(theme.glow);
-    const jointMat = mat(theme.joint, 0.56, 0.20);
-
-    const pelvis = mesh(
-      new THREE.SphereGeometry(0.39, 36, 26),
-      shell2Mat,
-      "Pelvis",
-    );
-    pelvis.scale.set(0.92, 0.60, 0.70);
-    pelvis.position.y = 0.31;
-    root.add(pelvis);
-
-    const body = mesh(
-      new THREE.SphereGeometry(0.55, 40, 30),
-      shellMat,
-      "Body",
-    );
-    body.scale.set(0.94, 0.84, 0.68);
-    body.position.y = 0.75;
-    root.add(body);
-
-    const chestAccent = mesh(
-      new THREE.SphereGeometry(0.49, 36, 26),
-      accentMat,
-      "ChestAccent",
-    );
-    chestAccent.scale.set(0.76, 0.45, 0.70);
-    chestAccent.position.set(0, 0.67, 0.27);
-    root.add(chestAccent);
-    root.add(this.createChestBadge(theme));
-
-    const sidePanelLeft = mesh(
-      new THREE.SphereGeometry(0.17, 24, 18),
-      shell2Mat,
-      "SidePanelLeft",
-    );
-    sidePanelLeft.scale.set(0.55, 1.25, 0.75);
-    sidePanelLeft.position.set(0.48, 0.72, 0);
-    root.add(sidePanelLeft);
-
-    const sidePanelRight = sidePanelLeft.clone();
-    sidePanelRight.name = "SidePanelRight";
-    sidePanelRight.position.x = -0.48;
-    root.add(sidePanelRight);
-
-    const neck = mesh(
-      new THREE.CylinderGeometry(0.115, 0.145, 0.17, 24),
-      jointMat,
-      "Neck",
-    );
-    neck.position.y = 1.21;
-    root.add(neck);
-
-    const headPivot = new THREE.Group();
-    headPivot.position.y = 1.54;
-    root.add(headPivot);
-
-    const head = mesh(
-      new THREE.SphereGeometry(0.59, 44, 32),
-      shellMat,
-      "Head",
-    );
-    head.scale.set(1.24, 0.82, 0.78);
-    headPivot.add(head);
-
-    const face = mesh(
-      new THREE.SphereGeometry(0.505, 44, 30),
-      faceMat,
-      "FacePanel",
-    );
-    face.scale.set(1.07, 0.65, 0.70);
-    face.position.z = 0.255;
-    headPivot.add(face);
-
-    const browGlow = mesh(
-      new THREE.CapsuleGeometry(0.018, 0.29, 4, 20),
-      glowMat,
-      "BrowGlow",
-    );
-    browGlow.rotation.z = Math.PI / 2;
-    browGlow.position.set(0, 0.245, 0.60);
-    browGlow.scale.x = 0.84;
-    headPivot.add(browGlow);
-
-    const eyeLeft = mesh(
-      new THREE.SphereGeometry(0.071, 22, 16),
-      glowMat,
-      "EyeLeft",
-    );
-    eyeLeft.scale.set(1.38, 0.58, 0.52);
-    eyeLeft.position.set(0.19, 0.085, 0.645);
-    headPivot.add(eyeLeft);
-
-    const eyeRight = eyeLeft.clone();
-    eyeRight.name = "EyeRight";
-    eyeRight.position.x = -0.19;
-    headPivot.add(eyeRight);
-
-    const mouth = mesh(
-      new THREE.CapsuleGeometry(0.022, 0.19, 4, 16),
-      glowMat,
-      "Mouth",
-    );
-    mouth.rotation.z = Math.PI / 2;
-    mouth.position.set(0, -0.145, 0.655);
-    headPivot.add(mouth);
-
-    const earLeft = mesh(
-      new THREE.CylinderGeometry(0.12, 0.12, 0.17, 24),
-      accentMat,
-      "EarLeft",
-    );
-    earLeft.rotation.z = Math.PI / 2;
-    earLeft.position.set(0.64, 0, 0);
-    headPivot.add(earLeft);
-
-    const earLeftInner = mesh(
-      new THREE.CylinderGeometry(0.065, 0.065, 0.184, 20),
-      glowMat,
-      "EarLeftInner",
-    );
-    earLeftInner.rotation.z = Math.PI / 2;
-    earLeftInner.position.set(0.645, 0, 0);
-    headPivot.add(earLeftInner);
-
-    const earRight = earLeft.clone();
-    earRight.name = "EarRight";
-    earRight.position.x = -0.64;
-    headPivot.add(earRight);
-
-    const earRightInner = earLeftInner.clone();
-    earRightInner.name = "EarRightInner";
-    earRightInner.position.x = -0.645;
-    headPivot.add(earRightInner);
-
-    const antenna = new THREE.Group();
-    antenna.position.set(0.26, 0.47, 0);
-    headPivot.add(antenna);
-
-    const antennaStem = mesh(
-      new THREE.CylinderGeometry(0.019, 0.024, 0.25, 14),
-      jointMat,
-      "AntennaStem",
-    );
-    antennaStem.rotation.z = -0.20;
-    antennaStem.position.y = 0.10;
-    antenna.add(antennaStem);
-
-    const antennaTip = mesh(
-      new THREE.SphereGeometry(0.055, 18, 14),
-      glowMat,
-      "AntennaTip",
-    );
-    antennaTip.position.set(0.025, 0.235, 0);
-    antenna.add(antennaTip);
-
-    const leftArm = this.createRobotArm("left", theme);
-    const rightArm = this.createRobotArm("right", theme);
-    root.add(leftArm.shoulder, rightArm.shoulder);
-
-    const leftLeg = this.createRobotLeg("left", theme);
-    const rightLeg = this.createRobotLeg("right", theme);
-    root.add(leftLeg.hip, rightLeg.hip);
-
+    this.expressive = true;
     this.modelRoot = root;
-    this.robot = {
-      root,
-      body,
-      pelvis,
-      headPivot,
-      eyeLeft,
-      eyeRight,
-      mouth,
-      antenna,
-      leftShoulder: leftArm.shoulder,
-      rightShoulder: rightArm.shoulder,
-      leftElbow: leftArm.lowerPivot,
-      rightElbow: rightArm.lowerPivot,
-      leftHip: leftLeg.hip,
-      rightHip: rightLeg.hip,
-      leftKnee: leftLeg.lowerPivot,
-      rightKnee: rightLeg.lowerPivot,
-    };
-
+    root.name = "AKRiggedExpressiveRobot";
+    this.applyExpressiveTheme(root, themeName);
     this.scene.add(root);
-    this.baseScale = 0.54;
-    this.posture = "standing";
-    this.postureAmount = 0;
+
+    let skinnedMeshes = 0;
+    let materials = 0;
+    let texturedMaterials = 0;
+
+    root.traverse((node) => {
+      if (node.isSkinnedMesh) skinnedMeshes += 1;
+      if (!node.isMesh && !node.isSkinnedMesh) return;
+
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of list) {
+        if (!material) continue;
+        materials += 1;
+        if (material.map) texturedMaterials += 1;
+      }
+
+      if (node.name === "Head_4" && node.morphTargetInfluences) {
+        this.expressiveFace = node;
+      }
+    });
+
+    this.mixer = new THREE.AnimationMixer(root);
+    this.actions.clear();
+
+    for (const clip of gltf.animations || []) {
+      const action = this.mixer.clipAction(clip);
+      this.actions.set(clip.name, action);
+    }
+
+    const required = ["Idle", "Walking", "Sitting", "Standing", "Wave"];
+    for (const name of required) {
+      if (!this.actions.has(name)) {
+        throw new Error(`Rigged robot is missing required animation: ${name}`);
+      }
+    }
+
+    this.fitModel();
     this.currentKey = key;
-    this.applyScale();
+    this.posture = "standing";
+    this.playExpressiveAction("Idle", { once: false, fade: 0 });
 
     this.lastDiagnostics = {
       loaded: true,
-      skinnedMeshes: 0,
-      materials: 10,
-      texturedMaterials: 1,
+      skinnedMeshes,
+      materials,
+      texturedMaterials,
       bones: 0,
       vrm: false,
-      procedural: true,
-      parts: 30,
+      procedural: false,
+      expressive: true,
+      animations: this.actions.size,
+      parts: 0,
     };
 
     this.status("", "ready");
@@ -686,6 +659,7 @@ export class HumanAvatarRuntime {
       const center = new THREE.Vector3();
       box.getCenter(center);
       this.modelRoot.position.set(-center.x, -box.min.y - 1.22, -center.z);
+      if (this.expressive) this.modelRoot.userData.akGroundY = this.modelRoot.position.y;
     }
   }
 
@@ -700,10 +674,35 @@ export class HumanAvatarRuntime {
 
   setState(next) {
     this.state = STATES.has(next) ? next : "idle";
+
+    if (this.expressive) {
+      if (this.state === "walking") {
+        this.playExpressiveAction("Walking");
+      } else if (this.state === "greeting") {
+        this.playExpressiveAction("Wave", { once: true });
+      } else if (this.state === "urgent") {
+        this.playExpressiveAction(this.actions.has("Running") ? "Running" : "Walking");
+      } else if (this.posture === "sitting") {
+        this.playExpressiveAction("Sitting");
+      } else {
+        this.playExpressiveAction("Idle");
+      }
+    }
   }
 
   setPosture(next) {
     this.posture = next === "sitting" ? "sitting" : "standing";
+
+    if (this.expressive) {
+      if (this.posture === "sitting") {
+        this.playExpressiveAction("Sitting");
+      } else {
+        this.playExpressiveAction("Standing", {
+          once: true,
+          returnTo: this.state === "walking" ? "Walking" : "Idle",
+        });
+      }
+    }
   }
 
   setSpeechLevel(level) {
@@ -851,6 +850,32 @@ export class HumanAvatarRuntime {
     r.antenna.rotation.z = Math.sin(t * 2.0) * 0.035;
   }
 
+  animateExpressive(t) {
+    if (!this.modelRoot || !this.expressive) return;
+
+    const sway = Math.sin(t * 0.68) * 0.010 * this.movement;
+    const breathe = Math.sin(t * 1.45) * 0.006 * this.movement;
+
+    if (this.state !== "walking" && this.state !== "urgent") {
+      this.modelRoot.rotation.z = sway;
+      const baseY = Number(this.modelRoot.userData.akGroundY ?? this.modelRoot.position.y);
+      this.modelRoot.userData.akGroundY = baseY;
+      this.modelRoot.position.y = baseY + breathe;
+    }
+
+    if (
+      this.expressiveFace?.morphTargetInfluences &&
+      this.state === "speaking"
+    ) {
+      const level = clamp(this.speechLevel, 0, 1);
+      const influences = this.expressiveFace.morphTargetInfluences;
+      if (influences.length > 2) {
+        influences[1] = level * 0.18;
+        influences[2] = Math.max(influences[2] || 0, level * 0.08);
+      }
+    }
+  }
+
   animateHuman(t) {
     if (!this.modelRoot || this.robot) return;
     if (this.vrm?.humanoid?.setNormalizedPose) {
@@ -876,7 +901,9 @@ export class HumanAvatarRuntime {
       state: this.state,
       currentKey: this.currentKey,
       hasModelRoot: Boolean(this.modelRoot),
-      relaxedPose: this.robot ? true : Boolean(this.modelRoot),
+      expressive: this.expressive === true,
+      animations: this.actions.size,
+      relaxedPose: this.robot || this.expressive ? true : Boolean(this.modelRoot),
     };
   }
 
@@ -893,7 +920,10 @@ export class HumanAvatarRuntime {
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = performance.now() / 1000;
     if (this.robot) this.animateRobot(t);
+    else if (this.expressive) this.animateExpressive(t);
     else this.animateHuman(t);
+
+    if (this.mixer) this.mixer.update(dt);
     if (this.vrm) this.vrm.update(dt);
     this.renderer.render(this.scene, this.camera);
   }

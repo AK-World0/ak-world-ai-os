@@ -529,3 +529,38 @@ body{
 .purpose-card{background:linear-gradient(145deg,#eaf4ff,#f2edff) !important;border-color:#cfe0ff !important}
 .button.primary,.button.live{border-radius:13px !important;padding:11px 16px !important;box-shadow:0 12px 28px rgba(45,99,218,.20) !important}
 @media(max-width:1000px){.app-shell{grid-template-columns:190px 1fr !important}.hero-card{grid-template-columns:1fr 210px !important}.workspace{padding:24px !important}.topbar{margin:-24px -24px 20px !important}}
+
+
+/* ==================================================================
+   V18 REAL DASHBOARD AGENT — same rigged model as floating companion
+   ================================================================== */
+.hero-visual{
+  min-height:280px !important;
+  position:relative !important;
+  overflow:visible !important;
+}
+.dashboard-agent-canvas{
+  position:absolute;
+  inset:-8px -8px -16px -8px;
+  width:calc(100% + 16px);
+  height:calc(100% + 24px);
+  display:block;
+  pointer-events:none;
+  z-index:5;
+  filter:drop-shadow(0 24px 24px rgba(34,75,160,.20));
+}
+.dashboard-agent-glow{
+  position:absolute;
+  left:50%;
+  bottom:20px;
+  width:150px;
+  height:28px;
+  transform:translateX(-50%);
+  border-radius:50%;
+  background:rgba(36,125,255,.22);
+  filter:blur(14px);
+  z-index:2;
+}
+.dashboard-bot,.dashboard-bot-shadow{
+  display:none !important;
+}
