@@ -20,8 +20,8 @@ declare global {
       voiceSynthesize(payload: unknown): Promise<any>;
       voiceTurn(payload: unknown): Promise<any>;
       voiceBriefing(): Promise<any>;
-      avatarImportModel(): Promise<any>;
-      avatarCustomPayload(): Promise<any>;
+      avatarImportModel(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
+      avatarCustomPayload(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
       onSnapshot(listener: (snapshot: any) => void): () => void;
       onAvatarMotion(listener: (state: string) => void): () => void;
       onLocalSettings(listener: (settings: any) => void): () => void;

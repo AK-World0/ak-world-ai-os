@@ -30,9 +30,10 @@ contextBridge.exposeInMainWorld("akCompanion", {
   localSettingsUpdate: (payload: unknown) =>
     ipcRenderer.invoke("companion:local-settings-update", payload),
 
-  avatarImportModel: () => ipcRenderer.invoke("companion:avatar-import-model"),
-  avatarCustomPayload: () =>
-    ipcRenderer.invoke("companion:avatar-custom-payload"),
+  avatarImportModel: (slot?: string) =>
+    ipcRenderer.invoke("companion:avatar-import-model", slot),
+  avatarCustomPayload: (slot?: string) =>
+    ipcRenderer.invoke("companion:avatar-custom-payload", slot),
 
   onSnapshot: (listener: (snapshot: unknown) => void): Unsubscribe => {
     const handler = (_event: unknown, snapshot: unknown) => listener(snapshot);

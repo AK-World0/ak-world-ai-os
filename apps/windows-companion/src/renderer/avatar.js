@@ -303,25 +303,41 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   async function refreshAvatar(force = false) {
     try {
       const desired = String(localSettings.active_avatar_id || "ak_bot_blue");
-      if (desired === "custom") {
-        const payload = await window.akCompanion.avatarCustomPayload();
-        if (payload?.info?.sha256) {
-          const key = `custom:${payload.info.sha256}`;
-          if (force || key !== loadedAvatarKey) {
-            await human.loadCustom(payload);
-            loadedAvatarKey = key;
-          }
+      const item = avatarById(desired);
+
+      if (item.slot) {
+        const payload = await window.akCompanion.avatarCustomPayload(item.slot);
+        if (!payload?.info?.sha256) {
+          human.status(
+            item.kind === "human"
+              ? `Import the ${item.presentation} executive avatar in the dashboard first.`
+              : "Import a rigged custom robot in the dashboard first.",
+            "warning",
+          );
           return;
         }
+
+        const key = `${item.slot}:${payload.info.sha256}`;
+        if (force || key !== loadedAvatarKey) {
+          await human.loadCustom(payload);
+          loadedAvatarKey = key;
+        }
+        return;
       }
-      const item = avatarById(desired);
-      const key = `robot:${item.id}`;
+
+      const key = `robot:${item.asset || "expressive"}:${item.id}`;
       if (!force && key === loadedAvatarKey) return;
-      await human.loadProceduralRobot(item.theme, item.name);
+
+      await human.loadRobotAsset(
+        item.asset || "expressive",
+        item.theme || "blue",
+        item.name,
+      );
       loadedAvatarKey = key;
+
       const diag = human.diagnostics();
-      if (!diag.loaded || !diag.procedural || Number(diag.parts || 0) < 12) {
-        throw new Error("Selected desktop robot failed runtime validation.");
+      if (!diag.loaded || diag.expressive !== true || Number(diag.animations || 0) < 1) {
+        throw new Error("Selected rigged robot failed runtime validation.");
       }
     } catch (error) {
       human.status(safeError(error), "warning");
@@ -869,7 +885,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   window.__akAvatarSmokeLoad = async () => {
     const item = avatarById("ak_bot_blue");
-    await human.loadProceduralRobot(item.theme, item.name);
+    await human.loadRobotAsset(
+      item.asset || "godot",
+      item.theme || "blue",
+      item.name,
+    );
     human.setScale(45);
     human.setMovement("normal");
     setState("greeting");

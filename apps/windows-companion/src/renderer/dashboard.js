@@ -18,32 +18,62 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     : null;
   let dashboardAgentKey = "";
 
+  function selectedAvatarItem() {
+    return avatarById(selectedAvatar);
+  }
+
+  function autoVoiceGender() {
+    return selectedAvatarItem().voice_gender === "female" ? "female" : "male";
+  }
+
+  async function selectedModelReady() {
+    const item = selectedAvatarItem();
+    if (!item.slot) return true;
+    try {
+      const payload = await window.akCompanion.avatarCustomPayload(item.slot);
+      return Boolean(payload?.info?.sha256);
+    } catch {
+      return false;
+    }
+  }
+
   async function refreshDashboardAgent() {
     if (!dashboardAgent) return;
+    const item = selectedAvatarItem();
 
-    const item =
-      selectedAvatar !== "custom"
-        ? avatarById(selectedAvatar)
-        : avatarById("ak_bot_blue");
+    try {
+      if (item.slot) {
+        const payload = await window.akCompanion.avatarCustomPayload(item.slot);
+        if (!payload?.info?.sha256) {
+          dashboardAgent.clearModel();
+          dashboardAgentKey = "";
+          return;
+        }
 
-    const key = `${item.id}:${item.theme || "blue"}`;
-    if (dashboardAgentKey !== key) {
-      dashboardAgentKey = key;
-      try {
-        await dashboardAgent.loadProceduralRobot(
-          item.theme || "blue",
-          item.name || "AK Nova",
-        );
-      } catch {
-        dashboardAgentKey = "";
-        return;
+        const key = `${item.slot}:${payload.info.sha256}`;
+        if (dashboardAgentKey !== key) {
+          await dashboardAgent.loadCustom(payload);
+          dashboardAgentKey = key;
+        }
+      } else {
+        const key = `${item.asset || "expressive"}:${item.id}`;
+        if (dashboardAgentKey !== key) {
+          await dashboardAgent.loadRobotAsset(
+            item.asset || "expressive",
+            item.theme || "blue",
+            item.name || "AK Nova",
+          );
+          dashboardAgentKey = key;
+        }
       }
-    }
 
-    dashboardAgent.setScale(72);
-    dashboardAgent.setMovement("subtle");
-    dashboardAgent.setPosture("sitting");
-    dashboardAgent.setState("attentive");
+      dashboardAgent.setScale(item.kind === "human" ? 82 : 68);
+      dashboardAgent.setMovement("subtle");
+      dashboardAgent.setPosture(item.kind === "human" ? "standing" : "sitting");
+      dashboardAgent.setState("attentive");
+    } catch {
+      dashboardAgentKey = "";
+    }
   }
 
   const pageTitles = {
@@ -122,43 +152,178 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   function robotClass(item) {
-    if (item.theme === "executive") return "robot-swatch executive";
-    if (item.theme === "night") return "robot-swatch night";
-    return "robot-swatch";
+    if (item.kind === "human" && item.presentation === "female") {
+      return "character-icon human female";
+    }
+    if (item.kind === "human" && item.presentation === "male") {
+      return "character-icon human male";
+    }
+    if (item.kind === "robot_custom") return "character-icon robot custom";
+    if (item.asset === "godot") return "character-icon robot nova";
+    return "character-icon robot expressive";
+  }
+
+  function syncQuickSetupFromFields() {
+    const qa = q("quick-agent-name");
+    const qo = q("quick-owner-name");
+    const ql = q("quick-language");
+    if (qa) qa.value = q("agent-name").value || "Astra";
+    if (qo) qo.value = q("owner-name").value || "Boss";
+    if (ql) ql.value = q("preferred-language").value || "roman_ur";
+  }
+
+  function applyAutoVoiceForSelection() {
+    const gender = autoVoiceGender();
+    setSelect("voice-gender", gender, gender);
+    q("voice-name").value = "";
+    q("overview-voice").textContent =
+      `${gender === "female" ? "Female" : "Male"} · Google Cloud HD`;
+  }
+
+  function wireQuickSetup() {
+    const qa = q("quick-agent-name");
+    const qo = q("quick-owner-name");
+    const ql = q("quick-language");
+
+    qa?.addEventListener("input", () => {
+      q("agent-name").value = qa.value;
+      q("wake-name").value = qa.value;
+      q("hero-agent-name").textContent = qa.value || "Executive Companion";
+    });
+    qo?.addEventListener("input", () => {
+      q("owner-name").value = qo.value;
+    });
+    ql?.addEventListener("change", () => {
+      setSelect("preferred-language", ql.value, "roman_ur");
+      q("hero-language").textContent = languageLabel(ql.value);
+    });
+  }
+
+  async function updateModelStatusBadges() {
+    for (const item of AVATAR_CATALOG.filter((entry) => entry.slot)) {
+      const badge = document.querySelector(`[data-model-status="${item.slot}"]`);
+      if (!badge) continue;
+      try {
+        const payload = await window.akCompanion.avatarCustomPayload(item.slot);
+        badge.textContent = payload?.info?.original_name
+          ? `READY · ${payload.info.original_name}`
+          : "MODEL REQUIRED";
+        badge.classList.toggle("ready", Boolean(payload?.info?.sha256));
+      } catch {
+        badge.textContent = "MODEL REQUIRED";
+        badge.classList.remove("ready");
+      }
+    }
+  }
+
+  function createCharacterCard(item) {
+    const shell = document.createElement("article");
+    shell.className = "character-choice";
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "avatar-card character-select";
+    button.dataset.avatarId = item.id;
+    button.innerHTML = `
+      <span class="${robotClass(item)}"><i></i></span>
+      <strong>${item.name}</strong>
+      <small>${item.category} · ${item.outfit}</small>
+      <em>${item.description || ""}</em>
+      ${item.slot
+        ? `<b class="model-status" data-model-status="${item.slot}">CHECKING…</b>`
+        : '<b class="model-status ready">READY</b>'}
+    `;
+
+    button.addEventListener("click", () => {
+      selectedAvatar = item.id;
+      renderAvatarSelection();
+    });
+    shell.appendChild(button);
+
+    if (item.slot) {
+      const importButton = document.createElement("button");
+      importButton.type = "button";
+      importButton.className = "avatar-import-mini";
+      importButton.textContent =
+        item.slot === "female" ? "Import female model" :
+        item.slot === "male" ? "Import male model" :
+        "Import custom robot";
+
+      importButton.addEventListener("click", async () => {
+        importButton.disabled = true;
+        try {
+          const next = await window.akCompanion.avatarImportModel(item.slot);
+          applyLocal(next);
+          selectedAvatar = item.id;
+          renderAvatarSelection();
+          await updateModelStatusBadges();
+          q("avatar-import-result").textContent = `${item.name} model imported securely.`;
+        } catch (error) {
+          q("avatar-import-result").textContent = readableError(error);
+        } finally {
+          importButton.disabled = false;
+        }
+      });
+      shell.appendChild(importButton);
+    }
+
+    return shell;
   }
 
   function renderAvatarCards() {
     const grid = q("avatar-grid");
     grid.textContent = "";
-    for (const item of AVATAR_CATALOG) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "avatar-card";
-      button.dataset.avatarId = item.id;
-      button.innerHTML = `<span class="${robotClass(item)}"></span><strong>${item.name}</strong><small>${item.category} · ${item.outfit}</small><em>${item.description || ""}</em>`;
-      button.addEventListener("click", () => {
-        selectedAvatar = item.id;
-        renderAvatarSelection();
-      });
-      grid.appendChild(button);
+
+    const setup = document.createElement("section");
+    setup.className = "character-setup";
+    setup.innerHTML = `
+      <div class="character-setup-head">
+        <div>
+          <p class="eyebrow">CHOOSE YOUR EXECUTIVE COMPANION</p>
+          <h3>Pick the person or robot first</h3>
+          <p>Choose the agent, its name, what it should call you, and the language. The selected identity is used everywhere.</p>
+        </div>
+        <span class="selection-rule">One identity · dashboard preview · desktop presence</span>
+      </div>
+      <div class="character-setup-fields">
+        <label><span>Agent name / wake name</span><input id="quick-agent-name" type="text" maxlength="60" placeholder="Astra"></label>
+        <label><span>What should I call you?</span><input id="quick-owner-name" type="text" maxlength="60" placeholder="Boss"></label>
+        <label><span>Language</span><select id="quick-language"><option value="roman_ur">Roman Urdu</option><option value="ur">Urdu</option><option value="en">English</option></select></label>
+      </div>
+    `;
+    grid.appendChild(setup);
+
+    const people = document.createElement("div");
+    people.className = "character-group-label";
+    people.innerHTML = "<strong>People</strong><span>Realistic rigged models only — no mannequin fallback</span>";
+    grid.appendChild(people);
+
+    for (const item of AVATAR_CATALOG.filter((entry) => entry.kind === "human")) {
+      grid.appendChild(createCharacterCard(item));
     }
 
-    const custom = document.createElement("button");
-    custom.type = "button";
-    custom.className = "avatar-card";
-    custom.dataset.avatarId = "custom";
-    custom.innerHTML = '<span class="robot-swatch executive"></span><strong>Custom licensed avatar</strong><small>Owner-imported VRM / GLB</small><em>Use only a properly rigged and licensed model.</em>';
-    custom.addEventListener("click", () => {
-      selectedAvatar = "custom";
-      renderAvatarSelection();
-    });
-    grid.appendChild(custom);
+    const robots = document.createElement("div");
+    robots.className = "character-group-label";
+    robots.innerHTML = "<strong>Robots</strong><span>Two distinct built-in rigs plus a custom premium robot slot</span>";
+    grid.appendChild(robots);
+
+    for (const item of AVATAR_CATALOG.filter((entry) => entry.kind !== "human")) {
+      grid.appendChild(createCharacterCard(item));
+    }
+
+    wireQuickSetup();
+    syncQuickSetupFromFields();
     renderAvatarSelection();
+    void updateModelStatusBadges();
   }
 
   function renderAvatarSelection() {
-    document.querySelectorAll(".avatar-card").forEach((item) => item.classList.toggle("selected", item.dataset.avatarId === selectedAvatar));
-    q("hero-avatar").textContent = selectedAvatar === "custom" ? "Custom Avatar" : avatarById(selectedAvatar).name;
+    document.querySelectorAll(".avatar-card").forEach((item) => {
+      item.classList.toggle("selected", item.dataset.avatarId === selectedAvatar);
+    });
+    q("hero-avatar").textContent = selectedAvatarItem().name;
+    applyAutoVoiceForSelection();
+    syncQuickSetupFromFields();
     void refreshDashboardAgent();
   }
 
@@ -183,6 +348,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("hero-role").textContent = roleLabel(profile.agent_role || "ai_ceo");
     q("hero-language").textContent = languageLabel(profile.preferred_language || "roman_ur");
     q("overview-voice").textContent = `${profile.voice_gender === "male" ? "Male" : "Female"} · ${Number(profile.speaking_rate || 1).toFixed(2)}×`;
+    q("wake-name").value = q("agent-name").value;
+    applyAutoVoiceForSelection();
+    syncQuickSetupFromFields();
   }
 
   function applyLocal(value) {
@@ -193,8 +361,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("avatar-scale").value = String(Math.max(20, Math.min(180, Number.isFinite(scale) ? scale : 45)));
     q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`;
     selectedAvatar = String(local.active_avatar_id || "ak_bot_blue");
-    if (selectedAvatar !== "custom" && !AVATAR_CATALOG.some((item) => item.id === selectedAvatar)) selectedAvatar = "ak_bot_blue";
+    if (!AVATAR_CATALOG.some((item) => item.id === selectedAvatar)) {
+      selectedAvatar = "ak_bot_blue";
+    }
     renderAvatarSelection();
+    syncQuickSetupFromFields();
 
     const live = local.agent_enabled === true && local.emergency_stop !== true;
     q("agent-live-pill").textContent = live ? "AGENT LIVE" : "AGENT OFFLINE";
@@ -290,19 +461,23 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   function cloudPayload() {
-    const currentCloudAvatar = CLOUD_AVATARS.has(String(profile?.avatar_id || "")) ? String(profile.avatar_id) : "executive_female_1";
-    const cloudAvatar = selectedAvatar === "custom" ? "custom" : currentCloudAvatar;
+    const currentCloudAvatar =
+      CLOUD_AVATARS.has(String(profile?.avatar_id || ""))
+        ? String(profile.avatar_id)
+        : "executive_female_1";
     const rate = Number(q("speaking-rate").value);
+    const agentName = q("agent-name").value.trim();
+
     return {
-      assistant_name: q("agent-name").value.trim(),
-      wake_name: q("wake-name").value.trim(),
+      assistant_name: agentName,
+      wake_name: agentName,
       preferred_language: q("preferred-language").value,
       use_company_brain: q("company-brain").checked,
-      avatar_id: cloudAvatar,
-      avatar_scale: Math.max(55, Math.min(180, Number(q("avatar-scale").value) || 70)),
+      avatar_id: currentCloudAvatar,
+      avatar_scale: Math.max(30, Math.min(180, Number(q("avatar-scale").value) || 45)),
       avatar_position: q("avatar-position").value,
-      voice_gender: q("voice-gender").value,
-      voice_name: q("voice-name").value.trim().slice(0, 120),
+      voice_gender: autoVoiceGender(),
+      voice_name: "",
       speaking_rate: Number.isFinite(rate) ? Math.max(0.75, Math.min(1.35, rate)) : 1.0,
       personality_style: q("personality-style").value,
       movement_level: q("movement-level").value,
@@ -316,9 +491,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   function validateIdentity() {
-    if (!q("agent-name").value.trim()) throw new Error("Agent name is required.");
-    if (!q("wake-name").value.trim()) throw new Error("Wake name is required.");
-    if (selectedAvatar === "custom" && !local?.custom_model) throw new Error("Import a custom VRM/GLB before selecting Custom Avatar.");
+    const agentName = q("agent-name").value.trim();
+    const ownerName = q("owner-name").value.trim();
+
+    if (!agentName) throw new Error("Choose a name for your Executive Companion.");
+    if (agentName.length < 2) throw new Error("Agent name must be at least 2 characters.");
+    if (!ownerName) throw new Error("Tell the agent what it should call you.");
+
+    q("wake-name").value = agentName;
   }
 
   async function saveCloudProfile() {
@@ -343,25 +523,47 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function makeLive() {
-    if (!snapshot?.paired) throw new Error("Pair this Windows PC before making the agent live.");
+    if (!snapshot?.paired) {
+      throw new Error("Pair this Windows PC before making the agent live.");
+    }
+
     validateIdentity();
-    const localNext = await window.akCompanion.localSettingsUpdate(localPayload({ agent_enabled: true, emergency_stop: false }));
+
+    if (!(await selectedModelReady())) {
+      const item = selectedAvatarItem();
+      throw new Error(
+        item.kind === "human"
+          ? `Import the realistic ${item.presentation} rigged avatar before making it live.`
+          : "Import the selected custom robot before making it live."
+      );
+    }
+
+    await saveCloudProfile();
+
+    const localNext = await window.akCompanion.localSettingsUpdate(
+      localPayload({ agent_enabled: true, emergency_stop: false })
+    );
     applyLocal(localNext);
+
     const liveState = await window.akCompanion.setAgentLive(true);
     applyLocal(liveState);
-    let cloudWarning = "";
-    try { await saveCloudProfile(); }
-    catch (error) { cloudWarning = readableError(error); }
-    if (cloudWarning) message(`Agent is live. Cloud profile needs attention: ${cloudWarning}`, "warning");
-    else message("Executive Agent is live. It will greet you and listen for its wake name.");
-    // Keep the Owner Control Center visible. The live agent appears beside it
-    // and continues running if the owner later closes the dashboard manually.
+
+    message(
+      "Executive Agent is live. Minimize or hide this dashboard to bring the same selected companion onto the desktop."
+    );
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
-  q("agent-name").addEventListener("input", () => { q("hero-agent-name").textContent = q("agent-name").value || "Executive Companion"; });
+  q("agent-name").addEventListener("input", () => {
+    q("hero-agent-name").textContent = q("agent-name").value || "Executive Companion";
+    q("wake-name").value = q("agent-name").value;
+    if (q("quick-agent-name")) q("quick-agent-name").value = q("agent-name").value;
+  });
   q("agent-role").addEventListener("change", () => { q("hero-role").textContent = roleLabel(q("agent-role").value); });
-  q("preferred-language").addEventListener("change", () => { q("hero-language").textContent = languageLabel(q("preferred-language").value); });
+  q("preferred-language").addEventListener("change", () => {
+    q("hero-language").textContent = languageLabel(q("preferred-language").value);
+    if (q("quick-language")) q("quick-language").value = q("preferred-language").value;
+  });
 
   q("save-all").addEventListener("click", async () => {
     const button = q("save-all");
@@ -419,6 +621,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       ? "Hello. Your Executive Companion cloud voice is working clearly."
       : "Assalam o Alaikum Boss. Aap ke Executive Companion ki real cloud voice test ho rahi hai.";
     try {
+      await saveCloudProfile();
       const data = await window.akCompanion.voiceSynthesize({ text, preferred_language: q("preferred-language").value });
       if (!data?.audio_base64) throw new Error("Voice service returned no audio.");
       const audio = new Audio(`data:audio/mpeg;base64,${data.audio_base64}`);
@@ -460,15 +663,18 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const button = q("import-avatar");
     button.disabled = true;
     try {
-      const next = await window.akCompanion.avatarImportModel();
+      const next = await window.akCompanion.avatarImportModel("robot");
       applyLocal(next);
-      if (next?.custom_model) {
-        selectedAvatar = "custom";
-        renderAvatarSelection();
-        q("avatar-import-result").textContent = `Imported ${next.custom_model.original_name}. Save settings to use it.`;
-      }
-    } catch (error) { q("avatar-import-result").textContent = readableError(error); }
-    finally { button.disabled = false; }
+      selectedAvatar = "ak_bot_custom";
+      renderAvatarSelection();
+      await updateModelStatusBadges();
+      q("avatar-import-result").textContent =
+        "Custom rigged robot imported. Select it and save settings.";
+    } catch (error) {
+      q("avatar-import-result").textContent = readableError(error);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   q("mic-muted").addEventListener("change", async () => {

@@ -1,0 +1,6 @@
+AK World Executive Companion V19 asset provenance
+Asset: 3DGodotRobot.glb
+Source: https://github.com/AGChow/3D-Godot-Robot-Platformer-Character.git
+Commit: fecf5b23e825cabedb9a6c9872d03ee57b5fdd61
+SHA-256: 8b98cd5d21899f361a7738bb4aabba9f2801c19fa66573eea960734c955f40f4
+License: CC0-1.0 (see GodotRobot.LICENSE)

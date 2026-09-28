@@ -145,8 +145,22 @@ function snapshot(): CompanionSnapshot {
   };
 }
 
+function dashboardOccupiesScreen(): boolean {
+  return Boolean(
+    mainWindow &&
+    !mainWindow.isDestroyed() &&
+    mainWindow.isVisible() &&
+    !mainWindow.isMinimized()
+  );
+}
+
 function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettings): boolean {
-  return isPaired() && settings.agent_enabled && !settings.emergency_stop;
+  return (
+    isPaired() &&
+    settings.agent_enabled &&
+    !settings.emergency_stop &&
+    !dashboardOccupiesScreen()
+  );
 }
 
 async function destroyAvatarWindow(): Promise<void> {
@@ -271,7 +285,7 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
     minHeight: 640,
     show: false,
     title: `${APP_NAME} — Owner Dashboard`,
-    backgroundColor: "#eef4ff",
+    backgroundColor: "#f5f8ff",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -281,6 +295,17 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
   });
 
   await mainWindow.loadFile(rendererFile("index.html"));
+
+  const resyncPresentation = () => {
+    setTimeout(() => void syncAvatarPresence(currentLocalSettings), 40);
+  };
+
+  mainWindow.on("show", resyncPresentation);
+  mainWindow.on("focus", resyncPresentation);
+  mainWindow.on("restore", resyncPresentation);
+  mainWindow.on("minimize", resyncPresentation);
+  mainWindow.on("hide", resyncPresentation);
+
   if (!SMOKE_MODE && showDashboard) {
     mainWindow.show();
     mainWindow.focus();
@@ -290,6 +315,7 @@ async function loadDashboardWindow(showDashboard = true): Promise<void> {
     if (!app.isQuitting && !SMOKE_MODE) {
       event.preventDefault();
       mainWindow?.hide();
+      resyncPresentation();
     }
   });
 }
@@ -446,9 +472,61 @@ async function animateAvatarRoam(deltaX: number, durationMs = 1100): Promise<boo
   return true;
 }
 
-async function importCustomAvatarModel(): Promise<LocalAgentSettings> {
+type AvatarModelSlot = "female" | "male" | "robot" | "custom";
+
+type AvatarModelMeta = {
+  original_name: string;
+  stored_file: string;
+  format: "vrm" | "glb";
+  size_bytes: number;
+  sha256: string;
+  imported_at: string;
+  slot: AvatarModelSlot;
+};
+
+function normalizeAvatarModelSlot(value: unknown): AvatarModelSlot {
+  return value === "female" || value === "male" || value === "robot"
+    ? value
+    : "custom";
+}
+
+function avatarSlotMetaPath(slot: AvatarModelSlot): string {
+  return path.join(customModelDirectory(), `slot-${slot}.json`);
+}
+
+async function readAvatarSlotMeta(slot: AvatarModelSlot): Promise<AvatarModelMeta | null> {
+  if (slot === "custom") {
+    const settings = await loadLocalSettings();
+    if (settings.custom_model) {
+      return { ...settings.custom_model, slot: "custom" };
+    }
+  }
+
+  try {
+    const raw = await readFile(avatarSlotMetaPath(slot), "utf8");
+    const parsed = JSON.parse(raw) as AvatarModelMeta;
+    if (
+      !parsed ||
+      parsed.slot !== slot ||
+      typeof parsed.stored_file !== "string" ||
+      typeof parsed.sha256 !== "string"
+    ) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function importCustomAvatarModel(slotValue?: unknown): Promise<LocalAgentSettings> {
+  const slot = normalizeAvatarModelSlot(slotValue);
+  const title =
+    slot === "female" ? "Import realistic female executive avatar" :
+    slot === "male" ? "Import realistic male executive avatar" :
+    slot === "robot" ? "Import custom rigged robot" :
+    "Import licensed rigged avatar";
+
   const picked = await dialog.showOpenDialog({
-    title: "Import a licensed rigged human avatar",
+    title,
     properties: ["openFile"],
     filters: [{ name: "Rigged avatar", extensions: ["vrm", "glb"] }],
   });
@@ -474,73 +552,100 @@ async function importCustomAvatarModel(): Promise<LocalAgentSettings> {
   const dir = customModelDirectory();
   await mkdir(dir, { recursive: true });
   const format: "vrm" | "glb" = extension === ".vrm" ? "vrm" : "glb";
-  const storedFile = `active-custom.${format}`;
+  const storedFile = `slot-${slot}.${format}`;
   const destination = path.join(dir, storedFile);
   await copyFile(source, destination);
 
   const bytes = await readFile(destination);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
 
+  const meta: AvatarModelMeta = {
+    original_name: path.basename(source),
+    stored_file: storedFile,
+    format,
+    size_bytes: bytes.length,
+    sha256,
+    imported_at: new Date().toISOString(),
+    slot,
+  };
+
+  await writeFile(
+    avatarSlotMetaPath(slot),
+    `${JSON.stringify(meta, null, 2)}
+`,
+    { encoding: "utf8", mode: 0o600 },
+  );
+
+  const oldFormat = format === "vrm" ? "glb" : "vrm";
+  await rm(path.join(dir, `slot-${slot}.${oldFormat}`), { force: true });
+
   const settings = await loadLocalSettings();
+  const activeAvatar =
+    slot === "female" ? "human_female" :
+    slot === "male" ? "human_male" :
+    slot === "robot" ? "ak_bot_custom" :
+    "custom";
+
   const next: LocalAgentSettings = {
     ...settings,
-    active_avatar_id: "custom",
-    custom_model: {
-      original_name: path.basename(source),
-      stored_file: storedFile,
-      format,
-      size_bytes: bytes.length,
-      sha256,
-      imported_at: new Date().toISOString(),
-    },
+    active_avatar_id: activeAvatar,
+    custom_model:
+      slot === "custom"
+        ? {
+            original_name: meta.original_name,
+            stored_file: meta.stored_file,
+            format: meta.format,
+            size_bytes: meta.size_bytes,
+            sha256: meta.sha256,
+            imported_at: meta.imported_at,
+          }
+        : settings.custom_model,
   };
 
   await saveLocalSettings(next);
   currentLocalSettings = next;
-
-  const old = format === "vrm" ? "glb" : "vrm";
-  await rm(path.join(dir, `active-custom.${old}`), { force: true });
-
   mainWindow?.webContents.send("companion:local-settings", next);
   avatarWindow?.webContents.send("companion:local-settings", next);
   await syncAvatarPresence(next);
   return next;
 }
 
-async function customAvatarPayload(): Promise<
-  | {
-      info: NonNullable<LocalAgentSettings["custom_model"]>;
-      base64: string;
-    }
+async function customAvatarPayload(slotValue?: unknown): Promise<
+  | { info: AvatarModelMeta; base64: string }
   | null
 > {
-  const settings = await loadLocalSettings();
-  const meta = settings.custom_model;
+  const slot = normalizeAvatarModelSlot(slotValue);
+  const meta = await readAvatarSlotMeta(slot);
   if (!meta) return null;
 
   const modelPath = path.join(customModelDirectory(), meta.stored_file);
   const bytes = await readFile(modelPath);
+
   if (bytes.length !== meta.size_bytes) {
-    throw new Error("Stored custom avatar failed size validation.");
+    throw new Error(`Stored ${slot} avatar failed size validation.`);
   }
 
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (sha256 !== meta.sha256) {
-    throw new Error("Stored custom avatar failed integrity validation.");
+    throw new Error(`Stored ${slot} avatar failed integrity validation.`);
   }
 
   return { info: meta, base64: bytes.toString("base64") };
 }
 
+
 function rebuildTrayMenu(): void {
   if (!tray) return;
-  const live = avatarShouldBeVisible();
+  const live =
+    currentLocalSettings.agent_enabled === true &&
+    currentLocalSettings.emergency_stop !== true;
   tray.setContextMenu(Menu.buildFromTemplate([
     {
       label: "Open Owner Dashboard",
       click: () => {
         mainWindow?.show();
         mainWindow?.focus();
+        void syncAvatarPresence(currentLocalSettings);
       },
     },
     {
@@ -822,17 +927,23 @@ app.whenReady().then(async () => {
       return { ok: true, app: appInfo.label };
     });
 
-    ipcMain.handle("companion:avatar-import-model", () => importCustomAvatarModel());
-    ipcMain.handle("companion:avatar-custom-payload", () => customAvatarPayload());
+    ipcMain.handle("companion:avatar-import-model", (_event, slot: unknown) =>
+      importCustomAvatarModel(slot),
+    );
+    ipcMain.handle("companion:avatar-custom-payload", (_event, slot: unknown) =>
+      customAvatarPayload(slot),
+    );
 
-    ipcMain.handle("companion:show", () => {
+    ipcMain.handle("companion:show", async () => {
       mainWindow?.show();
       mainWindow?.focus();
+      await syncAvatarPresence(currentLocalSettings);
       return true;
     });
 
-    ipcMain.handle("companion:hide-dashboard", () => {
+    ipcMain.handle("companion:hide-dashboard", async () => {
       mainWindow?.hide();
+      await syncAvatarPresence(currentLocalSettings);
       return true;
     });
 

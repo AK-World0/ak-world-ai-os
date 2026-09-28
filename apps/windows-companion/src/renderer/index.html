@@ -19,7 +19,7 @@
       <nav id="nav" class="nav-list">
         <button class="nav-item active" data-target="overview"><span class="nav-icon">01</span><span><strong>Overview</strong><small>Live state & daily brief</small></span></button>
         <button class="nav-item" data-target="identity"><span class="nav-icon">02</span><span><strong>Identity</strong><small>Name, wake word & owner</small></span></button>
-        <button class="nav-item" data-target="avatars"><span class="nav-icon">03</span><span><strong>Appearance</strong><small>Robot, size & position</small></span></button>
+        <button class="nav-item" data-target="avatars"><span class="nav-icon">03</span><span><strong>Companion</strong><small>Female, male, robot & presence</small></span></button>
         <button class="nav-item" data-target="voice"><span class="nav-icon">04</span><span><strong>Voice</strong><small>Language, speech & tests</small></span></button>
         <button class="nav-item" data-target="role"><span class="nav-icon">05</span><span><strong>Role</strong><small>CEO, PA & personality</small></span></button>
         <button class="nav-item" data-target="proactive"><span class="nav-icon">06</span><span><strong>Proactive</strong><small>Startup, alerts & quiet hours</small></span></button>
@@ -63,10 +63,10 @@
               <div class="chip-row">
                 <span id="hero-role" class="chip">AI CEO</span>
                 <span id="hero-language" class="chip">Roman Urdu</span>
-                <span id="hero-avatar" class="chip">AK Bot Blue</span>
+                <span id="hero-avatar" class="chip">AK Nova</span>
               </div>
               <div class="hero-actions">
-                <button class="button live" data-jump="avatars">Choose appearance</button>
+                <button class="button live" data-jump="avatars">Choose companion</button>
                 <button class="button ghost" data-jump="voice">Test voice</button>
               </div>
             </div>
@@ -91,7 +91,7 @@
 
         <div class="quick-steps">
           <div><b>1</b><span><strong>Set identity</strong><small>Owner name, agent name and wake word.</small></span></div>
-          <div><b>2</b><span><strong>Choose appearance</strong><small>Select the compact robot, size and side.</small></span></div>
+          <div><b>2</b><span><strong>Choose companion</strong><small>Select female, male or robot, then set language and names.</small></span></div>
           <div><b>3</b><span><strong>Configure voice</strong><small>Language, voice and speaking speed.</small></span></div>
           <div><b>4</b><span><strong>Make Live</strong><small>The desktop agent appears only after your approval.</small></span></div>
         </div>
@@ -114,18 +114,18 @@
         <div class="section-intro"><div><p class="eyebrow">IDENTITY & ACTIVATION</p><h2>Teach the companion who it works for</h2><p>The owner name is used in greetings. The wake name is the word that tells the companion a command is intended for it.</p></div><div class="purpose-card"><strong>How it works</strong><p>Normal room conversation is ignored unless the wake name is heard or an active conversation window is already open.</p></div></div>
         <article class="card form-card">
           <div class="form-grid three-even">
-            <label>Owner / boss name<input id="owner-name" type="text" maxlength="60" placeholder="Boss" /></label>
-            <label>Agent name<input id="agent-name" type="text" maxlength="60" placeholder="Imran" /></label>
-            <label>Wake name<input id="wake-name" type="text" maxlength="40" placeholder="Imran" /></label>
+            <label>What should the agent call you?<input id="owner-name" type="text" maxlength="60" placeholder="Boss" /></label>
+            <label>Agent name / wake name<input id="agent-name" type="text" maxlength="60" placeholder="Astra" /></label>
+            <input id="wake-name" type="hidden" value="Astra" />
           </div>
-          <p class="hint">Example: “Imran, calculator kholo.” The wake name and agent name can be the same.</p>
+          <p class="hint">Example: name the agent “Astra”, then say “Astra, calculator kholo.” The chosen agent name is also its wake name.</p>
         </article>
       </section>
 
       <section class="panel-page" data-page="avatars">
-        <div class="section-intro"><div><p class="eyebrow">APPEARANCE</p><h2>Choose the desktop presence</h2><p>Choose a polished compact desktop robot inspired by a premium personal assistant. Built-in agents support natural idle motion, greeting, walking, sitting and standing.</p></div><div class="purpose-card"><strong>Desktop behavior</strong><p>The live agent stays click-through, can move left/right, become smaller/larger, sit, stand and walk across the desktop without blocking your normal work.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">COMPANION SELECT</p><h2>Choose who works beside you</h2><p>Select a realistic female or male executive model, or choose a rigged robot. Humans never fall back to the rejected mannequin path.</p></div><div class="purpose-card"><strong>Single presence</strong><p>The selected companion previews inside the dashboard. When the dashboard is minimized or hidden, that same identity moves to the desktop.</p></div></div>
         <article class="card">
-          <div class="card-head"><div><h3>Robot gallery</h3><p>Pick a style, then set size and screen side.</p></div><button id="import-avatar" class="button ghost">Import licensed VRM / GLB</button></div>
+          <div class="card-head"><div><h3>Character selection</h3><p>Pick the companion first, then save. Female and male slots accept quality rigged GLB/VRM models.</p></div><button id="import-avatar" class="button ghost">Import custom robot</button></div>
           <div id="avatar-grid" class="avatar-grid"></div>
           <div class="form-grid three-even avatar-controls">
             <label>Desktop size <strong id="avatar-scale-value">45%</strong><input id="avatar-scale" type="range" min="20" max="180" step="5" value="45" /></label>
@@ -133,7 +133,7 @@
             <label>Body expressiveness<select id="movement-level"><option value="subtle">Subtle</option><option value="normal">Natural</option><option value="expressive">Expressive</option></select></label>
           </div>
           <p id="avatar-import-result" class="hint">20% is tiny. 45% is the recommended desktop-companion size. You can still enlarge it manually.</p>
-          <div class="license-note">AK Bot styles are generated locally from application geometry and do not depend on an external human-avatar texture. Imported VRM/GLB files remain owner-controlled.</div>
+          <div class="license-note">Built-in robot assets are bundled with their license/provenance. Imported female, male and custom robot GLB/VRM files remain owner-controlled on this Windows device.</div>
         </article>
       </section>
 

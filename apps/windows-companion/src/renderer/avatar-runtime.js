@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
+import godotRobotUrl from "./assets/GodotRobot.glb?url";
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -427,6 +428,40 @@ export class HumanAvatarRuntime {
     });
   }
 
+  semanticActionName(semantic) {
+    const candidates = {
+      idle: ["idle", "iddle", "default", "stand"],
+      walk: ["walking", "walk", "move"],
+      run: ["running", "run"],
+      sit: ["sitting", "sit", "crouch", "duck"],
+      stand: ["standing", "stand", "idle"],
+      wave: ["wave", "hello", "greet"],
+    }[semantic] || [semantic];
+
+    const names = [...this.actions.keys()];
+    for (const wanted of candidates) {
+      const exact = names.find((name) => String(name).toLowerCase() === wanted);
+      if (exact) return exact;
+    }
+    for (const wanted of candidates) {
+      const partial = names.find((name) =>
+        String(name).toLowerCase().includes(wanted)
+      );
+      if (partial) return partial;
+    }
+    return names[0] || "";
+  }
+
+  playSemanticAction(
+    semantic,
+    { once = false, returnSemantic = "idle", fade = 0.18 } = {},
+  ) {
+    const name = this.semanticActionName(semantic);
+    if (!name) return false;
+    const returnTo = this.semanticActionName(returnSemantic) || name;
+    return this.playExpressiveAction(name, { once, returnTo, fade });
+  }
+
   playExpressiveAction(name, { once = false, returnTo = "Idle", fade = 0.18 } = {}) {
     if (!this.expressive || !this.mixer) return false;
     const next = this.actions.get(name);
@@ -458,16 +493,99 @@ export class HumanAvatarRuntime {
       const ms = Math.max(500, Math.round((next.getClip()?.duration || 1.2) * 1000));
       this.expressiveReturnTimer = setTimeout(() => {
         const fallback =
-          this.posture === "sitting" ? "Sitting" :
-          returnTo || "Idle";
-        this.playExpressiveAction(fallback, { once: false, fade: 0.20 });
+          this.posture === "sitting"
+            ? (this.semanticActionName("sit") || returnTo)
+            : (returnTo || this.semanticActionName("idle"));
+        if (fallback) {
+          this.playExpressiveAction(fallback, { once: false, fade: 0.20 });
+        }
       }, ms + 100);
     }
 
     return true;
   }
 
-  async loadProceduralRobot(themeName = "blue", label = "AK Nova") {
+  async loadGenericAnimatedRobot(
+    url,
+    assetKey,
+    themeName = "blue",
+    label = "AK Nova",
+  ) {
+    const key = `rigged:${assetKey}:${themeName}`;
+    if (this.currentKey === key) return;
+
+    this.status(`Loading ${label}…`);
+    const loader = new GLTFLoader();
+    const gltf = await loader.loadAsync(url);
+    const root = gltf.scene;
+    if (!root) throw new Error("Rigged robot asset contains no renderable scene.");
+
+    this.clearModel();
+    this.expressive = true;
+    this.modelRoot = root;
+    root.name = `AKRiggedRobot:${assetKey}`;
+    this.applyExpressiveTheme(root, themeName);
+    this.scene.add(root);
+
+    let skinnedMeshes = 0;
+    let materials = 0;
+    let texturedMaterials = 0;
+
+    root.traverse((node) => {
+      if (node.isSkinnedMesh) skinnedMeshes += 1;
+      if (!node.isMesh && !node.isSkinnedMesh) return;
+      const list = Array.isArray(node.material) ? node.material : [node.material];
+      for (const material of list) {
+        if (!material) continue;
+        materials += 1;
+        if (material.map) texturedMaterials += 1;
+      }
+    });
+
+    this.mixer = new THREE.AnimationMixer(root);
+    this.actions.clear();
+    for (const clip of gltf.animations || []) {
+      this.actions.set(clip.name, this.mixer.clipAction(clip));
+    }
+
+    if (!this.actions.size) {
+      throw new Error("Rigged robot asset contains no animation clips.");
+    }
+
+    this.fitModel();
+    this.currentKey = key;
+    this.posture = "standing";
+    this.playSemanticAction("idle", { fade: 0 });
+
+    this.lastDiagnostics = {
+      loaded: true,
+      skinnedMeshes,
+      materials,
+      texturedMaterials,
+      bones: 0,
+      vrm: false,
+      procedural: false,
+      expressive: true,
+      animations: this.actions.size,
+      parts: 0,
+      assetKey,
+    };
+    this.status("", "ready");
+  }
+
+  async loadRobotAsset(assetKey = "expressive", themeName = "blue", label = "AK Nova") {
+    if (assetKey === "godot") {
+      return this.loadGenericAnimatedRobot(
+        godotRobotUrl,
+        "godot",
+        themeName,
+        label,
+      );
+    }
+    return this.loadProceduralRobot(themeName, label);
+  }
+
+  async loadProceduralRobot(themeName = "blue", label = "AK Expressive") {
     const key = `expressive:${themeName}`;
     if (this.currentKey === key) return;
 
@@ -522,7 +640,7 @@ export class HumanAvatarRuntime {
     this.fitModel();
     this.currentKey = key;
     this.posture = "standing";
-    this.playExpressiveAction("Idle", { once: false, fade: 0 });
+    this.playSemanticAction("idle", { once: false, fade: 0 });
 
     this.lastDiagnostics = {
       loaded: true,
@@ -624,7 +742,51 @@ export class HumanAvatarRuntime {
         const node = this.vrm.humanoid.getNormalizedBoneNode(name);
         if (node) this.registerBone(name, node);
       }
+    } else {
+      const aliases = {
+        hips: ["hips", "pelvis"],
+        spine: ["spine", "spine0"],
+        chest: ["spine1", "chest"],
+        upperChest: ["spine2", "upperchest"],
+        neck: ["neck"],
+        head: ["head"],
+        leftShoulder: ["leftshoulder", "shoulder_l", "lshoulder"],
+        rightShoulder: ["rightshoulder", "shoulder_r", "rshoulder"],
+        leftUpperArm: ["leftarm", "leftupperarm", "upperarm_l", "lupperarm"],
+        rightUpperArm: ["rightarm", "rightupperarm", "upperarm_r", "rupperarm"],
+        leftLowerArm: ["leftforearm", "leftlowerarm", "lowerarm_l", "lforearm"],
+        rightLowerArm: ["rightforearm", "rightlowerarm", "lowerarm_r", "rforearm"],
+        leftHand: ["lefthand", "hand_l", "lhand"],
+        rightHand: ["righthand", "hand_r", "rhand"],
+        leftUpperLeg: ["leftupleg", "leftupperleg", "thigh_l", "lthigh"],
+        rightUpperLeg: ["rightupleg", "rightupperleg", "thigh_r", "rthigh"],
+        leftLowerLeg: ["leftleg", "leftlowerleg", "calf_l", "lcalf"],
+        rightLowerLeg: ["rightleg", "rightlowerleg", "calf_r", "rcalf"],
+        leftFoot: ["leftfoot", "foot_l", "lfoot"],
+        rightFoot: ["rightfoot", "foot_r", "rfoot"],
+      };
+
+      const bonesByName = [];
+      this.modelRoot?.traverse((node) => {
+        if (node.isBone) {
+          const normalized = String(node.name || "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, "");
+          bonesByName.push([normalized, node]);
+        }
+      });
+
+      for (const [canonical, wanted] of Object.entries(aliases)) {
+        const match = bonesByName.find(([normalized]) =>
+          wanted.some((alias) => {
+            const clean = alias.replace(/[^a-z0-9]/g, "");
+            return normalized === clean || normalized.endsWith(clean);
+          })
+        );
+        if (match) this.registerBone(canonical, match[1]);
+      }
     }
+
     this.modelRoot?.traverse((node) => {
       if (node.isMesh && node.morphTargetDictionary && node.morphTargetInfluences) this.morphMeshes.push(node);
     });
@@ -677,15 +839,15 @@ export class HumanAvatarRuntime {
 
     if (this.expressive) {
       if (this.state === "walking") {
-        this.playExpressiveAction("Walking");
+        this.playSemanticAction("walk");
       } else if (this.state === "greeting") {
-        this.playExpressiveAction("Wave", { once: true });
+        this.playSemanticAction("wave", { once: true, returnSemantic: "idle" });
       } else if (this.state === "urgent") {
-        this.playExpressiveAction(this.actions.has("Running") ? "Running" : "Walking");
+        this.playSemanticAction("run");
       } else if (this.posture === "sitting") {
-        this.playExpressiveAction("Sitting");
+        this.playSemanticAction("sit");
       } else {
-        this.playExpressiveAction("Idle");
+        this.playSemanticAction("idle");
       }
     }
   }
@@ -695,11 +857,11 @@ export class HumanAvatarRuntime {
 
     if (this.expressive) {
       if (this.posture === "sitting") {
-        this.playExpressiveAction("Sitting");
+        this.playSemanticAction("sit");
       } else {
-        this.playExpressiveAction("Standing", {
+        this.playSemanticAction("stand", {
           once: true,
-          returnTo: this.state === "walking" ? "Walking" : "Idle",
+          returnSemantic: this.state === "walking" ? "walk" : "idle",
         });
       }
     }
