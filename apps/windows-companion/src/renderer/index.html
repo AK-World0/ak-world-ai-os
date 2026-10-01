@@ -54,65 +54,43 @@
       <div id="global-message" class="message hidden"></div>
 
       <section class="panel-page active" data-page="overview">
-        <div class="hero-grid">
-          <article class="hero-card premium-card">
-            <div class="hero-copy">
-              <span class="hero-kicker">YOUR EXECUTIVE COMPANION</span>
-              <h2 id="hero-agent-name">Executive Companion</h2>
-              <p>A governed desktop companion that can listen after its wake name, speak naturally, surface business context, and perform approved Windows actions.</p>
-              <div class="chip-row">
-                <span id="hero-role" class="chip">AI CEO</span>
-                <span id="hero-language" class="chip">Roman Urdu</span>
-                <span id="hero-avatar" class="chip">AK Nova</span>
-              </div>
-              <div class="hero-character-pick" aria-label="Quick companion selection">
-                <button type="button" data-quick-avatar="human_female"><span>Female</span><small>natural female voice</small></button>
-                <button type="button" data-quick-avatar="human_male"><span>Male</span><small>natural male voice</small></button>
-                <button type="button" data-quick-avatar="ak_bot_blue"><span>Robot</span><small>compact desktop agent</small></button>
-              </div>
-              <div class="hero-actions">
-                <button class="button live" data-jump="avatars">Choose companion</button>
-                <button class="button ghost" data-jump="voice">Test voice</button>
-              </div>
+        <section class="os-banner" aria-label="Executive Operating System">
+          <div class="os-banner-copy">
+            <span class="os-eyebrow"><span class="os-pulse"></span> AK WORLD / EXECUTIVE OS</span>
+            <h2>One companion.<br/><span>Your entire business.</span></h2>
+            <p>Speak naturally. Coordinate specialist agents, follow through on approved work, and stay in control from one calm command center.</p>
+            <div class="os-banner-actions"><button class="button primary" data-jump="avatars">Choose companion <span aria-hidden="true">↗</span></button><button class="button ghost" data-jump="voice">Set up natural voice</button></div>
+            <div class="os-banner-meta"><span><i></i> Permission-first actions</span><span><i></i> Company Brain connected when enabled</span></div>
+          </div>
+          <div class="os-art" aria-hidden="true"><div class="os-art-orbit orbit-outer"></div><div class="os-art-orbit orbit-inner"></div><div class="os-bot"><span class="bot-ant"></span><span class="bot-head"><i class="bot-visor"><b class="bot-eye left"></b><b class="bot-eye right"></b><b class="bot-smile"></b></i></span><span class="bot-ear bot-ear-left"></span><span class="bot-ear bot-ear-right"></span><span class="bot-neck"></span><span class="bot-body"><i class="bot-core"></i></span><span class="bot-arm bot-arm-left"></span><span class="bot-arm bot-arm-right"></span><span class="bot-foot bot-foot-left"></span><span class="bot-foot bot-foot-right"></span></div><span class="orbit-spark star-one">✦</span><span class="orbit-spark star-two">✧</span></div>
+        </section>
+
+        <div class="os-layout">
+          <section class="os-network" aria-label="Companion operating architecture">
+            <header class="os-network-heading"><div><span class="os-small-label">CONTROL SYSTEM / 01</span><h3>Executive command center</h3><p>Real integrations and governed actions, not a decorative chatbot.</p></div><span class="os-network-mark">AK<span>✦</span></span></header>
+            <div class="os-pill-tabs"><button data-jump="role">Topics &amp; instructions</button><button data-jump="workforce">Actions &amp; agents</button><button data-jump="governance">Guardrails</button></div>
+            <div class="os-feature-grid">
+              <button class="os-feature" data-jump="brain"><span class="os-feature-symbol">◎</span><small>INTELLIGENCE</small><strong>Company Brain</strong><em>Context and memory</em><span class="os-feature-line"></span></button>
+              <button class="os-feature" data-jump="workforce"><span class="os-feature-symbol">⟡</span><small>ORCHESTRATION</small><strong>Agent workforce</strong><em>Route &amp; follow through</em><span class="os-feature-line"></span></button>
+              <button class="os-feature" data-jump="governance"><span class="os-feature-symbol">◇</span><small>OWNER CONTROL</small><strong>Approvals &amp; audit</strong><em>Safe delegated work</em><span class="os-feature-line"></span></button>
             </div>
-            <div class="hero-visual" aria-hidden="true">
-              <canvas id="dashboard-agent-canvas" class="dashboard-agent-canvas"></canvas>
-              <div class="dashboard-agent-glow"></div>
-              <div class="signal-ring ring-a"></div>
-              <div class="signal-ring ring-b"></div>
+            <div class="os-connector"><span></span><b>ONE OWNER-FACING COMPANION</b><span></span></div>
+            <div class="os-routes">
+              <button data-jump="voice"><span class="route-icon">◉</span><span><strong>Natural voice</strong><small>Google Cloud speech</small></span><i>↗</i></button>
+              <button data-jump="devices"><span class="route-icon">▣</span><span><strong>Windows actions</strong><small>Approved desktop control</small></span><i>↗</i></button>
+              <button data-jump="workforce"><span class="route-icon">✧</span><span><strong>Specialist agents</strong><small>Business OS workflows</small></span><i>↗</i></button>
+              <button data-jump="privacy"><span class="route-icon">◈</span><span><strong>Privacy controls</strong><small>Mic, pause &amp; offline</small></span><i>↗</i></button>
             </div>
-          </article>
+            <div class="os-connections"><small>OPERATING LAYER</small><div><span>Company context</span><span>Windows device</span><span>Notifications</span><span>Approved tasks</span></div></div>
+          </section>
 
-          <article class="status-card premium-card">
-            <div class="section-mini-head"><span>SYSTEM STATUS</span><strong>Live health</strong></div>
-            <div class="status-grid">
-              <div><span>Cloud</span><strong id="overview-cloud">—</strong></div>
-              <div><span>Device</span><strong id="overview-device">—</strong></div>
-              <div><span>Voice</span><strong id="overview-voice">—</strong></div>
-              <div><span>Safety</span><strong id="overview-safety">Approval governed</strong></div>
-            </div>
-          </article>
+          <aside class="os-insights" aria-label="Companion and system status">
+            <article class="os-agent-card"><div class="os-card-top"><span>YOUR COMPANION</span><b>✦ PERSONALIZE</b></div><h3 id="hero-agent-name">Executive Companion</h3><p>Choose an identity, then make it live when you're ready.</p><div class="os-profile-meta"><span id="hero-role" class="chip">AI CEO</span><span id="hero-language" class="chip">Roman Urdu</span><span id="hero-avatar" class="chip">AK Nova</span></div><div class="os-character-choice"><button data-quick-avatar="human_female" type="button"><span>♀</span> Female</button><button data-quick-avatar="human_male" type="button"><span>♂</span> Male</button><button data-quick-avatar="ak_bot_blue" type="button"><span>✦</span> Robot</button></div><button class="os-link" data-jump="avatars">Open character studio <span>↗</span></button></article>
+            <article class="os-health-card"><div class="os-card-top"><span>SYSTEM HEALTH</span><b class="os-live-dot"></b></div><div class="os-health-row"><span>Cloud connection</span><strong id="overview-cloud">Checking…</strong></div><div class="os-health-row"><span>Windows device</span><strong id="overview-device">—</strong></div><div class="os-health-row"><span>Google Cloud voice</span><strong id="overview-voice">—</strong></div><div class="os-health-row"><span>Action policy</span><strong id="overview-safety">Approval governed</strong></div></article>
+            <article class="os-metrics-card"><div class="os-card-top"><span>TODAY AT A GLANCE</span><button id="refresh-briefing" class="os-refresh">Refresh ↻</button></div><div class="os-metrics"><div><strong id="metric-meetings">—</strong><span>Meetings</span></div><div><strong id="metric-unread">—</strong><span>Unread</span></div><div><strong id="metric-jobs">—</strong><span>Jobs</span></div><div><strong id="metric-approvals">—</strong><span>Approvals</span></div></div></article>
+          </aside>
         </div>
-
-        <div class="quick-steps">
-          <div><b>1</b><span><strong>Set identity</strong><small>Owner name, agent name and wake word.</small></span></div>
-          <div><b>2</b><span><strong>Choose companion</strong><small>Select female, male or robot, then set language and names.</small></span></div>
-          <div><b>3</b><span><strong>Configure voice</strong><small>Language, voice and speaking speed.</small></span></div>
-          <div><b>4</b><span><strong>Make Live</strong><small>The desktop agent appears only after your approval.</small></span></div>
-        </div>
-
-        <div class="metric-grid">
-          <article class="metric"><span>Next 24h meetings</span><strong id="metric-meetings">—</strong><small>Calendar mirror</small></article>
-          <article class="metric"><span>Unread threads</span><strong id="metric-unread">—</strong><small>Important messages</small></article>
-          <article class="metric"><span>Pending jobs</span><strong id="metric-jobs">—</strong><small>Business OS work</small></article>
-          <article class="metric"><span>Approvals waiting</span><strong id="metric-approvals">—</strong><small>Governed actions</small></article>
-        </div>
-
-        <article class="card briefing-card">
-          <div class="card-head"><div><p class="eyebrow">EXECUTIVE BRIEF</p><h3>What your companion knows right now</h3></div><button id="refresh-briefing" class="button ghost">Refresh briefing</button></div>
-          <p id="briefing-text" class="briefing">Connect the device to load real mirrored meetings, messages, jobs and approvals.</p>
-          <div id="briefing-items" class="briefing-items"></div>
-        </article>
+        <article class="os-brief"><div class="os-brief-title"><span class="os-small-label">EXECUTIVE BRIEF / LIVE DATA</span><h3>What matters next</h3></div><p id="briefing-text" class="briefing">Connect this device to load real meetings, work and approvals.</p><div id="briefing-items" class="briefing-items"></div></article>
       </section>
 
       <section class="panel-page" data-page="identity">
@@ -147,7 +125,7 @@
         <article class="card form-card">
           <div class="form-grid three-even">
             <label>Voice presentation<select id="voice-gender"><option value="female">Female</option><option value="male">Male</option></select></label>
-            <label>Speaking speed<select id="speaking-rate"><option value="0.85">Calm</option><option value="1.0">Natural</option><option value="1.15">Fast</option><option value="1.3">Very fast</option></select></label>
+            <label>Speaking speed<select id="speaking-rate"><option value="0.85">Calm</option><option value="1.0">Natural</option><option value="0.92">Natural / calm</option><option value="1.15">Fast</option><option value="1.3">Very fast</option></select></label>
             <label>Default language<select id="preferred-language"><option value="roman_ur">Roman Urdu</option><option value="en">English</option><option value="ur">Urdu</option><option value="hi">Hindi</option><option value="zh">Chinese</option></select></label>
             <label class="span-2">Optional provider voice name<input id="voice-name" type="text" maxlength="120" placeholder="Leave blank for automatic voice" /></label>
           </div>
@@ -166,10 +144,10 @@
       </section>
 
       <section class="panel-page" data-page="proactive">
-        <div class="section-intro"><div><p class="eyebrow">PROACTIVE ASSISTANCE</p><h2>Decide when the companion may speak first</h2><p>Startup briefing and important event speech can be enabled separately. Quiet hours suppress proactive speech.</p></div><div class="purpose-card"><strong>Useful, not noisy</strong><p>The agent should surface meaningful meetings, messages, jobs and approvals—not random chatter.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">PROACTIVE ASSISTANCE</p><h2>Decide when the companion may speak first</h2><p>Unsolicited speaking is disabled while wake-first behavior is under physical acceptance. Important notifications remain visible.</p></div><div class="purpose-card"><strong>Useful, not noisy</strong><p>The agent should surface meaningful meetings, messages, jobs and approvals—not random chatter.</p></div></div>
         <article class="card"><div class="toggle-grid">
-          <label class="toggle-row"><span><strong>Startup briefing</strong><small>Greet the owner and summarize useful work context once per day.</small></span><input id="startup-briefing" type="checkbox" /></label>
-          <label class="toggle-row"><span><strong>Speak important notifications</strong><small>When live, speak important realtime notifications as well as showing them.</small></span><input id="proactive-speech" type="checkbox" /></label>
+          <label class="toggle-row"><span><strong>Startup briefing</strong><small>Greet the owner and summarize useful work context once per day.</small></span><input id="startup-briefing" type="checkbox" disabled /></label>
+          <label class="toggle-row"><span><strong>Speak important notifications</strong><small>When live, speak important realtime notifications as well as showing them.</small></span><input id="proactive-speech" type="checkbox" disabled /></label>
           <label class="toggle-row"><span><strong>Quiet hours</strong><small>Suppress proactive speech during the selected period.</small></span><input id="quiet-hours-enabled" type="checkbox" /></label>
         </div><div class="form-grid"><label>Quiet hours start<input id="quiet-hours-start" type="time" value="22:00" /></label><label>Quiet hours end<input id="quiet-hours-end" type="time" value="07:00" /></label></div></article>
       </section>

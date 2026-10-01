@@ -6,11 +6,10 @@ export const AVATAR_CATALOG = [
     presentation: "female",
     outfit: "professional business",
     kind: "human",
-    builtIn: "female",
     slot: "female",
     voice_gender: "female",
     theme: "blue",
-    description: "Built-in textured and rigged business avatar. You can replace it with your own licensed female GLB/VRM at any time.",
+    description: "Female requires an approved, fully textured and rigged GLB/VRM. The rejected white starter model is not offered.",
   },
   {
     id: "human_male",
@@ -19,11 +18,10 @@ export const AVATAR_CATALOG = [
     presentation: "male",
     outfit: "professional business",
     kind: "human",
-    builtIn: "male",
     slot: "male",
     voice_gender: "male",
     theme: "executive",
-    description: "Built-in textured and rigged business avatar. You can replace it with your own licensed male GLB/VRM at any time.",
+    description: "Male requires an approved, fully textured and rigged GLB/VRM. The rejected white starter model is not offered.",
   },
   {
     id: "ak_bot_blue",
@@ -39,7 +37,7 @@ export const AVATAR_CATALOG = [
   },
   {
     id: "ak_bot_exec",
-    name: "AK Expressive",
+    name: "Legacy Expressive (not final art)",
     category: "Rigged Robot",
     presentation: "neutral",
     outfit: "executive assistant",
@@ -47,7 +45,7 @@ export const AVATAR_CATALOG = [
     asset: "expressive",
     voice_gender: "male",
     theme: "executive",
-    description: "CC0 expressive robot with authored idle, walk, sit, stand and wave animation clips.",
+    description: "Legacy diagnostic rig only; not presented as the final premium visual.",
   },
   {
     id: "ak_bot_custom",

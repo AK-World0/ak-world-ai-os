@@ -3,13 +3,6 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
 import godotRobotUrl from "./assets/GodotRobot.glb?url";
-import femaleExecutiveUrl from "./assets/avatars/Asian_F_1_Busi.vrm?url";
-import maleExecutiveUrl from "./assets/avatars/Asian_M_1_Busi.vrm?url";
-
-const BUILTIN_HUMAN_URLS = Object.freeze({
-  female: femaleExecutiveUrl,
-  male: maleExecutiveUrl,
-});
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -680,12 +673,6 @@ export class HumanAvatarRuntime {
     if (this.currentKey === key) return;
     this.status("Loading custom rigged avatar…");
     await this.loadBuffer(decodeBase64(payload.base64), key, payload.info.original_name || "Custom avatar");
-  }
-
-  async loadBuiltInHuman(presentation = "female") {
-    const keyName = presentation === "male" ? "male" : "female";
-    const url = BUILTIN_HUMAN_URLS[keyName];
-    await this.loadUrl(url, `builtin-human:${keyName}`, `${keyName === "female" ? "Female" : "Male"} Executive`);
   }
 
   async loadBuffer(buffer, key, label) {

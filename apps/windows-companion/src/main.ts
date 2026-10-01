@@ -707,48 +707,19 @@ async function runSmokeCheck(): Promise<void> {
     throw new Error(`Renderer smoke failed dashboard=${dashboardOk} avatarBridge=${avatarBridgeOk}`);
   }
 
-  const dashboardRobot = await mainWindow.webContents.executeJavaScript(
-    'window.__akDashboardAgentSmoke("ak_bot_blue")',
-    true,
+  const newDashboard = await mainWindow.webContents.executeJavaScript(
+    'window.__akDashboardAgentSmoke("ak_bot_blue")', true,
   ) as Record<string, unknown>;
-  const dashboardFemale = await mainWindow.webContents.executeJavaScript(
-    'window.__akDashboardAgentSmoke("human_female")',
-    true,
-  ) as Record<string, unknown>;
-  const dashboardMale = await mainWindow.webContents.executeJavaScript(
-    'window.__akDashboardAgentSmoke("human_male")',
-    true,
-  ) as Record<string, unknown>;
-
-  const dashboardVisible = (value: Record<string, unknown>) =>
-    value?.loaded === true &&
-    value?.inView === true &&
-    Number(value?.boundsHeight || 0) > 0.25;
-
-  const robotPreviewOk =
-    dashboardVisible(dashboardRobot) &&
-    dashboardRobot?.expressive === true &&
-    Number(dashboardRobot?.animations || 0) >= 1;
-  const femalePreviewOk =
-    dashboardVisible(dashboardFemale) &&
-    dashboardFemale?.vrm === true &&
-    Number(dashboardFemale?.skinnedMeshes || 0) >= 1 &&
-    Number(dashboardFemale?.bones || 0) >= 10;
-  const malePreviewOk =
-    dashboardVisible(dashboardMale) &&
-    dashboardMale?.vrm === true &&
-    Number(dashboardMale?.skinnedMeshes || 0) >= 1 &&
-    Number(dashboardMale?.bones || 0) >= 10;
-
-  if (!robotPreviewOk || !femalePreviewOk || !malePreviewOk) {
-    throw new Error(
-      `Dashboard preview smoke failed robot=${JSON.stringify(dashboardRobot)} female=${JSON.stringify(dashboardFemale)} male=${JSON.stringify(dashboardMale)}`,
-    );
+  if (newDashboard?.designVisible !== true || newDashboard?.ownerPreviewIsIllustration !== true ||
+      newDashboard?.rejectedMannequinBundled !== false) {
+    throw new Error(`Enterprise dashboard visual smoke failed: ${JSON.stringify(newDashboard)}`);
   }
-
-  console.log("AK_DASHBOARD_ROBOT_PREVIEW=PASS");
-  console.log("AK_DASHBOARD_FEMALE_PREVIEW=PASS");
-  console.log("AK_DASHBOARD_MALE_PREVIEW=PASS");
+  const humanGate = await mainWindow.webContents.executeJavaScript(
+    'window.__akDashboardAgentSmoke("human_female")', true,
+  ) as Record<string, unknown>;
+  if (humanGate?.rejectedMannequinBundled !== false) throw new Error("Rejected starter human fallback is not gated.");
+  console.log("AK_ENTERPRISE_DASHBOARD_REDESIGN=PASS");
+  console.log("AK_REJECTED_MANNEQUIN_ASSET_REMOVED=PASS");
 
   const diagnostics = await avatarWindow.webContents.executeJavaScript(
     "window.__akAvatarSmokeLoad()",

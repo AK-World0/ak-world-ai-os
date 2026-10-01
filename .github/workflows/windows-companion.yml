@@ -32,52 +32,6 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Download and verify licensed starter avatars
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          AK_AVATAR_ASSET_TAG: companion-avatar-assets-v1
-        run: |
-          $ErrorActionPreference = "Stop"
-          $dir = "apps/windows-companion/src/renderer/assets/avatars"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-
-          gh release download $env:AK_AVATAR_ASSET_TAG `
-            --repo $env:GITHUB_REPOSITORY `
-            --dir $dir `
-            --pattern "*.vrm" `
-            --clobber
-
-          $items = @(
-            "Asian_F_1_Busi.vrm|0b386d1837de13045efa2a0749e961bb9bdb4e4467cc9cc3a2f445dbcb652bf3"
-            "White_F_1_Busi.vrm|6f7f6997f688ea99a7a0dc6da1f129e89e89bc943f4ab7b7138c39c47798815b"
-            "Asian_M_1_Busi.vrm|cf5c8848d89034a9d1c4734484c699b8d71f7e3afa43311cb98b1f21ee98644a"
-            "White_M_1_Busi.vrm|56b0a94a20bb8f5eeb8a5ed14ebc0380a1e887257fe1ee412f3974ad3bd1e365"
-            "Black_F_1_Casual.vrm|9b349d7e5dc430a1b54d38cb67e153d92330ac732657f3369b89c51ea94cee2f"
-            "Hispanic_M_1_Casual.vrm|2250a1a9ba0c93bfeff70646a871bde4b11780b9f47f09164148156b8c475713"
-          )
-
-          foreach ($entry in $items) {
-            $parts = $entry.Split("|", 2)
-            $file = $parts[0]
-            $expectedSha = $parts[1]
-            $target = Join-Path $dir $file
-
-            if (-not (Test-Path $target)) {
-              throw "Avatar release asset missing: $file"
-            }
-            if ((Get-Item $target).Length -lt 500000) {
-              throw "Avatar release asset invalid: $file"
-            }
-
-            $actual = (Get-FileHash -Algorithm SHA256 $target).Hash.ToLowerInvariant()
-            if ($actual -ne $expectedSha) {
-              throw "Avatar SHA mismatch: $file"
-            }
-          }
-
-          Write-Host "AVATAR_RELEASE_DOWNLOAD_AND_SHA_VERIFY=PASS count=$($items.Count)"
-
       - name: Install dependencies
         run: npm ci
 

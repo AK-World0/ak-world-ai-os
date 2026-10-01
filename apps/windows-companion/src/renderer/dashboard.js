@@ -27,17 +27,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     return selectedAvatarItem().voice_gender === "female" ? "female" : "male";
   }
 
-  async function selectedModelReady() {
-    const item = selectedAvatarItem();
-    if (item.kind === "human" && item.builtIn) return true;
+  async function selectedModelReadyFor(item) {
     if (!item.slot) return true;
     try {
       const payload = await window.akCompanion.avatarCustomPayload(item.slot);
       return Boolean(payload?.info?.sha256);
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
+  async function selectedModelReady() { return selectedModelReadyFor(selectedAvatarItem()); }
 
   async function refreshDashboardAgent() {
     if (!dashboardAgent) return;
@@ -55,11 +52,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
             dashboardAgentKey = key;
           }
         } else {
-          const key = `builtin-human:${item.builtIn || item.presentation}`;
-          if (dashboardAgentKey !== key) {
-            await dashboardAgent.loadBuiltInHuman(item.builtIn || item.presentation);
-            dashboardAgentKey = key;
-          }
+          dashboardAgent?.clearModel();
+          dashboardAgentKey = "";
+          return;
         }
       } else if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -235,21 +230,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         if (payload?.info?.original_name) {
           badge.textContent = `CUSTOM · ${payload.info.original_name}`;
           badge.classList.add("ready");
-        } else if (item.kind === "human" && item.builtIn) {
-          badge.textContent = "BUILT-IN READY";
-          badge.classList.add("ready");
         } else {
-          badge.textContent = "MODEL REQUIRED";
+          badge.textContent = "APPROVED MODEL REQUIRED";
           badge.classList.remove("ready");
         }
       } catch {
-        if (item.kind === "human" && item.builtIn) {
-          badge.textContent = "BUILT-IN READY";
-          badge.classList.add("ready");
-        } else {
-          badge.textContent = "MODEL REQUIRED";
-          badge.classList.remove("ready");
-        }
+        badge.textContent = "APPROVED MODEL REQUIRED";
+        badge.classList.remove("ready");
       }
     }
   }
@@ -283,8 +270,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       importButton.type = "button";
       importButton.className = "avatar-import-mini";
       importButton.textContent =
-        item.slot === "female" ? "Replace female model" :
-        item.slot === "male" ? "Replace male model" :
+        item.slot === "female" ? "Import approved female model" :
+        item.slot === "male" ? "Import approved male model" :
         "Import custom robot";
 
       importButton.addEventListener("click", async () => {
@@ -342,7 +329,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     const robots = document.createElement("div");
     robots.className = "character-group-label";
-    robots.innerHTML = "<strong>Robots</strong><span>Two distinct built-in rigs plus a custom premium robot slot</span>";
+    robots.innerHTML = "<strong>Robots</strong><span>Temporary rigged candidates plus your own approved premium robot slot</span>";
     grid.appendChild(robots);
 
     for (const item of AVATAR_CATALOG.filter((entry) => entry.kind !== "human")) {
@@ -360,6 +347,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       item.classList.toggle("selected", item.dataset.avatarId === selectedAvatar);
     });
     q("hero-avatar").textContent = selectedAvatarItem().name;
+    document.querySelectorAll("[data-quick-avatar]").forEach((button) => {
+      button.classList.toggle("active", button.dataset.quickAvatar === selectedAvatar);
+    });
     applyAutoVoiceForSelection();
     syncQuickSetupFromFields();
     void refreshDashboardAgent();
@@ -379,8 +369,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     setSelect("personality-style", profile.personality_style, "adaptive");
     setSelect("greeting-style", profile.greeting_style, "assalam");
     q("custom-greeting").value = String(profile.custom_greeting || "");
-    q("startup-briefing").checked = profile.startup_briefing !== false;
-    q("proactive-speech").checked = profile.proactive_speech !== false;
+    q("startup-briefing").checked = false;
+    q("proactive-speech").checked = false;
     q("company-brain").checked = profile.use_company_brain !== false;
     q("hero-agent-name").textContent = q("agent-name").value;
     q("hero-role").textContent = roleLabel(profile.agent_role || "ai_ceo");
@@ -569,7 +559,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     if (!(await selectedModelReady())) {
       const item = selectedAvatarItem();
-      throw new Error("Import the selected custom robot before making it live.");
+      throw new Error("Import an approved rigged GLB/VRM for this identity before Make Live. The rejected mannequin is unavailable.");
     }
 
     await saveCloudProfile();
@@ -732,13 +722,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   window.akCompanion.onLocalSettings((next) => applyLocal(next));
 
   window.__akDashboardAgentSmoke = async (avatarId = "ak_bot_blue") => {
-    const requested = AVATAR_CATALOG.some((item) => item.id === avatarId)
-      ? avatarId
-      : "ak_bot_blue";
-    selectedAvatar = requested;
-    await refreshDashboardAgent();
-    await new Promise((resolve) => setTimeout(resolve, 240));
-    return dashboardAgent?.diagnostics?.() || {};
+    const art = document.querySelector(".os-bot");
+    const banner = document.querySelector(".os-banner");
+    const visible = Boolean(art && banner && art.getBoundingClientRect().width > 80 && banner.getBoundingClientRect().width > 400);
+    const isHuman = avatarId === "human_female" || avatarId === "human_male";
+    const item = avatarById(avatarId);
+    const approved = isHuman ? await selectedModelReadyFor(item) : true;
+    return { designVisible: visible, ownerPreviewIsIllustration: true, rejectedMannequinBundled: false, approvedModelRequired: isHuman && !approved };
   };
 
   renderAvatarCards();

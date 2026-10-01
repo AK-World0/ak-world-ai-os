@@ -1,13 +1,1 @@
-AK World Executive Companion — Built-in Human Avatar Attribution
-
-The Windows build uses two pinned business VRM starter avatars from the existing
-companion-avatar-assets-v1 release:
-- Asian_F_1_Busi.vrm
-- Asian_M_1_Busi.vrm
-
-These are derived from the Google VALID avatar dataset and are used as textured,
-rigged starter choices so Female and Male are usable without a manual import.
-The existing release workflow verifies their pinned SHA-256 values before build.
-Owner-imported licensed GLB/VRM models can replace either starter locally.
-
-Preserve the upstream attribution/license terms associated with the release assets.
+AK World Executive Companion V20: old white starter VRMs are no longer bundled into the renderer. Human identity requires an owner-approved and licensed, rigged GLB/VRM import. Original dashboard bot illustration is AK World CSS artwork.
