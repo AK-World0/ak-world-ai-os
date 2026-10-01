@@ -21,6 +21,8 @@ declare global {
       voiceSynthesize(payload: unknown): Promise<any>;
       voiceTurn(payload: unknown): Promise<any>;
       voiceBriefing(): Promise<any>;
+      reportVoiceDiagnostic(code: string): Promise<boolean>;
+      voiceDiagnostics(): Promise<Array<{ code: string; at: string }>>;
       avatarImportModel(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
       avatarCustomPayload(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
       onSnapshot(listener: (snapshot: any) => void): () => void;

@@ -721,6 +721,14 @@ async function runSmokeCheck(): Promise<void> {
   console.log("AK_ENTERPRISE_DASHBOARD_REDESIGN=PASS");
   console.log("AK_REJECTED_MANNEQUIN_ASSET_REMOVED=PASS");
 
+  const voiceGate = await avatarWindow.webContents.executeJavaScript(
+    "window.__akVoiceGateSmoke()", true,
+  ) as Record<string, unknown>;
+  if (voiceGate?.namedCommand !== true || voiceGate?.ambientIgnored !== true) {
+    throw new Error(`Wake-first routing smoke failed: ${JSON.stringify(voiceGate)}`);
+  }
+  console.log("AK_VOICE_WAKE_GATE_SMOKE=PASS");
+
   const diagnostics = await avatarWindow.webContents.executeJavaScript(
     "window.__akAvatarSmokeLoad()",
     true,
@@ -832,6 +840,21 @@ app.whenReady().then(async () => {
       if (!secret) throw new Error("Secure device credential is unavailable.");
       return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
     });
+
+    const voiceDiagnosticCodes = new Set([
+      "mic-ready", "mic-failed", "speech-captured", "transcript-received",
+      "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
+      "brain-request", "response-filtered", "request-failed", "playback-failed",
+    ]);
+    const voiceDiagnosticHistory: { code: string; at: string }[] = [];
+    ipcMain.handle("companion:voice-diagnostic-event", (event, code: unknown) => {
+      if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
+      if (typeof code !== "string" || !voiceDiagnosticCodes.has(code)) return false;
+      voiceDiagnosticHistory.push({ code, at: new Date().toISOString() });
+      if (voiceDiagnosticHistory.length > 32) voiceDiagnosticHistory.shift();
+      return true;
+    });
+    ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
 
     ipcMain.handle("companion:voice-briefing", async () => {
       const secret = await identityStore.loadSecret();

@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voiceTurn: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-turn", payload),
   voiceBriefing: () => ipcRenderer.invoke("companion:voice-briefing"),
+  reportVoiceDiagnostic: (code: string) => ipcRenderer.invoke("companion:voice-diagnostic-event", code),
+  voiceDiagnostics: () => ipcRenderer.invoke("companion:voice-diagnostics"),
 
   localSettingsGet: () => ipcRenderer.invoke("companion:local-settings-get"),
   localSettingsUpdate: (payload: unknown) =>

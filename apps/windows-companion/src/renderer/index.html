@@ -106,9 +106,9 @@
       </section>
 
       <section class="panel-page" data-page="avatars">
-        <div class="section-intro"><div><p class="eyebrow">COMPANION SELECT</p><h2>Choose who works beside you</h2><p>Select a realistic female or male executive model, or choose a rigged robot. Humans never fall back to the rejected mannequin path.</p></div><div class="purpose-card"><strong>Single presence</strong><p>The selected companion previews inside the dashboard. When the dashboard is minimized or hidden, that same identity moves to the desktop.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">COMPANION SELECT</p><h2>Choose who works beside you</h2><p>Choose Female, Male or Robot. Female and Male voices work now; a licensed realistic human model is optional for the visual. We never restore the rejected mannequin.</p></div><div class="purpose-card"><strong>Single presence</strong><p>The selected companion previews inside the dashboard. When the dashboard is minimized or hidden, that same identity moves to the desktop.</p></div></div>
         <article class="card">
-          <div class="card-head"><div><h3>Character selection</h3><p>Pick the companion first, then save. Female and male slots accept quality rigged GLB/VRM models.</p></div><button id="import-avatar" class="button ghost">Import custom robot</button></div>
+          <div class="card-head"><div><h3>Character selection</h3><p>Female and Male select a natural Google voice and identity immediately. Until you import an approved realistic human model, AK Nova is visibly used instead of the rejected white mannequin.</p></div><button id="import-avatar" class="button ghost">Import custom robot</button></div>
           <div id="avatar-grid" class="avatar-grid"></div>
           <div class="form-grid three-even avatar-controls">
             <label>Desktop size <strong id="avatar-scale-value">45%</strong><input id="avatar-scale" type="range" min="20" max="180" step="5" value="45" /></label>
@@ -130,6 +130,7 @@
             <label class="span-2">Optional provider voice name<input id="voice-name" type="text" maxlength="120" placeholder="Leave blank for automatic voice" /></label>
           </div>
           <div class="test-row"><button id="test-voice" class="button primary">Test speaking voice</button><button id="test-voice-api" class="button ghost">Check voice connection</button><span id="voice-test-result" class="test-result">Google Cloud voice not tested yet</span></div>
+          <div class="voice-diagnostic"><div><strong>Private voice diagnostics</strong><p>Shows only event types, never raw speech, audio, device secrets or private text. Make Live, minimize the dashboard and say “Astra, calculator kholo”; then return here.</p></div><button id="voice-diagnostic-refresh" type="button" class="button ghost">Review listening checks</button><div id="voice-diagnostic-list" aria-live="polite">No voice events in this session yet.</div></div>
         </article>
       </section>
 

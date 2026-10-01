@@ -9,7 +9,7 @@ export const AVATAR_CATALOG = [
     slot: "female",
     voice_gender: "female",
     theme: "blue",
-    description: "Female requires an approved, fully textured and rigged GLB/VRM. The rejected white starter model is not offered.",
+    description: "Natural female executive voice; AK Nova appears temporarily until a licensed realistic female GLB/VRM is imported.",
   },
   {
     id: "human_male",
@@ -21,7 +21,7 @@ export const AVATAR_CATALOG = [
     slot: "male",
     voice_gender: "male",
     theme: "executive",
-    description: "Male requires an approved, fully textured and rigged GLB/VRM. The rejected white starter model is not offered.",
+    description: "Natural male executive voice; AK Nova appears temporarily until a licensed realistic male GLB/VRM is imported.",
   },
   {
     id: "ak_bot_blue",

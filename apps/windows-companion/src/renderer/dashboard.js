@@ -48,13 +48,29 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         if (payload?.info?.sha256) {
           const key = `${item.slot}:${payload.info.sha256}`;
           if (dashboardAgentKey !== key) {
-            await dashboardAgent.loadCustom(payload);
-            dashboardAgentKey = key;
+            try {
+              await dashboardAgent.loadCustom(payload);
+              const quality = dashboardAgent.diagnostics();
+              if (Number(quality.texturedMaterials || 0) < 1 || Number(quality.bones || 0) < 10 || quality.inView !== true) {
+                throw new Error("Imported human needs visible textures, usable rig and camera visibility.");
+              }
+              dashboardAgentKey = key;
+              q("avatar-import-result").textContent = `${item.name} model loaded with rig and textures. Owner must still approve visual quality.`;
+            } catch (error) {
+              await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+              dashboardAgentKey = `voice-identity:${item.presentation}:nova`;
+              q("avatar-import-result").textContent = `Imported human did not pass rig/texture checks; Nova is active with your selected voice. ${readableError(error)}`;
+            }
           }
         } else {
-          dashboardAgent?.clearModel();
-          dashboardAgentKey = "";
-          return;
+          // No misleading white mannequin: a female/male VOICE identity with
+          // an explicitly labelled temporary robot visual remains usable.
+          const key = `voice-identity:${item.presentation}:nova`;
+          if (dashboardAgentKey !== key) {
+            await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+            dashboardAgentKey = key;
+          }
+          q("avatar-import-result").textContent = `${item.name} voice is ready. Until you import a licensed, textured human model, AK Nova is the visible companion.`;
         }
       } else if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -228,14 +244,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       try {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
         if (payload?.info?.original_name) {
-          badge.textContent = `CUSTOM · ${payload.info.original_name}`;
-          badge.classList.add("ready");
+          badge.textContent = `IMPORTED · ${payload.info.original_name} · CHECK PREVIEW`;
+          badge.classList.remove("ready");
         } else {
-          badge.textContent = "APPROVED MODEL REQUIRED";
+          badge.textContent = item.kind === "human" ? "VOICE READY · NOVA VISUAL UNTIL IMPORT" : "CUSTOM MODEL REQUIRED";
           badge.classList.remove("ready");
         }
       } catch {
-        badge.textContent = "APPROVED MODEL REQUIRED";
+        badge.textContent = item.kind === "human" ? "VOICE READY · NOVA VISUAL UNTIL IMPORT" : "CUSTOM MODEL REQUIRED";
         badge.classList.remove("ready");
       }
     }
@@ -557,10 +573,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     validateIdentity();
 
-    if (!(await selectedModelReady())) {
-      const item = selectedAvatarItem();
-      throw new Error("Import an approved rigged GLB/VRM for this identity before Make Live. The rejected mannequin is unavailable.");
-    }
+    const pendingHumanVisual = selectedAvatarItem().kind === "human" && !(await selectedModelReady());
 
     await saveCloudProfile();
 
@@ -572,9 +585,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const liveState = await window.akCompanion.setAgentLive(true);
     applyLocal(liveState);
 
-    message(
-      "Executive Agent is live. Minimize or hide this dashboard to bring the same selected companion onto the desktop."
-    );
+    message(pendingHumanVisual
+      ? "Your selected Female/Male voice is live. AK Nova is the temporary visible companion until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
+      : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.");
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
@@ -622,6 +635,40 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   });
 
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
+
+  const VOICE_DIAG_LABELS = Object.freeze({
+    "mic-ready": "Microphone permission granted and capture armed",
+    "mic-failed": "Microphone permission/capture failed",
+    "speech-captured": "Utterance captured as a complete WebM segment",
+    "transcript-received": "Google speech recognized a phrase",
+    "transcript-empty": "Google speech returned no phrase",
+    "wake-matched": "Chosen wake name recognized",
+    "wake-missed": "Speech ignored: wake name was not recognized",
+    "action-confirmed": "Windows action acknowledged successful spawn/result",
+    "brain-request": "Executive Brain request sent",
+    "response-filtered": "Internal-style response blocked before speaking",
+    "request-failed": "Voice or reasoning request did not complete",
+    "playback-failed": "Google speech playback did not complete",
+  });
+  async function refreshVoiceDiagnostics() {
+    const output = q("voice-diagnostic-list");
+    if (!output) return;
+    try {
+      const events = await window.akCompanion.voiceDiagnostics();
+      output.replaceChildren();
+      if (!events.length) {
+        output.textContent = "No voice events in this app session yet. Make Live, minimize the dashboard, and say your agent name followed by a command.";
+        return;
+      }
+      for (const entry of events.slice(-12).reverse()) {
+        const el = document.createElement("div");
+        const date = new Date(entry.at);
+        el.textContent = `${Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString()} · ${VOICE_DIAG_LABELS[entry.code] || "Voice event"}`;
+        output.appendChild(el);
+      }
+    } catch (error) { output.textContent = readableError(error); }
+  }
+  q("voice-diagnostic-refresh")?.addEventListener("click", () => void refreshVoiceDiagnostics());
 
   q("test-voice-api").addEventListener("click", async () => {
     const result = q("voice-test-result");
@@ -728,7 +775,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const isHuman = avatarId === "human_female" || avatarId === "human_male";
     const item = avatarById(avatarId);
     const approved = isHuman ? await selectedModelReadyFor(item) : true;
-    return { designVisible: visible, ownerPreviewIsIllustration: true, rejectedMannequinBundled: false, approvedModelRequired: isHuman && !approved };
+    return { designVisible: visible, ownerPreviewIsIllustration: true, rejectedMannequinBundled: false,
+      approvedModelRequired: isHuman && !approved, transparentRobotVisualFallback: isHuman && !approved,
+      voiceGender: item.voice_gender };
   };
 
   renderAvatarCards();

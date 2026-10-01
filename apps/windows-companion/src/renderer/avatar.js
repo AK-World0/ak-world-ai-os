@@ -126,6 +126,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     bubbleTimer = setTimeout(() => bubble.classList.remove("visible"), Math.min(6500, holdMs));
   }
 
+  function voiceDiagnostic(code) {
+    void window.akCompanion.reportVoiceDiagnostic(code).catch(() => {});
+  }
+
   function safeError(error) {
     const value = error instanceof Error ? error.message : String(error || "Connection problem.");
     return value.length > 180 ? `${value.slice(0, 177)}…` : value;
@@ -205,10 +209,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     );
     if (direct) return true;
 
-    const spokenKey = phoneticWakeKey(text);
+    // Phonetic matching is only allowed near the start, never as an
+    // arbitrary substring of unrelated ambient speech.
+    const opening = String(text || "").trim().split(/\s+/u).slice(0, 3);
+    const spokenKeys = opening.map(phoneticWakeKey);
     return wakeCandidates().some((name) => {
       const nameKey = phoneticWakeKey(name);
-      return nameKey.length >= 2 && spokenKey.includes(nameKey);
+      return nameKey.length >= 3 && spokenKeys.some((token) => token === nameKey);
     });
   }
 
@@ -217,7 +224,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   function activateConversation() {
-    conversationActiveUntil = Date.now() + 45_000;
+    conversationActiveUntil = Date.now() + 15_000;
   }
 
   function clearLifeTimer() {
@@ -258,6 +265,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     human.setScale(localSettings.avatar_scale || profile.avatar_scale || 70);
     if (!isLive) {
       greetedThisPresence = false;
+      conversationActiveUntil = 0;
       stopMicrophone();
       stopCurrentAudio();
       setState("idle");
@@ -284,13 +292,26 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         if (payload?.info?.sha256) {
           const key = `${item.slot}:${payload.info.sha256}`;
           if (force || key !== loadedAvatarKey) {
-            await human.loadCustom(payload);
-            loadedAvatarKey = key;
+            try {
+              await human.loadCustom(payload);
+              const quality = human.diagnostics();
+              if (Number(quality.texturedMaterials || 0) < 1 || Number(quality.bones || 0) < 10 || quality.inView !== true) {
+                throw new Error("Imported human needs visible skin/clothing textures and a usable humanoid rig.");
+              }
+              loadedAvatarKey = key;
+            } catch (error) {
+              loadedAvatarKey = "";
+              await human.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+              human.status(`Human model was not approved visually: ${safeError(error)}. Nova is active with the selected voice.`, "warning");
+            }
           }
         } else {
-          human.clearModel();
-          loadedAvatarKey = "";
-          human.status("Import an approved realistic human avatar before Make Live.", "warning");
+          const key = `voice-identity:${item.presentation}:nova`;
+          if (force || key !== loadedAvatarKey) {
+            await human.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+            loadedAvatarKey = key;
+          }
+          human.status(`${item.name} voice selected. Nova is visible until a licensed realistic human model is imported.`, "warning");
         }
         return;
       }
@@ -377,7 +398,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         currentAudio = null;
         currentAudioFinish = null;
         human.setSpeechLevel(0);
-        postSpeechGuardUntil = Date.now() + 700;
+        postSpeechGuardUntil = Date.now() + 1100;
         void closePlaybackGraph();
         resolve();
       };
@@ -424,8 +445,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (!value || containsInternalText(value)) return;
 
     showBubble(value, state === "greeting" ? 11000 : 7600);
-    if (quietNow()) return;
-
+    // Quiet hours govern unsolicited alerts, not owner-requested speech.
     try {
       const speech = await window.akCompanion.voiceSynthesize({
         text: value,
@@ -438,6 +458,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       await playBase64(String(speech.audio_base64), state);
     } catch (error) {
+      voiceDiagnostic("playback-failed");
       human.setSpeechLevel(0);
       speaking = false;
       human.status(
@@ -457,8 +478,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     await refreshAvatar();
     human.setPosture("standing");
     await speakText(greeting, "greeting");
-    activateConversation();
-    // Wake-first mode: no autonomous roaming or chatter after the one-time greeting.
+    // A greeting does NOT authorize 45 seconds of unaddressed room speech.
+    conversationActiveUntil = 0;
+    // Wake-first mode: no autonomous roaming or chatter.
 
   }
 
@@ -614,14 +636,17 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     try {
       const text = await transcribe(blob);
       if (!text) {
+        voiceDiagnostic("transcript-empty");
         setState("idle");
         return;
       }
+      voiceDiagnostic("transcript-received");
 
       // Do not log raw owner speech to developer consoles.
       human.status("", "ready");
       const addressed = hasWakeName(text);
       if (!conversationIsActive() && !addressed) {
+        voiceDiagnostic("wake-missed");
         human.status("", "ready");
         setState("idle");
         return;
@@ -632,14 +657,17 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         stopCurrentAudio();
       }
 
+      voiceDiagnostic("wake-matched");
       activateConversation();
       preferredLanguage = inferLanguage(text);
       if (await handleLocalCompanionControl(text)) {
+        voiceDiagnostic("action-confirmed");
         if (localSettings.agent_enabled) setState("attentive");
         return;
       }
 
       busyGenerating = true;
+      voiceDiagnostic("brain-request");
       setState("thinking");
 
       const turn = await window.akCompanion.voiceTurn({
@@ -650,6 +678,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       const answer = String(turn?.response_text || "").trim();
       if (!answer || containsInternalText(answer)) {
+        if (answer) voiceDiagnostic("response-filtered");
         busyGenerating = false;
         setState("idle");
         if (answer) await speakText("I couldn't safely read that response. Please ask me again.");
@@ -658,7 +687,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       busyGenerating = false;
 
-      if (turn?.audio_base64 && !quietNow()) {
+      if (turn?.audio_base64) {
         showBubble(answer);
         await playBase64(String(turn.audio_base64));
       } else {
@@ -668,6 +697,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       activateConversation();
       if (!busyGenerating) setState("attentive");
     } catch (error) {
+      voiceDiagnostic("request-failed");
       busyGenerating = false;
       setState("idle");
       const message = safeError(error);
@@ -721,7 +751,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       active.onerror = finish;
       try { active.stop(); } catch { finish(); }
     });
-    try { if (blob.size >= 900) await handleUtterance(blob); }
+    try {
+      if (blob.size >= 900) {
+        voiceDiagnostic("speech-captured");
+        await handleUtterance(blob);
+      }
+    }
     finally {
       transcribing = false;
       if (stream && !localSettings.mic_muted && !localSettings.emergency_stop) armBufferedRecorder();
@@ -766,13 +801,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const loud = rms > threshold;
 
     if (speaking) {
-      // Keep real barge-in, but require a much stronger sustained near-field
-      // signal so the Companion does not transcribe its own speaker output.
-      loudFrames = loud && rms > Math.max(0.085, threshold * 3.4) ? loudFrames + 1 : 0;
-      if (loudFrames >= 8) {
-        loudFrames = 0;
-        beginUtterance();
-      }
+      // Do not transcribe our own Google TTS as an incoming command.
+      loudFrames = 0;
       return;
     }
 
@@ -830,7 +860,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       monitorTimer = setInterval(monitorVoice, 50);
       setState("idle");
       human.status("", "ready");
+      voiceDiagnostic("mic-ready");
     } catch (error) {
+      voiceDiagnostic("mic-failed");
       human.status(`Microphone unavailable · ${safeError(error)}`, "warning");
       showBubble("Microphone permission is required for hands-free voice activation.", 6000);
     }
@@ -884,6 +916,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     }
   }
 
+  window.__akVoiceGateSmoke = () => ({
+    namedCommand: hasWakeName("Astra calculator kholo") || hasWakeName(`${profile.wake_name || profile.assistant_name} calculator kholo`),
+    ambientIgnored: !hasWakeName("The weather is nice today and the laptop is ready"),
+  });
   window.__akAvatarSmokeLoad = async () => {
     const item = avatarById("ak_bot_blue");
     await human.loadRobotAsset(
