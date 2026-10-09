@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +39,8 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
     var report by remember { mutableStateOf("No remote action requested.") }
     var busy by remember { mutableStateOf(false) }
     var activeReceipt by remember { mutableStateOf("") }
+    var noteTitle by remember { mutableStateOf("AK World Note.txt") }
+    var noteText by remember { mutableStateOf("") }
     val apps = listOf("notepad", "calculator", "explorer", "paint", "browser")
 
     suspend fun secret(): String = SecureIdentityStore(context).loadSecret()
@@ -80,7 +83,7 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Windows Remote Control")
-            Text("Owner-authorized app launch only; no unattended shell, file deletion or hidden control.")
+            Text("Owner-authorized app launch and new desktop notes only; no unattended shell, deletion or hidden control.")
             Button(enabled = !busy, onClick = {
                 scope.launch {
                     try { refreshTargets() }
@@ -132,6 +135,41 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
                         }) { Text(app) }
                     }
                 }
+            }
+            if (selected.isNotBlank()) {
+                OutlinedTextField(
+                    value = noteTitle,
+                    onValueChange = { noteTitle = it.take(50) },
+                    label = { Text("New note filename (.txt)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it.take(1600) },
+                    label = { Text("Note content") },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 4,
+                )
+                Button(
+                    enabled = !busy && noteText.isNotBlank() &&
+                        Regex("^[A-Za-z0-9][A-Za-z0-9 _-]{0,45}\\.txt$").matches(noteTitle),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val receipt = withContext(Dispatchers.IO) {
+                                    client.createNote(identity, secret(), selected, noteTitle, noteText,
+                                        UUID.randomUUID().toString().replace("-", ""))
+                                }
+                                activeReceipt = receipt.id
+                                report = "Desktop note requested · ${receipt.status}. Awaiting Windows verification."
+                            } catch (failure: Exception) {
+                                report = "Note request not confirmed: ${failure.message}"
+                            } finally { busy = false }
+                        }
+                    },
+                ) { Text("Create new note on Windows Desktop") }
             }
             Text(report)
         }

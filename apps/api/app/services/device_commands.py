@@ -64,6 +64,7 @@ DEVICE_ACTIONS: dict[str, DeviceActionSpec] = {
             "Write owner-approved clipboard content.",
         ),
         DeviceActionSpec("app.launch", "device.apps.launch", "Launch an installed application."),
+        DeviceActionSpec("note.create", "device.files.write", "Create a new desktop text note without overwriting an existing file."),
         DeviceActionSpec(
             "browser.control",
             "device.browser.control",

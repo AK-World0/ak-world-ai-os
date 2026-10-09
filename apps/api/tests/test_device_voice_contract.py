@@ -18,6 +18,7 @@ def test_voice_routes_are_mounted():
     assert "/device-voice/workforce/jobs" in paths
     assert "/device-voice/remote/windows" in paths
     assert "/device-voice/remote/windows/launch" in paths
+    assert "/device-voice/remote/windows/note" in paths
     assert "/device-voice/remote/windows/commands/{command_id}" in paths
 
 

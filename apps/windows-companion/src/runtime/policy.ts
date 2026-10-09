@@ -6,6 +6,7 @@ export const SUPPORTED_ACTIONS = new Set([
   "clipboard.read",
   "clipboard.write",
   "file.read",
+  "note.create",
   "file.write",
   "file.delete",
 ]);
@@ -13,6 +14,7 @@ export const SUPPORTED_ACTIONS = new Set([
 export function allowedRoots(): string[] {
   const home = os.homedir();
   return [
+    ...(process.env.OneDrive ? [path.resolve(path.join(process.env.OneDrive, "Desktop"))] : []),
     path.resolve(path.join(home, "Desktop")),
     path.resolve(path.join(home, "Documents")),
     path.resolve(path.join(home, "Downloads")),

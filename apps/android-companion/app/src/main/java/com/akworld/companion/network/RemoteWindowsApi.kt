@@ -43,6 +43,14 @@ class RemoteWindowsApi {
             .put("target_device_id", target).put("app", app).put("idempotency_key", key))
         return RemoteWindowsReceipt(data.getString("command_id"), data.getString("status"), false, "")
     }
+    fun createNote(
+        identity: StoredIdentity, secret: String, target: String, filename: String, text: String, key: String,
+    ): RemoteWindowsReceipt {
+        val data = request(identity, secret, "/note", JSONObject()
+            .put("target_device_id", target).put("filename", filename)
+            .put("text", text).put("idempotency_key", key))
+        return RemoteWindowsReceipt(data.getString("command_id"), data.getString("status"), false, "")
+    }
     fun status(identity: StoredIdentity, secret: String, id: String): RemoteWindowsReceipt {
         val data = request(identity, secret, "/commands/$id")
         return RemoteWindowsReceipt(

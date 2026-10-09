@@ -212,6 +212,13 @@ class VoiceTextRequest(BaseModel):
     preferred_language: Language = "roman_ur"
 
 
+class RemoteWindowsNoteRequest(BaseModel):
+    target_device_id: str = Field(min_length=30, max_length=48)
+    filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,45}\.txt$")
+    text: str = Field(min_length=1, max_length=1600)
+    idempotency_key: str = Field(min_length=12, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class RemoteWindowsLaunchRequest(BaseModel):
     target_device_id: str = Field(min_length=30, max_length=48)
     app: Literal["notepad", "calculator", "explorer", "paint", "browser"]
@@ -753,6 +760,76 @@ def remote_windows_launch(
     return {"command_id": item.id, "status": item.status, "duplicate": False}
 
 
+@router.post("/remote/windows/note")
+def remote_windows_note(
+    payload: RemoteWindowsNoteRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """New-file-only desktop note, behind a separate owner grant."""
+    source, user = _remote_phone_owner(db, x_ak_device_secret)
+    target = db.scalar(select(ExecutiveDevice).where(
+        ExecutiveDevice.id == payload.target_device_id,
+        ExecutiveDevice.tenant_id == source.tenant_id,
+        ExecutiveDevice.owner_user_id == user.id,
+        ExecutiveDevice.platform == "windows",
+        ExecutiveDevice.status == "trusted",
+        ExecutiveDevice.trust_level == "paired",
+        ExecutiveDevice.revoked_at.is_(None),
+    ))
+    if target is None:
+        raise HTTPException(status_code=404, detail="Owner Windows device not found")
+    grant = db.scalar(select(DeviceCapabilityGrant).where(
+        DeviceCapabilityGrant.tenant_id == source.tenant_id,
+        DeviceCapabilityGrant.device_id == target.id,
+        DeviceCapabilityGrant.capability == "device.files.write",
+    ))
+    policy = DEVICE_CAPABILITIES["device.files.write"]
+    if not grant or not grant.allowed or grant.approval_required or policy.approval_required:
+        raise HTTPException(status_code=403, detail="Remote desktop note permission not granted")
+    from app.services.device_commands import validate_device_command_payload
+    command_payload = {"filename": payload.filename, "text": payload.text}
+    try:
+        validate_device_command_payload(command_payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    fingerprint = command_request_fingerprint(
+        device_id=target.id, action_type="note.create", payload=command_payload,
+        timeout_seconds=120, requested_by_agent_id=None, correlation_id=source.id,
+    )
+    key = f"phone:{source.id}:{payload.idempotency_key}"
+    existing = db.scalar(select(DeviceCommand).where(
+        DeviceCommand.tenant_id == source.tenant_id,
+        DeviceCommand.idempotency_key == key,
+    ))
+    if existing:
+        if existing.request_fingerprint != fingerprint:
+            raise HTTPException(status_code=409, detail="Request key reused for different note")
+        return {"command_id": existing.id, "status": existing.status, "duplicate": True}
+    item = DeviceCommand(
+        tenant_id=source.tenant_id, device_id=target.id,
+        requested_by_user_id=user.id, requested_by_agent_id=None,
+        action_type="note.create", capability="device.files.write",
+        risk_level=policy.risk_level, status="queued",
+        idempotency_key=key, request_fingerprint=fingerprint,
+        correlation_id=source.id, approval_required=False,
+        timeout_seconds=120, expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        command_payload=command_payload, command_result={}, verification={},
+    )
+    db.add(item)
+    db.flush()
+    record_audit_event(
+        db, tenant_id=source.tenant_id, actor_user_id=user.id,
+        action="companion.android.desktop_note.requested",
+        resource_type="device_command", resource_id=item.id,
+        metadata={"source_device": source.id, "target_device": target.id, "filename": payload.filename},
+    )
+    db.commit()
+    attempt_dispatch_device_command(db, item)
+    db.commit()
+    return {"command_id": item.id, "status": item.status, "duplicate": False}
+
+
 @router.get("/remote/windows/commands/{command_id}")
 def remote_windows_command_status(
     command_id: str,
@@ -764,7 +841,7 @@ def remote_windows_command_status(
         DeviceCommand.id == command_id,
         DeviceCommand.tenant_id == source.tenant_id,
         DeviceCommand.correlation_id == source.id,
-        DeviceCommand.action_type == "app.launch",
+        DeviceCommand.action_type.in_(["app.launch", "note.create"]),
     ))
     if item is None:
         raise HTTPException(status_code=404, detail="Remote request not found")
