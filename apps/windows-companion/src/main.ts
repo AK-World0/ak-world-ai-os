@@ -43,6 +43,9 @@ type LocalAgentSettings = {
   avatar_scale: number;
   avatar_position: AvatarPosition;
   active_avatar_id: string;
+  assistant_name?: string;
+  wake_name?: string;
+  preferred_language?: string;
   custom_model?: {
     original_name: string;
     stored_file: string;
@@ -65,6 +68,9 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
   avatar_scale: 45,
   avatar_position: "right",
   active_avatar_id: "ak_bot_blue",
+  assistant_name: "Executive Companion",
+  wake_name: "Astra",
+  preferred_language: "roman_ur",
   custom_model: null,
 };
 
@@ -116,6 +122,9 @@ async function loadLocalSettings(): Promise<LocalAgentSettings> {
         return robotId.startsWith("ak_bot_") && rawScale === 70 ? 45 : rawScale;
       })(),
       avatar_position: parsed.avatar_position === "left" ? "left" : "right",
+      assistant_name: typeof parsed.assistant_name === "string" && parsed.assistant_name.trim() ? parsed.assistant_name.trim().slice(0, 60) : "Executive Companion",
+      wake_name: typeof parsed.wake_name === "string" && parsed.wake_name.trim() ? parsed.wake_name.trim().slice(0, 40) : "Astra",
+      preferred_language: ["en","roman_ur","ur","hi","zh"].includes(String(parsed.preferred_language)) ? parsed.preferred_language : "roman_ur",
       custom_model: parsed.custom_model ?? null,
     };
   } catch {
@@ -911,6 +920,13 @@ app.whenReady().then(async () => {
           typeof raw.active_avatar_id === "string"
             ? raw.active_avatar_id.slice(0, 80)
             : current.active_avatar_id,
+        assistant_name: typeof raw.assistant_name === "string" && raw.assistant_name.trim()
+          ? raw.assistant_name.trim().slice(0, 60) : current.assistant_name,
+        wake_name: typeof raw.wake_name === "string" && raw.wake_name.trim()
+          ? raw.wake_name.trim().slice(0, 40) : current.wake_name,
+        preferred_language: typeof raw.preferred_language === "string"
+          && ["en","roman_ur","ur","hi","zh"].includes(raw.preferred_language)
+          ? raw.preferred_language : current.preferred_language,
         custom_model: current.custom_model,
         schema_version: 1,
       };
@@ -1000,9 +1016,14 @@ app.whenReady().then(async () => {
       return true;
     });
 
-    const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true;
-    const showDashboard = !openedAtLogin || !initialLocalSettings.agent_enabled;
-    await loadDashboardWindow(showDashboard);
+    // Explicit owner activation per app session: never resurrect a floating
+    // companion or microphone merely because it was live before shutdown.
+    if (!SMOKE_MODE && initialLocalSettings.agent_enabled) {
+      initialLocalSettings = { ...initialLocalSettings, agent_enabled: false };
+      await saveLocalSettings(initialLocalSettings);
+      currentLocalSettings = initialLocalSettings;
+    }
+    await loadDashboardWindow(true);
     configureAvatarMicrophonePermission();
 
     if (SMOKE_MODE) {
