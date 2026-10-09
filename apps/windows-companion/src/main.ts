@@ -865,6 +865,12 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
 
+    ipcMain.handle("companion:verified-workforce", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "workforce", "GET");
+    });
+
     ipcMain.handle("companion:voice-briefing", async () => {
       const secret = await identityStore.loadSecret();
       if (!secret) throw new Error("Secure device credential is unavailable.");
