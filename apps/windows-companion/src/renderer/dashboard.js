@@ -146,7 +146,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function nav(target) {
     navButtons.forEach((button) => button.classList.toggle("active", button.dataset.target === target));
-    if (target === "workforce" && snapshot?.paired) void refreshBriefing();
+    if (target === "workforce" && snapshot?.paired) {
+      void refreshBriefing();
+      void refreshVerifiedWorkforce();
+    }
     pages.forEach((page) => page.classList.toggle("active", page.dataset.page === target));
     q("page-title").textContent = pageTitles[target] || "Executive Companion";
   }
@@ -440,6 +443,48 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("make-live").disabled = snapshot.paired !== true;
   }
 
+  function renderVerifiedAgents(data) {
+    const list = q("verified-agent-list");
+    if (!list) return;
+    list.replaceChildren();
+    const agents = Array.isArray(data?.agents) ? data.agents : [];
+    const description = q("verified-agent-status");
+    if (description) description.textContent = data?.source === "verified_tenant_database"
+      ? `${agents.length} agent record(s) verified in your workspace.`
+      : "Live agent roster not available.";
+    for (const agent of agents) {
+      const row = document.createElement("div");
+      row.className = "workforce-job";
+      const heading = document.createElement("div");
+      heading.className = "workforce-job-heading";
+      const name = document.createElement("strong");
+      name.textContent = String(agent.name || "Unnamed agent");
+      const state = document.createElement("span");
+      state.className = "workforce-state";
+      state.textContent = agent.active === false ? "Inactive" : String(agent.status || "Unknown").replaceAll("_", " ");
+      heading.append(name, state);
+      const details = document.createElement("div");
+      details.className = "workforce-job-details";
+      details.textContent = [String(agent.role || ""), String(agent.current_work || "")].filter(Boolean).join(" · ") || "No assigned work reported.";
+      row.append(heading, details);
+      list.append(row);
+    }
+  }
+
+  async function refreshVerifiedWorkforce() {
+    if (!snapshot?.paired) return;
+    const label = q("verified-agent-status");
+    try {
+      const result = await window.akCompanion.verifiedWorkforce();
+      if (result?.source !== "verified_tenant_database") throw new Error("Unverified workforce response");
+      renderVerifiedAgents(result);
+      renderVerifiedWorkforce(result);
+    } catch (error) {
+      if (label) label.textContent = "Verified agent roster unavailable: " + readableError(error);
+      q("verified-agent-list")?.replaceChildren();
+    }
+  }
+
   function renderVerifiedWorkforce(data) {
     const output = q("workforce-jobs");
     const status = q("workforce-status");
@@ -710,7 +755,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   });
 
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
-  q("refresh-workforce").addEventListener("click", () => void refreshBriefing());
+  q("refresh-workforce").addEventListener("click", () => {
+    void refreshBriefing();
+    void refreshVerifiedWorkforce();
+  });
 
   const VOICE_DIAG_LABELS = Object.freeze({
     "mic-ready": "Microphone permission granted and capture armed",
