@@ -25,8 +25,6 @@ function verify(buffer, model) {
     materialCount: json.materials?.length || 0,
     baseColorTextures: json.materials?.filter(m => m.pbrMetallicRoughness?.baseColorTexture).length || 0,
     legacyMainTextures: json.extensions?.VRM?.materialProperties?.filter(m => m.textureProperties?._MainTex !== undefined).length || 0,
-    sampleMaterials: json.materials?.slice(0, 2),
-    sampleLegacy: json.extensions?.VRM?.materialProperties?.slice(0, 2),
   }));
   const hash = createHash("sha1").update(`blob ${buffer.length}\0`).update(buffer).digest("hex");
   if (buffer.length !== model.length || hash !== model.gitSha) {

@@ -71,7 +71,7 @@ jobs:
         shell: pwsh
         run: |
           Set-Location apps/windows-companion
-          npx electron . --ak-smoke-test
+          npm run smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   android-build:
     name: Android code and unsigned-debug build

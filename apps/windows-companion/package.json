@@ -5,11 +5,12 @@
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts",
+    "test": "tsx --test src/**/*.test.ts && node --test scripts/smoke-contract.test.mjs",
     "prebuild": "node scripts/install-cc0-avatars.mjs",
     "build": "tsc && npm run build:renderer",
     "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
-    "build:renderer": "vite build --config vite.config.ts"
+    "build:renderer": "vite build --config vite.config.ts",
+    "smoke": "node scripts/run-electron-smoke.mjs"
   },
   "dependencies": {
     "ws": "^8.18.3",

@@ -50,7 +50,7 @@ jobs:
         shell: pwsh
         run: |
           Set-Location apps/windows-companion
-          npx electron . --ak-smoke-test
+          npm run smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x64 installer
