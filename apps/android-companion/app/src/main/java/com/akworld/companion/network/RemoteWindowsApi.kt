@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit
 data class RemoteWindowsDevice(val id: String, val name: String, val online: Boolean)
 data class RemoteWindowsReceipt(val id: String, val status: String, val verified: Boolean, val error: String)
 
+data class RemoteWindowsHistory(val id: String, val action: String, val status: String, val verified: Boolean, val canCancel: Boolean)
+
 class RemoteWindowsApi {
     private val client = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build()
     private fun request(identity: StoredIdentity, secret: String, route: String, data: JSONObject? = null): JSONObject {
@@ -50,6 +52,21 @@ class RemoteWindowsApi {
             .put("target_device_id", target).put("filename", filename)
             .put("text", text).put("idempotency_key", key))
         return RemoteWindowsReceipt(data.getString("command_id"), data.getString("status"), false, "")
+    }
+    fun history(identity: StoredIdentity, secret: String): List<RemoteWindowsHistory> {
+        val entries = request(identity, secret, "/history").optJSONArray("commands") ?: return emptyList()
+        return (0 until entries.length()).mapNotNull { index ->
+            val item = entries.optJSONObject(index) ?: return@mapNotNull null
+            RemoteWindowsHistory(
+                id = item.optString("command_id"), action = item.optString("action"),
+                status = item.optString("status"), verified = item.optBoolean("verified"),
+                canCancel = item.optBoolean("can_cancel"),
+            )
+        }
+    }
+    fun cancel(identity: StoredIdentity, secret: String, id: String): RemoteWindowsReceipt {
+        val result = request(identity, secret, "/commands/$id/cancel", JSONObject())
+        return RemoteWindowsReceipt(result.getString("command_id"), result.getString("status"), false, "")
     }
     fun status(identity: StoredIdentity, secret: String, id: String): RemoteWindowsReceipt {
         val data = request(identity, secret, "/commands/$id")
