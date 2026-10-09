@@ -146,6 +146,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function nav(target) {
     navButtons.forEach((button) => button.classList.toggle("active", button.dataset.target === target));
+    if (target === "workforce" && snapshot?.paired) void refreshBriefing();
     pages.forEach((page) => page.classList.toggle("active", page.dataset.page === target));
     q("page-title").textContent = pageTitles[target] || "Executive Companion";
   }
@@ -451,14 +452,45 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     for (const job of jobs) {
       const entry = document.createElement("div");
       entry.className = "workforce-job";
+      const header = document.createElement("div");
+      header.className = "workforce-job-heading";
       const identity = document.createElement("strong");
       identity.textContent = String(job.name || "Unnamed job");
       const details = document.createElement("span");
       const state = String(job.status || "unknown");
+      details.className = "workforce-state";
+      details.textContent = state.replaceAll("_", " ");
+      header.append(identity, details);
       const progress = Number(job.progress);
-      const bounded = Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : null;
-      details.textContent = [state, bounded === null ? "" : `${bounded}% reported`, job.requires_approval ? "approval required" : ""].filter(Boolean).join(" · ");
-      entry.append(identity, details);
+      const bounded = job.progress === null || job.progress === undefined || !Number.isFinite(progress)
+        ? null : Math.max(0, Math.min(100, Math.round(progress)));
+      const footer = document.createElement("div");
+      footer.className = "workforce-job-details";
+      const progressLabel = document.createElement("span");
+      progressLabel.textContent = bounded === null ? "Progress not reported" : `${bounded}% reported by worker`;
+      footer.appendChild(progressLabel);
+      if (job.requires_approval) {
+        const approval = document.createElement("span");
+        approval.textContent = "Owner approval required";
+        approval.className = "workforce-approval";
+        footer.appendChild(approval);
+      }
+      entry.append(header);
+      if (bounded !== null) {
+        const track = document.createElement("div");
+        track.className = "workforce-progress";
+        const fill = document.createElement("div");
+        fill.className = "workforce-progress-fill";
+        fill.style.width = `${bounded}%`;
+        fill.setAttribute("role", "progressbar");
+        fill.setAttribute("aria-valuemin", "0");
+        fill.setAttribute("aria-valuemax", "100");
+        fill.setAttribute("aria-valuenow", String(bounded));
+        fill.setAttribute("aria-label", "Worker-reported job progress");
+        track.appendChild(fill);
+        entry.appendChild(track);
+      }
+      entry.appendChild(footer);
       output.appendChild(entry);
     }
   }
