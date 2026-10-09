@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voiceTurn: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-turn", payload),
   voiceBriefing: () => ipcRenderer.invoke("companion:voice-briefing"),
+  verifiedWorkforce: () => ipcRenderer.invoke("companion:verified-workforce"),
   reportVoiceDiagnostic: (code: string) => ipcRenderer.invoke("companion:voice-diagnostic-event", code),
   voiceDiagnostics: () => ipcRenderer.invoke("companion:voice-diagnostics"),
 
