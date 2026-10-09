@@ -720,7 +720,7 @@ def remote_windows_launch(
     spec = DEVICE_CAPABILITIES["device.apps.launch"]
     if spec.approval_required:
         raise HTTPException(status_code=403, detail="Current policy requires owner approval")
-    command_payload = {"app_id": payload.app}
+    command_payload = {"app": payload.app}
     fingerprint = command_request_fingerprint(
         device_id=target.id, action_type="app.launch",
         payload=command_payload, timeout_seconds=120,
