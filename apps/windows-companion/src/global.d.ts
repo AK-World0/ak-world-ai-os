@@ -22,6 +22,7 @@ declare global {
       voiceTurn(payload: unknown): Promise<any>;
       voiceBriefing(): Promise<any>;
       verifiedWorkforce(): Promise<any>;
+      internalWorkRequest(payload: unknown): Promise<any>;
       reportVoiceDiagnostic(code: string): Promise<boolean>;
       voiceDiagnostics(): Promise<Array<{ code: string; at: string }>>;
       avatarImportModel(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
