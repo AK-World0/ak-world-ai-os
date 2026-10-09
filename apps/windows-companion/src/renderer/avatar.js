@@ -1053,6 +1053,19 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     return human.diagnostics();
   };
 
+  window.__akAvatarSmokeHuman = async (presentation) => {
+    const gender = presentation === "male" ? "male" : "female";
+    await human.loadBundledHuman(gender);
+    human.setMovement("normal");
+    human.setScale(65);
+    setState("speaking");
+    human.setSpeechLevel(0.63);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const result = human.diagnostics();
+    human.setSpeechLevel(0);
+    return result;
+  };
+
   window.akCompanion.onSnapshot((next) => void applySnapshot(next));
   window.akCompanion.onAvatarMotion((motion) => setState(motion));
   window.akCompanion.onLocalSettings((next) => applyLocalSettings(next));
