@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import com.akworld.companion.network.RemoteWindowsApi
 import com.akworld.companion.network.RemoteWindowsDevice
+import com.akworld.companion.network.RemoteWindowsHistory
 import com.akworld.companion.security.SecureIdentityStore
 import com.akworld.companion.security.StoredIdentity
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +40,7 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
     var report by remember { mutableStateOf("No remote action requested.") }
     var busy by remember { mutableStateOf(false) }
     var activeReceipt by remember { mutableStateOf("") }
+    var history by remember { mutableStateOf(emptyList<RemoteWindowsHistory>()) }
     var noteTitle by remember { mutableStateOf("AK World Note.txt") }
     var noteText by remember { mutableStateOf("") }
     val apps = listOf("notepad", "calculator", "explorer", "paint", "browser")
@@ -49,6 +51,7 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
     suspend fun refreshTargets() {
         val found = withContext(Dispatchers.IO) { client.targets(identity, secret()) }
         devices = found
+        history = withContext(Dispatchers.IO) { client.history(identity, secret()) }
         if (found.none { it.id == selected }) selected = found.firstOrNull()?.id.orEmpty()
     }
 
@@ -172,6 +175,29 @@ fun RemoteWindowsPanel(identity: StoredIdentity) {
                 ) { Text("Create new note on Windows Desktop") }
             }
             Text(report)
+            Text("Recent requests (this phone)")
+            Button(enabled = !busy, onClick = {
+                scope.launch {
+                    try { history = withContext(Dispatchers.IO) { client.history(identity, secret()) } }
+                    catch (failure: Exception) { report = "History unavailable: ${failure.message}" }
+                }
+            }) { Text("Refresh request history") }
+            history.take(10).forEach { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("${item.action}: ${item.status}" + if (item.verified) " · Verified" else " · Not verified")
+                    if (item.canCancel) Button(enabled = !busy, onClick = {
+                        busy = true
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) { client.cancel(identity, secret(), item.id) }
+                                report = "Request ${result.status}"
+                                history = withContext(Dispatchers.IO) { client.history(identity, secret()) }
+                            } catch (failure: Exception) { report = "Cannot cancel: ${failure.message}" }
+                            finally { busy = false }
+                        }
+                    }) { Text("Cancel pending request") }
+                }
+            }
         }
     }
 }
