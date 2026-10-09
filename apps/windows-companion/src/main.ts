@@ -768,6 +768,18 @@ async function runSmokeCheck(): Promise<void> {
   console.log(
     `AK_AVATAR_SMOKE=PASS expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
   );
+  for (const gender of ["female", "male"]) {
+    const humanResult = await avatarWindow.webContents.executeJavaScript(
+      `window.__akAvatarSmokeHuman("${gender}")`, true,
+    ) as Record<string, unknown>;
+    if (humanResult?.loaded !== true || humanResult?.vrm !== true ||
+        humanResult?.inView !== true || Number(humanResult?.bones || 0) < 10 ||
+        Number(humanResult?.texturedMaterials || 0) < 1 ||
+        Number(humanResult?.skinnedMeshes || 0) < 1) {
+      throw new Error(`Bundled ${gender} CC0 VRM smoke failed: ${JSON.stringify(humanResult)}`);
+    }
+    console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);
+  }
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 
