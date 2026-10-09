@@ -160,7 +160,7 @@ def test_companion_internal_job_receipt_and_worker_execution(client, auth_header
 def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_headers) -> None:
     """Phone can request only an explicitly granted low-risk Windows launch."""
     from app.core.database import SessionLocal
-    from app.models import DeviceCapabilityGrant, ExecutiveDevice
+    from app.models import DeviceCapabilityGrant, DeviceCommand, ExecutiveDevice
     from sqlalchemy import select
 
     def pair(platform: str, key: str) -> dict:
