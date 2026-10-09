@@ -16,3 +16,13 @@
 
 /* Verified workforce list: displayed only from authenticated job briefing. */
 .workforce-job{align-items:flex-start}.workforce-job strong{max-width:58%;overflow-wrap:anywhere}.workforce-job span{text-transform:none;text-align:right;overflow-wrap:anywhere}
+
+/* Owner-facing job monitor: no simulated specialist activity. */
+.workforce-job{display:block!important;border:1px solid #dfe8f8;border-radius:13px;padding:14px!important;margin:9px 0;background:#fbfcff}
+.workforce-job-heading{display:flex;align-items:start;justify-content:space-between;gap:12px}
+.workforce-job-heading strong{font-size:12px;color:#123366;max-width:72%}
+.workforce-job-heading .workforce-state{font-size:10px;text-transform:capitalize;border:1px solid #ccdbf3;background:#f0f5ff;border-radius:99px;padding:4px 8px;white-space:nowrap;color:#295d96}
+.workforce-progress{height:7px;background:#e1eaf9;border-radius:99px;overflow:hidden;margin:12px 0 8px}
+.workforce-progress-fill{height:100%;background:linear-gradient(90deg,#1376ed,#7951ec);border-radius:inherit}
+.workforce-job-details{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:10px;color:#667d9e;margin-top:8px}
+.workforce-job-details .workforce-approval{color:#ad5e0c;font-weight:800}
