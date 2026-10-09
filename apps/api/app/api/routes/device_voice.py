@@ -228,6 +228,7 @@ class VoiceTurnRequest(BaseModel):
     content: str = Field(min_length=1, max_length=8000)
     preferred_language: Language = "roman_ur"
     use_company_brain: bool = True
+    include_audio: bool = True
     idempotency_key: str | None = Field(default=None, max_length=180)
 
 
@@ -1244,19 +1245,20 @@ def voice_turn(
     audio_base64 = ""
     tts_available = False
 
-    try:
-        speech = _relay(
-            "/tts",
-            _tts_payload(
-                text=response_text[:4000],
-                language=payload.preferred_language,
-                profile=profile,
-            ),
-        )
-        audio_base64 = str(speech.get("audio_base64") or "")
-        tts_available = bool(audio_base64)
-    except Exception:
-        tts_available = False
+    if payload.include_audio:
+        try:
+            speech = _relay(
+                "/tts",
+                _tts_payload(
+                    text=response_text[:4000],
+                    language=payload.preferred_language,
+                    profile=profile,
+                ),
+            )
+            audio_base64 = str(speech.get("audio_base64") or "")
+            tts_available = bool(audio_base64)
+        except Exception:
+            tts_available = False
 
     record_audit_event(
         db,

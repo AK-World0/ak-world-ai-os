@@ -62,6 +62,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let playbackContext = null;
   let playbackFrame = null;
   let currentAudioFinish = null;
+  let speechEpoch = 0;
   let bubbleTimer = null;
   let conversationActiveUntil = 0;
   let startupBriefAttempted = false;
@@ -385,7 +386,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     }
   }
 
-  function stopCurrentAudio() {
+  function stopCurrentAudio(interrupt = true) {
+    if (interrupt) speechEpoch += 1;
     if (currentAudio) {
       try {
         currentAudio.pause();
@@ -405,7 +407,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function playBase64(value, state = "speaking") {
     if (!value) return Promise.resolve();
-    stopCurrentAudio();
+    stopCurrentAudio(false);
 
     return new Promise((resolve) => {
       let settled = false;
@@ -458,31 +460,72 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     });
   }
 
+  // Chunking starts the first spoken sentence sooner and keeps existing
+  // Google Chirp TTS. This is a low-latency turn mode, not full-duplex ASR.
+  function speechChunks(value, maxLength = 245) {
+    const tokens = String(value || "").slice(0, 3900).match(/[^.!?۔؟\n]+[.!?۔؟]?/g) || [];
+    const chunks = [];
+    let current = "";
+    function add(text) {
+      let rest = text.trim();
+      while (rest.length) {
+        const available = maxLength - current.length - (current ? 1 : 0);
+        if (rest.length <= available) {
+          current += (current ? " " : "") + rest;
+          return;
+        }
+        if (current) {
+          chunks.push(current);
+          current = "";
+          continue;
+        }
+        let split = rest.lastIndexOf(" ", maxLength);
+        if (split < maxLength * 0.35) split = maxLength;
+        chunks.push(rest.slice(0, split).trim());
+        rest = rest.slice(split).trim();
+      }
+    }
+    for (const token of tokens) add(token);
+    if (current) chunks.push(current);
+    return chunks.slice(0, 18);
+  }
+
   async function speakText(text, state = "speaking") {
     const value = String(text || "").trim();
     if (!value || containsInternalText(value)) return;
-
+    const chunks = speechChunks(value);
+    if (!chunks.length) return;
+    const epoch = speechEpoch;
     showBubble(value, state === "greeting" ? 11000 : 7600);
-    // Quiet hours govern unsolicited alerts, not owner-requested speech.
-    try {
-      const speech = await window.akCompanion.voiceSynthesize({
-        text: value,
+    // Prefetch the next synthesized sentence while the first one is playing.
+    // Never synthesize after an owner barge-in or Take Offline.
+    const synth = async (fragment) => {
+      const result = await window.akCompanion.voiceSynthesize({
+        text: fragment,
         preferred_language: preferredLanguage,
       });
-
-      if (!speech?.audio_base64) {
-        throw new Error("Google Cloud voice returned no audio.");
+      if (!result?.audio_base64) throw new Error("Cloud TTS returned no audio");
+      return String(result.audio_base64);
+    };
+    try {
+      let next = synth(chunks[0]);
+      for (let index = 0; index < chunks.length; index += 1) {
+        const base64 = await next;
+        if (epoch !== speechEpoch || localSettings.emergency_stop || !localSettings.agent_enabled) return;
+        next = index + 1 < chunks.length ? synth(chunks[index + 1]) : Promise.resolve("");
+        await playBase64(base64, state);
+        if (epoch !== speechEpoch) {
+          // Consume a prefetched response to avoid an unhandled rejection.
+          void next.catch(() => {});
+          return;
+        }
       }
-
-      await playBase64(String(speech.audio_base64), state);
     } catch (error) {
+      if (epoch !== speechEpoch) return;
       voiceDiagnostic("playback-failed");
       human.setSpeechLevel(0);
       speaking = false;
-      human.status(
-        `Real cloud voice unavailable · ${safeError(error)}`,
-        "warning",
-      );
+      human.status(`Cloud voice unavailable · ${safeError(error)}`, "warning");
     }
   }
 
@@ -742,6 +785,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         content: text,
         preferred_language: preferredLanguage,
         use_company_brain: true,
+        include_audio: false, // fetch text first; stream spoken sentence chunks separately
       });
 
       const answer = String(turn?.response_text || "").trim();
@@ -755,12 +799,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
       busyGenerating = false;
 
-      if (turn?.audio_base64) {
-        showBubble(answer);
-        await playBase64(String(turn.audio_base64));
-      } else {
-        await speakText(answer);
-      }
+      await speakText(answer);
 
       activateConversation();
       if (!busyGenerating) setState("attentive");

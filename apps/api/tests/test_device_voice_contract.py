@@ -250,3 +250,7 @@ def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_hea
         json={**payload, "idempotency_key": "android_remote_00000003"},
     )
     assert forbidden.status_code == 403
+\n\ndef test_text_first_voice_turn_contract() -> None:
+    payload = device_voice.VoiceTurnRequest(content="Hello", include_audio=False)
+    assert payload.include_audio is False
+    assert device_voice.VoiceTurnRequest(content="Hello").include_audio is True
