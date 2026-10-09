@@ -31,6 +31,8 @@ from app.models import (
 )
 from app.services.access import get_membership_for_workspace
 from app.services.audit import record_audit_event
+from app.services.entitlements import tenant_has_module
+from app.services.job_runtime import append_job_event
 from app.services.knowledge_retrieval import RetrievalActor
 from app.services.research_intelligence import (
     ResearchIntelligenceError,
@@ -199,6 +201,12 @@ class VoiceAudioRequest(BaseModel):
 class VoiceTextRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     preferred_language: Language = "roman_ur"
+
+
+class DeviceWorkRequest(BaseModel):
+    task: Literal["system_snapshot", "evidence_review"]
+    focus: Literal["operations", "revenue", "customer", "executive"] = "operations"
+    idempotency_key: str = Field(min_length=8, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class VoiceTurnRequest(BaseModel):
@@ -659,6 +667,93 @@ def verified_workforce(
         "read_only": True,
         "external_actions": False,
     }
+
+
+@router.post("/workforce/jobs")
+def launch_verified_internal_job(
+    payload: DeviceWorkRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Owner-clicked, tenant-scoped internal evidence task. No external action."""
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    user = db.get(User, device.owner_user_id)
+    tenant = db.get(Tenant, device.tenant_id)
+    if user is None or not user.is_active or tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
+    membership = get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug)
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Workspace access revoked")
+    permission_codes = {permission.code for permission in membership.role.permissions}
+    if not (user.is_platform_admin or "jobs.manage" in permission_codes):
+        raise HTTPException(status_code=403, detail="Job management permission required")
+    if not user.is_platform_admin and not tenant_has_module(
+        db, tenant_id=device.tenant_id, module_key="workflows",
+    ):
+        raise HTTPException(status_code=403, detail="Workflow entitlement required")
+
+    handler_key = {
+        "system_snapshot": "internal.system_snapshot",
+        "evidence_review": "internal.workflow_evidence_review",
+    }[payload.task]
+    focus = payload.focus if payload.task == "evidence_review" else "operations"
+    key = f"companion:{payload.idempotency_key}"
+    existing = db.scalar(
+        select(JobRun).where(
+            JobRun.tenant_id == device.tenant_id,
+            JobRun.idempotency_key == key,
+        )
+    )
+    if existing is not None:
+        if (
+            existing.owner_type != "user"
+            or existing.owner_id != user.id
+            or existing.handler_key != handler_key
+            or (existing.run_metadata or {}).get("focus", "operations") != focus
+        ):
+            raise HTTPException(status_code=409, detail="Idempotency key already in use")
+        return {"id": existing.id, "status": existing.status, "duplicate": True}
+
+    job = JobRun(
+        tenant_id=device.tenant_id,
+        job_key=f"companion_{payload.task}",
+        handler_key=handler_key,
+        name="Executive Companion system snapshot" if payload.task == "system_snapshot"
+            else f"Executive Companion {focus} evidence review",
+        status="queued",
+        progress=0,
+        owner_type="user",
+        owner_id=user.id,
+        queue_name="default",
+        idempotency_key=key,
+        requires_approval=False,
+        max_attempts=2,
+        run_metadata={
+            "focus": focus,
+            "surface": "executive-companion",
+            "external_execution": False,
+            "outbound_enabled": False,
+            "requested_from_device": device.id,
+        },
+    )
+    db.add(job)
+    db.flush()
+    append_job_event(
+        db, job, event_type="created",
+        message="Owner explicitly queued a governed internal evidence task.",
+        evidence={"handler_key": handler_key, "external_execution": False},
+    )
+    record_audit_event(
+        db,
+        tenant_id=device.tenant_id,
+        actor_user_id=user.id,
+        action="companion.job.queued",
+        resource_type="job_run",
+        resource_id=job.id,
+        metadata={"handler_key": handler_key, "external_actions": False},
+    )
+    db.commit()
+    return {"id": job.id, "status": job.status, "duplicate": False}
 
 
 @router.get("/briefing")
