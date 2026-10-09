@@ -7,6 +7,7 @@ on:
       - feature/executive-companion-master-agent-20260925
       - feature/executive-companion-videos-rebuild-20261009
     paths:
+      - docs/executive-companion/PREVIEW_TRIGGER.txt
       - "apps/windows-companion/**"
       - "package.json"
       - "package-lock.json"

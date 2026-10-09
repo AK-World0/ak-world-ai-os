@@ -4,6 +4,7 @@ on:
     branches:
       - feature/executive-companion-videos-rebuild-20261009
     paths:
+      - docs/executive-companion/PREVIEW_TRIGGER.txt
       - ".github/workflows/executive-companion-final-gates.yml"
       - "apps/api/app/api/routes/device_voice.py"
       - "apps/api/tests/test_device_voice_contract.py"

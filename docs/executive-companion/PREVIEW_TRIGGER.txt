@@ -12,3 +12,5 @@ Second private preview candidate: corrected Electron Builder implicit publish is
 Final-candidate engineering preview retry — 2026-10-09: preserve authoritative master spec, corrected Android-to-Windows app contract, authenticated command history and safe queued-command cancellation. Still not owner-accepted; no production deploy.
 
 Owner-facing engineering candidate retry: safety-gated Take Offline, always available tray Emergency Stop, voice stale-response suppression and cross-device command receipts. This is a PRIVATE DRAFT preview, not final acceptance. 2026-10-09.
+
+Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedded VRM blob textures permitted locally; both human presets and final smoke markers required; Emergency Stop revokes queued remote execution tickets. All workflows must validate this exact candidate. Physical acceptance, existing-key Android signing, and staging deployment remain separate gates.
