@@ -595,6 +595,30 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       return true;
     }
 
+    // Read-only live Business OS snapshot; no simulated specialist execution.
+    if (hasAny([
+      "team status", "agent status", "agents kya kar rahe", "team kya kar rahi",
+      "mere agents", "meri team", "show agent work", "show my jobs",
+      "kaun sa agent kaam", "workforce status",
+    ])) {
+      try {
+        const data = await window.akCompanion.verifiedWorkforce();
+        if (data?.source !== "verified_tenant_database") throw new Error("Unverified workforce snapshot");
+        const agents = Array.isArray(data.agents) ? data.agents : [];
+        const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+        const busy = agents.filter((agent) =>
+          agent.active === true && ["busy", "working", "running", "executing"].includes(String(agent.status || "").toLowerCase())
+        ).length;
+        const activeJobs = jobs.filter((job) =>
+          ["queued", "running", "scheduled", "retry_wait", "waiting_approval"].includes(String(job.status || "").toLowerCase())
+        ).length;
+        await speakLocalConfirmation(`${owner}, Business OS ke verified record mein ${agents.length} agents hain, jin mein ${busy} currently working report ho rahe hain. ${activeJobs} jobs pending ya active hain.`);
+      } catch {
+        await speakLocalConfirmation(`${owner}, main is waqt Business OS ki agent status verify nahi kar pa raha. Koi result assume nahi karunga.`);
+      }
+      return true;
+    }
+
     const appCommands = [
       { words: ["notepad", "note pad", "نوٹ پیڈ"], alias: "notepad", reply: "Notepad khol raha hoon." },
       { words: ["calculator", "calc", "کیلکولیٹر"], alias: "calculator", reply: "Calculator khol raha hoon." },
