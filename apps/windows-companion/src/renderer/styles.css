@@ -13,3 +13,6 @@
 #voice-diagnostic-list{grid-column:1/-1;display:grid;gap:7px;color:#2b477d;font-size:12px}
 #voice-diagnostic-list div{border:1px solid #e2eaff;border-radius:11px;padding:9px 12px;background:#fff}
 @media(max-width:700px){.voice-diagnostic{grid-template-columns:1fr}}
+
+/* Verified workforce list: displayed only from authenticated job briefing. */
+.workforce-job{align-items:flex-start}.workforce-job strong{max-width:58%;overflow-wrap:anywhere}.workforce-job span{text-transform:none;text-align:right;overflow-wrap:anywhere}
