@@ -529,6 +529,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       avatar_scale: Number(q("avatar-scale").value),
       avatar_position: q("avatar-position").value,
       active_avatar_id: selectedAvatar,
+      assistant_name: q("agent-name").value.trim(),
+      wake_name: q("agent-name").value.trim(),
+      preferred_language: q("preferred-language").value,
       quiet_hours_enabled: q("quiet-hours-enabled").checked,
       quiet_hours_start: q("quiet-hours-start").value,
       quiet_hours_end: q("quiet-hours-end").value,
@@ -609,7 +612,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     const pendingHumanVisual = selectedAvatarItem().kind === "human" && !(await selectedModelReady());
 
-    await saveCloudProfile();
+    // Local identity and presence remain usable during a cloud profile outage.
+    // A failed cloud sync must be reported, not hide the selected character.
+    let cloudWarning = "";
+    try { await saveCloudProfile(); }
+    catch (error) { cloudWarning = readableError(error); }
 
     const localNext = await window.akCompanion.localSettingsUpdate(
       localPayload({ agent_enabled: true, emergency_stop: false })
@@ -619,9 +626,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const liveState = await window.akCompanion.setAgentLive(true);
     applyLocal(liveState);
 
-    message(pendingHumanVisual
-      ? "Your selected Female/Male voice is live. AK Nova is the temporary visible companion until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
-      : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.");
+    message(cloudWarning
+      ? `Companion is enabled locally, but cloud voice settings could not sync: ${cloudWarning}. Cloud conversation and selected voice may be unavailable until reconnected.`
+      : pendingHumanVisual
+        ? "Female/Male voice identity selected. AK Nova is the temporary visual until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
+        : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.", cloudWarning ? "warning" : "info");
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
