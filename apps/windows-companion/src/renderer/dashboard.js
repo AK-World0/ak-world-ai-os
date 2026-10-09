@@ -439,6 +439,30 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("make-live").disabled = snapshot.paired !== true;
   }
 
+  function renderVerifiedWorkforce(data) {
+    const output = q("workforce-jobs");
+    const status = q("workforce-status");
+    if (!output || !status) return;
+    output.replaceChildren();
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    status.textContent = jobs.length
+      ? `${jobs.length} active or pending job(s) reported by Business OS.`
+      : "No active or pending jobs returned by Business OS. No specialist activity is being claimed.";
+    for (const job of jobs) {
+      const entry = document.createElement("div");
+      entry.className = "workforce-job";
+      const identity = document.createElement("strong");
+      identity.textContent = String(job.name || "Unnamed job");
+      const details = document.createElement("span");
+      const state = String(job.status || "unknown");
+      const progress = Number(job.progress);
+      const bounded = Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : null;
+      details.textContent = [state, bounded === null ? "" : `${bounded}% reported`, job.requires_approval ? "approval required" : ""].filter(Boolean).join(" · ");
+      entry.append(identity, details);
+      output.appendChild(entry);
+    }
+  }
+
   function renderBriefing(data) {
     const briefing = data || {};
     const meetings = Array.isArray(briefing.meetings) ? briefing.meetings : [];
@@ -448,6 +472,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("metric-meetings").textContent = String(meetings.length);
     q("metric-unread").textContent = String(unread.reduce((sum, item) => sum + Number(item.unread_count || 0), 0));
     q("metric-jobs").textContent = String(jobs.length);
+    renderVerifiedWorkforce(briefing);
     q("metric-approvals").textContent = String(approvals.length);
     q("briefing-text").textContent = String(briefing.text || "No briefing data is currently available.");
 
@@ -481,11 +506,20 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function refreshBriefing() {
-    if (!snapshot?.paired) return;
+    if (!snapshot?.paired) {
+      const status = q("workforce-status");
+      if (status) status.textContent = "Pair this device before loading Business OS jobs.";
+      return;
+    }
     const button = q("refresh-briefing");
     button.disabled = true;
     try { renderBriefing(await window.akCompanion.voiceBriefing()); }
-    catch (error) { q("briefing-text").textContent = readableError(error); }
+    catch (error) {
+      q("briefing-text").textContent = readableError(error);
+      const status = q("workforce-status");
+      if (status) status.textContent = "Could not verify job status: " + readableError(error);
+      q("workforce-jobs")?.replaceChildren();
+    }
     finally { button.disabled = false; }
   }
 
@@ -635,6 +669,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   });
 
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
+  q("refresh-workforce").addEventListener("click", () => void refreshBriefing());
 
   const VOICE_DIAG_LABELS = Object.freeze({
     "mic-ready": "Microphone permission granted and capture armed",
