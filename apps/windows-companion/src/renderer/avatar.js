@@ -261,6 +261,17 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   function applyLocalSettings(next) {
     const wasLive = localSettings.agent_enabled === true && localSettings.emergency_stop !== true;
     localSettings = { ...localSettings, ...(next || {}) };
+    // Local voice identity survives transient backend outages; server profile
+    // still takes precedence when a verified profile is available.
+    if (typeof localSettings.assistant_name === "string" && localSettings.assistant_name.trim()) {
+      profile.assistant_name = localSettings.assistant_name.trim();
+    }
+    if (typeof localSettings.wake_name === "string" && localSettings.wake_name.trim()) {
+      profile.wake_name = localSettings.wake_name.trim();
+    }
+    if (["en", "roman_ur", "ur", "hi", "zh"].includes(localSettings.preferred_language)) {
+      preferredLanguage = localSettings.preferred_language;
+    }
     const isLive = localSettings.agent_enabled === true && localSettings.emergency_stop !== true;
     human.setScale(localSettings.avatar_scale || profile.avatar_scale || 70);
     if (!isLive) {
