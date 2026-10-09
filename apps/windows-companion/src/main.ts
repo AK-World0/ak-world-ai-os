@@ -644,6 +644,25 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 }
 
 
+async function takeCompanionOffline(emergency = false): Promise<void> {
+  const stored = await loadLocalSettings();
+  const next: LocalAgentSettings = {
+    ...stored,
+    agent_enabled: false,
+    mic_muted: emergency ? true : stored.mic_muted,
+    emergency_stop: emergency ? true : stored.emergency_stop,
+  };
+  // Immediately revoke presence first. Persistence failures must never
+  // leave an apparently stopped companion active in this session.
+  currentLocalSettings = next;
+  await destroyAvatarWindow();
+  try { await saveLocalSettings(next); }
+  finally {
+    mainWindow?.webContents.send("companion:local-settings", next);
+    rebuildTrayMenu();
+  }
+}
+
 function rebuildTrayMenu(): void {
   if (!tray) return;
   const live =
@@ -659,15 +678,23 @@ function rebuildTrayMenu(): void {
       },
     },
     {
-      label: live ? "Take Executive Agent Offline" : "Make Executive Agent Live",
-      click: async () => {
-        const current = await loadLocalSettings();
-        const next = { ...current, agent_enabled: !live, emergency_stop: live ? current.emergency_stop : false };
-        await saveLocalSettings(next);
-        currentLocalSettings = next;
-        mainWindow?.webContents.send("companion:local-settings", next);
-        await syncAvatarPresence(next);
-        rebuildTrayMenu();
+      label: live ? "Take Executive Agent Offline" : "Configure Agent & Make Live in Dashboard",
+      click: () => {
+        if (live) {
+          void takeCompanionOffline(false).catch((error) =>
+            console.error("AK_COMPANION_OFFLINE_FAILED", String(error)));
+        } else {
+          // No shortcut may silently bypass dashboard owner configuration.
+          mainWindow?.show();
+          mainWindow?.focus();
+        }
+      },
+    },
+    {
+      label: "EMERGENCY STOP — mute and hide companion",
+      click: () => {
+        void takeCompanionOffline(true).catch((error) =>
+          console.error("AK_COMPANION_EMERGENCY_STOP_FAILED", String(error)));
       },
     },
     { type: "separator" },
