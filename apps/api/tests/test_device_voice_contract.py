@@ -239,6 +239,41 @@ def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_hea
     assert receipt.status_code == 200
     assert receipt.json()["verified"] is False
 
+    # A different paired desktop never gains access to the issuing phone's
+    # command history or its cancellation endpoint.
+    foreign_history = client.get("/api/v1/device-voice/remote/windows/history", headers=desktop)
+    assert foreign_history.status_code == 403
+    foreign_cancel = client.post(
+        f"/api/v1/device-voice/remote/windows/commands/{command_id}/cancel",
+        headers=desktop,
+    )
+    assert foreign_cancel.status_code == 403
+
+    # Cancellation is allowed only before the PC receives the command.
+    if queued.json()["status"] == "queued":
+        cancelled = client.post(
+            f"/api/v1/device-voice/remote/windows/commands/{command_id}/cancel",
+            headers=phone,
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["status"] == "cancelled"
+        after_cancel = client.get(
+            "/api/v1/device-voice/remote/windows/history", headers=phone
+        )
+        item = next(
+            entry for entry in after_cancel.json()["commands"]
+            if entry["command_id"] == command_id
+        )
+        assert item["can_cancel"] is False
+        assert item["verified"] is False
+        assert "text" not in item and "command_payload" not in item
+    else:
+        no_cancel = client.post(
+            f"/api/v1/device-voice/remote/windows/commands/{command_id}/cancel",
+            headers=phone,
+        )
+        assert no_cancel.status_code == 409
+
     unauthorized = client.post(
         "/api/v1/device-voice/remote/windows/launch",
         headers=phone,
