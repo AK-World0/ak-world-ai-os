@@ -1,0 +1,8 @@
+Engineering Windows preview candidate — October 9, 2026
+This triggers a PRIVATE DRAFT prerelease from the isolated feature branch.
+Do not merge to main; no production or user acceptance claimed.
+Includes CC0 rigged VRoid female/male character presets verified at build time,
+low-latency Google Chirp speech turns, governed Business OS task monitor,
+and authorized Android-to-Windows remote app/notes command foundation.
+Android signing identity is not modified by this draft preview.
+Latest reference: docs/executive-companion/REFERENCE_LOCK_20261009.md
