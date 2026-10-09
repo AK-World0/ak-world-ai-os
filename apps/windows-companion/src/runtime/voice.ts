@@ -3,7 +3,7 @@ import type { StoredIdentity } from "./types";
 export async function deviceVoiceRequest(
   identity: StoredIdentity,
   secret: string,
-  route: "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce",
+  route: "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
   method: "GET" | "PUT" | "POST",
   payload?: unknown,
 ): Promise<Record<string, unknown>> {
