@@ -54,6 +54,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   let utteranceStartedAt = 0;
   let lastLoudAt = 0;
   let loudFrames = 0;
+  let bargeInFrames = 0;
   let noiseFloor = 0.008;
   let busyGenerating = false;
   let speaking = false;
@@ -862,10 +863,22 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const loud = rms > threshold;
 
     if (speaking) {
-      // Do not transcribe our own Google TTS as an incoming command.
+      // Acoustic echo cancellation is requested from Chromium. Require a
+      // substantially louder, sustained near-field voice before interrupting
+      // playback; echo alone must not become a fake owner command.
+      const interruptionThreshold = Math.max(0.075, noiseFloor * 9);
+      bargeInFrames = rms > interruptionThreshold
+        ? Math.min(10, bargeInFrames + 1) : Math.max(0, bargeInFrames - 2);
       loudFrames = 0;
+      if (bargeInFrames >= 8 && !transcribing && !busyGenerating) {
+        bargeInFrames = 0;
+        setState("interrupted");
+        stopCurrentAudio();
+        beginUtterance();
+      }
       return;
     }
+    bargeInFrames = 0;
 
     if (busyGenerating || transcribing) return;
 
