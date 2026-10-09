@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/executive-companion-master-agent-20260925
+      - feature/executive-companion-videos-rebuild-20261009
     paths:
       - "apps/windows-companion/**"
       - "package.json"
