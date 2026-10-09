@@ -257,3 +257,64 @@ def test_text_first_voice_turn_contract() -> None:
     payload = device_voice.VoiceTurnRequest(content="Hello", include_audio=False)
     assert payload.include_audio is False
     assert device_voice.VoiceTurnRequest(content="Hello").include_audio is True
+
+
+def test_android_remote_desktop_note_is_permission_gated(client, auth_headers) -> None:
+    """Android-to-Windows note creation must never bypass a file-write grant."""
+    from sqlalchemy import select
+    from app.core.database import SessionLocal
+    from app.models import DeviceCommand
+
+    def pair(platform: str, key: str, capabilities: list[str]) -> dict:
+        response = client.post(
+            "/api/v1/workspaces/ak-world/devices/pairings",
+            headers=auth_headers,
+            json={
+                "display_name": "Companion Note",
+                "platform": platform,
+                "device_type": "mobile" if platform == "android" else "desktop",
+                "requested_capabilities": capabilities,
+            },
+        )
+        assert response.status_code == 201, response.text
+        claimed = client.post(
+            "/api/v1/device-pairing/claim",
+            json={"pairing_token": response.json()["pairing_token"], "device_key": key},
+        )
+        assert claimed.status_code == 200, claimed.text
+        return claimed.json()
+
+    windows = pair("windows", "notes-windows-test", ["device.apps.launch", "device.files.write"])
+    android = pair("android", "notes-android-test", ["device.apps.launch"])
+    headers = {"X-AK-Device-Secret": android["device_secret"]}
+    request = {
+        "target_device_id": windows["device_id"],
+        "filename": "Owner Notes.txt",
+        "text": "Verified owner message only.",
+        "idempotency_key": "remote_note_idem_000001",
+    }
+    created = client.post("/api/v1/device-voice/remote/windows/note", headers=headers, json=request)
+    assert created.status_code == 200, created.text
+    assert created.json()["status"] in {"queued", "dispatched"}
+    command_id = created.json()["command_id"]
+    with SessionLocal() as db:
+        command = db.scalar(select(DeviceCommand).where(DeviceCommand.id == command_id))
+        assert command is not None
+        assert command.action_type == "note.create"
+        assert command.capability == "device.files.write"
+        assert command.command_payload["filename"] == "Owner Notes.txt"
+
+    duplicate = client.post("/api/v1/device-voice/remote/windows/note", headers=headers, json=request)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+
+    traversal = client.post(
+        "/api/v1/device-voice/remote/windows/note",
+        headers=headers,
+        json={**request, "filename": "../../secrets.txt", "idempotency_key": "remote_note_idem_000002"},
+    )
+    assert traversal.status_code == 422
+
+    status = client.get(f"/api/v1/device-voice/remote/windows/commands/{command_id}", headers=headers)
+    assert status.status_code == 200
+    assert status.json()["verified"] is False
