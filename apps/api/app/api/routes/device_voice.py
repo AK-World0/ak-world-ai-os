@@ -25,12 +25,21 @@ from app.models import (
     ApprovalRequest,
     CalendarEventMirror,
     CustomerConversation,
+    DeviceCapabilityGrant,
+    DeviceCommand,
+    ExecutiveDevice,
     JobRun,
     Tenant,
     User,
 )
 from app.services.access import get_membership_for_workspace
 from app.services.audit import record_audit_event
+from app.services.device_commands import (
+    attempt_dispatch_device_command,
+    command_request_fingerprint,
+    expire_device_command,
+)
+from app.services.device_security import DEVICE_CAPABILITIES
 from app.services.entitlements import tenant_has_module
 from app.services.job_runtime import append_job_event
 from app.services.knowledge_retrieval import RetrievalActor
@@ -201,6 +210,12 @@ class VoiceAudioRequest(BaseModel):
 class VoiceTextRequest(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
     preferred_language: Language = "roman_ur"
+
+
+class RemoteWindowsLaunchRequest(BaseModel):
+    target_device_id: str = Field(min_length=30, max_length=48)
+    app: Literal["notepad", "calculator", "explorer", "paint", "browser"]
+    idempotency_key: str = Field(min_length=12, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class DeviceWorkRequest(BaseModel):
@@ -611,6 +626,155 @@ def _greeting_text(profile: dict[str, Any]) -> str:
     if style == "namaste":
         return "Namaste."
     return f"Hello, {assistant_name} is ready."
+
+
+# Only an explicitly paired Android device can request this low-risk
+# desktop operation. Dangerous shell/file/GUI actions are deliberately excluded.
+def _remote_phone_owner(db: DbSession, secret: str | None):
+    source, _ = _authenticate_device(db, device_secret=secret)
+    if source.platform.lower() != "android" or source.trust_level != "paired":
+        raise HTTPException(status_code=403, detail="Paired Android Companion required")
+    user = db.get(User, source.owner_user_id)
+    tenant = db.get(Tenant, source.tenant_id)
+    if user is None or not user.is_active or tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
+    membership = get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug)
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Owner workspace membership required")
+    permissions = {p.code for p in membership.role.permissions}
+    if not (user.is_platform_admin or "devices.commands.manage" in permissions):
+        raise HTTPException(status_code=403, detail="Device command permission required")
+    return source, user
+
+
+@router.get("/remote/windows")
+def remote_windows_targets(
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    source, user = _remote_phone_owner(db, x_ak_device_secret)
+    desktops = db.scalars(
+        select(ExecutiveDevice).where(
+            ExecutiveDevice.tenant_id == source.tenant_id,
+            ExecutiveDevice.owner_user_id == user.id,
+            ExecutiveDevice.platform == "windows",
+            ExecutiveDevice.status == "trusted",
+            ExecutiveDevice.trust_level == "paired",
+            ExecutiveDevice.revoked_at.is_(None),
+        ).order_by(ExecutiveDevice.display_name.asc()).limit(15)
+    ).all()
+    ids = [item.id for item in desktops]
+    allowed_ids = set(db.scalars(select(DeviceCapabilityGrant.device_id).where(
+        DeviceCapabilityGrant.tenant_id == source.tenant_id,
+        DeviceCapabilityGrant.device_id.in_(ids),
+        DeviceCapabilityGrant.capability == "device.apps.launch",
+        DeviceCapabilityGrant.allowed.is_(True),
+        DeviceCapabilityGrant.approval_required.is_(False),
+    )).all()) if ids else set()
+    return {
+        "devices": [
+            {
+                "id": item.id,
+                "name": item.display_name,
+                "connection_state": item.connection_state,
+            } for item in desktops if item.id in allowed_ids
+        ],
+        "permitted_actions": ["notepad", "calculator", "explorer", "paint", "browser"],
+        "external_actions": False,
+    }
+
+
+@router.post("/remote/windows/launch")
+def remote_windows_launch(
+    payload: RemoteWindowsLaunchRequest,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    source, user = _remote_phone_owner(db, x_ak_device_secret)
+    target = db.scalar(select(ExecutiveDevice).where(
+        ExecutiveDevice.id == payload.target_device_id,
+        ExecutiveDevice.tenant_id == source.tenant_id,
+        ExecutiveDevice.owner_user_id == user.id,
+        ExecutiveDevice.platform == "windows",
+        ExecutiveDevice.status == "trusted",
+        ExecutiveDevice.trust_level == "paired",
+        ExecutiveDevice.revoked_at.is_(None),
+    ))
+    if target is None:
+        raise HTTPException(status_code=404, detail="Trusted owner Windows PC not found")
+    grant = db.scalar(select(DeviceCapabilityGrant).where(
+        DeviceCapabilityGrant.tenant_id == source.tenant_id,
+        DeviceCapabilityGrant.device_id == target.id,
+        DeviceCapabilityGrant.capability == "device.apps.launch",
+    ))
+    if not grant or not grant.allowed or grant.approval_required:
+        raise HTTPException(status_code=403, detail="Owner must separately allow low-risk app launch on PC")
+    spec = DEVICE_CAPABILITIES["device.apps.launch"]
+    if spec.approval_required:
+        raise HTTPException(status_code=403, detail="Current policy requires owner approval")
+    command_payload = {"app_id": payload.app}
+    fingerprint = command_request_fingerprint(
+        device_id=target.id, action_type="app.launch",
+        payload=command_payload, timeout_seconds=120,
+        requested_by_agent_id=None, correlation_id=source.id,
+    )
+    key = f"phone:{source.id}:{payload.idempotency_key}"
+    existing = db.scalar(select(DeviceCommand).where(
+        DeviceCommand.tenant_id == source.tenant_id,
+        DeviceCommand.idempotency_key == key,
+    ))
+    if existing:
+        if existing.request_fingerprint != fingerprint:
+            raise HTTPException(status_code=409, detail="Request key reused for different action")
+        return {"command_id": existing.id, "status": existing.status, "duplicate": True}
+    now = datetime.now(UTC)
+    item = DeviceCommand(
+        tenant_id=source.tenant_id, device_id=target.id,
+        requested_by_user_id=user.id, requested_by_agent_id=None,
+        action_type="app.launch", capability="device.apps.launch",
+        risk_level=spec.risk_level, status="queued",
+        idempotency_key=key, request_fingerprint=fingerprint,
+        correlation_id=source.id, approval_required=False,
+        timeout_seconds=120, expires_at=now + timedelta(minutes=10),
+        command_payload=command_payload, command_result={}, verification={},
+    )
+    db.add(item)
+    db.flush()
+    record_audit_event(
+        db, tenant_id=source.tenant_id, actor_user_id=user.id,
+        action="companion.android.remote_app_launch.requested",
+        resource_type="device_command", resource_id=item.id,
+        metadata={"source_device": source.id, "target_device": target.id, "app": payload.app},
+    )
+    db.commit()
+    attempt_dispatch_device_command(db, item)
+    db.commit()
+    return {"command_id": item.id, "status": item.status, "duplicate": False}
+
+
+@router.get("/remote/windows/commands/{command_id}")
+def remote_windows_command_status(
+    command_id: str,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    source, _ = _remote_phone_owner(db, x_ak_device_secret)
+    item = db.scalar(select(DeviceCommand).where(
+        DeviceCommand.id == command_id,
+        DeviceCommand.tenant_id == source.tenant_id,
+        DeviceCommand.correlation_id == source.id,
+        DeviceCommand.action_type == "app.launch",
+    ))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Remote request not found")
+    if expire_device_command(db, item):
+        db.commit()
+    return {
+        "command_id": item.id,
+        "status": item.status,
+        "verified": item.status == "completed" and (item.verification or {}).get("verified") is True,
+        "error": (item.error_message or "")[:160] if item.status in {"failed", "blocked", "expired", "verification_failed"} else "",
+    }
 
 
 @router.get("/workforce")
