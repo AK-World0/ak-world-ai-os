@@ -20,6 +20,8 @@ def test_voice_routes_are_mounted():
     assert "/device-voice/remote/windows/launch" in paths
     assert "/device-voice/remote/windows/note" in paths
     assert "/device-voice/remote/windows/commands/{command_id}" in paths
+    assert "/device-voice/remote/windows/history" in paths
+    assert "/device-voice/remote/windows/commands/{command_id}/cancel" in paths
 
 
 
@@ -230,6 +232,9 @@ def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_hea
     )
     assert conflict.status_code == 409
 
+    history = client.get("/api/v1/device-voice/remote/windows/history", headers=phone)
+    assert history.status_code == 200, history.text
+    assert any(item["command_id"] == command_id for item in history.json()["commands"])
     receipt = client.get(f"/api/v1/device-voice/remote/windows/commands/{command_id}", headers=phone)
     assert receipt.status_code == 200
     assert receipt.json()["verified"] is False
