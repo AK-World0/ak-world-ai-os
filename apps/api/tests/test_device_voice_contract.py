@@ -212,6 +212,11 @@ def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_hea
     assert queued.status_code == 200, queued.text
     command_id = queued.json()["command_id"]
     assert queued.json()["status"] in {"queued", "dispatched"}
+    with SessionLocal() as db:
+        command = db.scalar(select(DeviceCommand).where(DeviceCommand.id == queued.json()["command_id"]))
+        assert command is not None
+        assert command.action_type == "app.launch"
+        assert command.command_payload == {"app": "notepad"}
 
     duplicate = client.post("/api/v1/device-voice/remote/windows/launch", headers=phone, json=payload)
     assert duplicate.status_code == 200
