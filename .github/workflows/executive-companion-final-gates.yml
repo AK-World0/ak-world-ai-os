@@ -1,0 +1,119 @@
+name: Executive Companion Engineering Acceptance Gates
+on:
+  push:
+    branches:
+      - feature/executive-companion-videos-rebuild-20261009
+    paths:
+      - ".github/workflows/executive-companion-final-gates.yml"
+      - "apps/api/app/api/routes/device_voice.py"
+      - "apps/api/tests/test_device_voice_contract.py"
+      - "apps/windows-companion/**"
+      - "apps/android-companion/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: companion-engineering-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-contract:
+    name: Paired-device APIs / PostgreSQL regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: akworld_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d akworld_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@127.0.0.1:5432/akworld_ci
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: apps/api/pyproject.toml
+      - name: Install isolated API test dependencies
+        run: python -m pip install -e "./apps/api[dev]"
+      - name: Compile API and run paired-device contract regression tests
+        working-directory: apps/api
+        run: |
+          python -m compileall -q app
+          python -m pytest -q tests/test_device_voice_contract.py tests/test_executive_device_commands.py tests/test_executive_device_foundation.py
+  windows-runtime:
+    name: Windows avatar/voice dashboard Electron smoke
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run windows:quality
+      - run: npm --workspace @ak-world/windows-companion run build
+      - name: Real Electron runtime smoke including male/female VRM
+        shell: pwsh
+        run: |
+          Set-Location apps/windows-companion
+          npx electron . --ak-smoke-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  android-build:
+    name: Android code and unsigned-debug build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Android unit tests and debug APK compile (no signing reset)
+        working-directory: apps/android-companion
+        run: gradle --no-daemon testDebugUnitTest assembleDebug
+  engineering-summary:
+    name: Engineering checks only — physical acceptance always separate
+    needs: [backend-contract, windows-runtime, android-build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all automated gates and disclose excluded physical tests
+        env:
+          BACKEND: ${{ needs.backend-contract.result }}
+          WINDOWS: ${{ needs.windows-runtime.result }}
+          ANDROID: ${{ needs.android-build.result }}
+        run: |
+          {
+            echo "## AK World Executive Companion — automated engineering gate"
+            echo "Backend contract: $BACKEND"
+            echo "Windows Electron + VRM: $WINDOWS"
+            echo "Android debug build: $ANDROID"
+            echo
+            echo "**NOT TESTED BY THIS WORKFLOW:** real owner Windows/Android devices, current staging backend deployment, physical mic / multilingual speech quality, high-fidelity photorealism, full-duplex speech, unrestricted GUI automation, existing production Android signing key or owner approval."
+            echo "**Passing this job MUST NOT be called FINAL PRODUCT PASS or used to merge/deploy production.**"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$BACKEND" = "success"
+          test "$WINDOWS" = "success"
+          test "$ANDROID" = "success"
