@@ -9,7 +9,7 @@ export const AVATAR_CATALOG = [
     slot: "female",
     voice_gender: "female",
     theme: "blue",
-    description: "Natural female executive voice; AK Nova appears temporarily until a licensed realistic female GLB/VRM is imported.",
+    description: "CC0 licensed rigged VRoid female 3D preset. Import your own approved photorealistic model to replace it.",
   },
   {
     id: "human_male",
@@ -21,7 +21,7 @@ export const AVATAR_CATALOG = [
     slot: "male",
     voice_gender: "male",
     theme: "executive",
-    description: "Natural male executive voice; AK Nova appears temporarily until a licensed realistic male GLB/VRM is imported.",
+    description: "CC0 licensed rigged VRoid male 3D preset. Import an approved photorealistic model to replace it.",
   },
   {
     id: "ak_bot_blue",

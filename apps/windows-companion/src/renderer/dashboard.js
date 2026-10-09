@@ -28,6 +28,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function selectedModelReadyFor(item) {
+    if (item.kind === "human") return true; // CC0 rigged VRMs are bundled at build time.
     if (!item.slot) return true;
     try {
       const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -63,14 +64,18 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
             }
           }
         } else {
-          // No misleading white mannequin: a female/male VOICE identity with
-          // an explicitly labelled temporary robot visual remains usable.
-          const key = `voice-identity:${item.presentation}:nova`;
+          const key = `bundled:cc0:${item.presentation}`;
           if (dashboardAgentKey !== key) {
-            await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
-            dashboardAgentKey = key;
+            try {
+              await dashboardAgent.loadBundledHuman(item.presentation);
+              dashboardAgentKey = key;
+              q("avatar-import-result").textContent = `${item.name} CC0 3D preset loaded. Preview and approve animation quality before final release.`;
+            } catch (error) {
+              await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+              dashboardAgentKey = "";
+              q("avatar-import-result").textContent = `CC0 human preset failed: ${readableError(error)}. Nova is temporary.`;
+            }
           }
-          q("avatar-import-result").textContent = `${item.name} voice is ready. Until you import a licensed, textured human model, AK Nova is the visible companion.`;
         }
       } else if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -251,7 +256,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
           badge.textContent = `IMPORTED · ${payload.info.original_name} · CHECK PREVIEW`;
           badge.classList.remove("ready");
         } else {
-          badge.textContent = item.kind === "human" ? "VOICE READY · NOVA VISUAL UNTIL IMPORT" : "CUSTOM MODEL REQUIRED";
+          badge.textContent = item.kind === "human" ? "CC0 HUMAN MODEL BUNDLED" : "CUSTOM MODEL REQUIRED";
           badge.classList.remove("ready");
         }
       } catch {
@@ -742,7 +747,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     validateIdentity();
 
-    const pendingHumanVisual = selectedAvatarItem().kind === "human" && !(await selectedModelReady());
+    const pendingHumanVisual = false; // Imported model errors are shown inside each live preview.
 
     // Local identity and presence remain usable during a cloud profile outage.
     // A failed cloud sync must be reported, not hide the selected character.

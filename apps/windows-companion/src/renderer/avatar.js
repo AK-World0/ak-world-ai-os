@@ -318,12 +318,18 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
             }
           }
         } else {
-          const key = `voice-identity:${item.presentation}:nova`;
+          const key = `bundled:cc0:${item.presentation}`;
           if (force || key !== loadedAvatarKey) {
-            await human.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
-            loadedAvatarKey = key;
+            try {
+              await human.loadBundledHuman(item.presentation);
+              loadedAvatarKey = key;
+              human.status("", "ready");
+            } catch (error) {
+              await human.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+              loadedAvatarKey = "";
+              human.status(`CC0 human preset could not load: ${safeError(error)}. Nova is temporary.`, "warning");
+            }
           }
-          human.status(`${item.name} voice selected. Nova is visible until a licensed realistic human model is imported.`, "warning");
         }
         return;
       }

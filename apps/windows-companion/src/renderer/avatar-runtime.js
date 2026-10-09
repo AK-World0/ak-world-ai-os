@@ -3,6 +3,8 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
 import godotRobotUrl from "./assets/GodotRobot.glb?url";
+import femaleCC0Url from "./assets/avatars/CC0_HairSample_Female.vrm?url";
+import maleCC0Url from "./assets/avatars/CC0_HairSample_Male.vrm?url";
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -665,6 +667,23 @@ export class HumanAvatarRuntime {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`Avatar asset failed to load (${response.status}).`);
     await this.loadBuffer(await response.arrayBuffer(), key, label);
+  }
+
+  async loadBundledHuman(presentation = "female") {
+    const gender = presentation === "male" ? "male" : "female";
+    const url = gender === "male" ? maleCC0Url : femaleCC0Url;
+    const key = `cc0-vroid-hair-sample:${gender}`;
+    if (this.currentKey === key) return;
+    this.status(`Loading licensed ${gender} VRM avatar…`);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Bundled CC0 avatar could not be loaded.");
+    await this.loadBuffer(await response.arrayBuffer(), key, `VRoid CC0 ${gender} preset`);
+    const diagnostics = this.diagnostics();
+    if (diagnostics.loaded !== true || diagnostics.inView !== true ||
+        diagnostics.bones < 10 || diagnostics.texturedMaterials < 1) {
+      this.clearModel();
+      throw new Error("CC0 human avatar failed skeleton, texture or visibility validation.");
+    }
   }
 
   async loadCustom(payload) {
