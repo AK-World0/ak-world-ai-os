@@ -760,6 +760,38 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     void refreshVerifiedWorkforce();
   });
 
+  async function submitInternalWork(task) {
+    const label = q("workforce-request-feedback");
+    const system = q("run-system-snapshot");
+    const review = q("run-evidence-review");
+    if (!snapshot?.paired) {
+      label.textContent = "Pair the desktop first to request a real job.";
+      return;
+    }
+    system.disabled = true;
+    review.disabled = true;
+    label.textContent = "Requesting governed Business OS job…";
+    try {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const key = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+      const receipt = await window.akCompanion.internalWorkRequest({
+        task, focus: "operations", idempotency_key: key,
+      });
+      if (!receipt?.id || !receipt?.status) throw new Error("No verified job receipt returned");
+      label.textContent = `Job ${receipt.status} · ID ${receipt.id}. Refresh to see worker updates; completion is not assumed.`;
+      await refreshVerifiedWorkforce();
+    } catch (error) {
+      label.textContent = "Job was not confirmed: " + readableError(error);
+    } finally {
+      system.disabled = false;
+      review.disabled = false;
+    }
+  }
+
+  q("run-system-snapshot").addEventListener("click", () => void submitInternalWork("system_snapshot"));
+  q("run-evidence-review").addEventListener("click", () => void submitInternalWork("evidence_review"));
+
   const VOICE_DIAG_LABELS = Object.freeze({
     "mic-ready": "Microphone permission granted and capture armed",
     "mic-failed": "Microphone permission/capture failed",
