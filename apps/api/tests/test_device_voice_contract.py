@@ -154,3 +154,99 @@ def test_companion_internal_job_receipt_and_worker_execution(client, auth_header
         json={**task, "idempotency_key": "with spaces"},
     )
     assert invalid.status_code == 422
+
+
+def test_android_owner_remote_windows_launch_guards_and_receipt(client, auth_headers) -> None:
+    """Phone can request only an explicitly granted low-risk Windows launch."""
+    from app.core.database import SessionLocal
+    from app.models import DeviceCapabilityGrant, ExecutiveDevice
+    from sqlalchemy import select
+
+    def pair(platform: str, key: str) -> dict:
+        created = client.post(
+            "/api/v1/workspaces/ak-world/devices/pairings",
+            headers=auth_headers,
+            json={
+                "display_name": f"Test {platform}",
+                "platform": platform,
+                "device_type": "desktop" if platform == "windows" else "mobile",
+                "requested_capabilities": ["device.apps.launch"],
+            },
+        )
+        assert created.status_code == 201, created.text
+        claimed = client.post(
+            "/api/v1/device-pairing/claim",
+            json={"pairing_token": created.json()["pairing_token"], "device_key": key},
+        )
+        assert claimed.status_code == 200, claimed.text
+        return claimed.json()
+
+    windows = pair("windows", "companion-remote-windows-01")
+    android = pair("android", "companion-remote-android-01")
+    phone = {"X-AK-Device-Secret": android["device_secret"]}
+    desktop = {"X-AK-Device-Secret": windows["device_secret"]}
+
+    blocked = client.post(
+        "/api/v1/device-voice/remote/windows/launch",
+        headers=desktop,
+        json={
+            "target_device_id": windows["device_id"],
+            "app": "notepad",
+            "idempotency_key": "android_remote_00000001",
+        },
+    )
+    assert blocked.status_code == 403
+
+    devices = client.get("/api/v1/device-voice/remote/windows", headers=phone)
+    assert devices.status_code == 200, devices.text
+    ids = {entry["id"] for entry in devices.json()["devices"]}
+    assert windows["device_id"] in ids
+
+    payload = {
+        "target_device_id": windows["device_id"],
+        "app": "notepad",
+        "idempotency_key": "android_remote_00000001",
+    }
+    queued = client.post("/api/v1/device-voice/remote/windows/launch", headers=phone, json=payload)
+    assert queued.status_code == 200, queued.text
+    command_id = queued.json()["command_id"]
+    assert queued.json()["status"] in {"queued", "dispatched"}
+
+    duplicate = client.post("/api/v1/device-voice/remote/windows/launch", headers=phone, json=payload)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["command_id"] == command_id
+    assert duplicate.json()["duplicate"] is True
+
+    conflict = client.post(
+        "/api/v1/device-voice/remote/windows/launch",
+        headers=phone,
+        json={**payload, "app": "calculator"},
+    )
+    assert conflict.status_code == 409
+
+    receipt = client.get(f"/api/v1/device-voice/remote/windows/commands/{command_id}", headers=phone)
+    assert receipt.status_code == 200
+    assert receipt.json()["verified"] is False
+
+    unauthorized = client.post(
+        "/api/v1/device-voice/remote/windows/launch",
+        headers=phone,
+        json={**payload, "app": "powershell", "idempotency_key": "android_remote_00000002"},
+    )
+    assert unauthorized.status_code == 422
+
+    with SessionLocal() as db:
+        grant = db.scalar(select(DeviceCapabilityGrant).where(
+            DeviceCapabilityGrant.device_id == windows["device_id"],
+            DeviceCapabilityGrant.capability == "device.apps.launch",
+        ))
+        assert grant is not None
+        grant.allowed = False
+        db.commit()
+
+    forbidden = client.post(
+        "/api/v1/device-voice/remote/windows/launch",
+        headers=phone,
+        json={**payload, "idempotency_key": "android_remote_00000003"},
+    )
+    assert forbidden.status_code == 403
