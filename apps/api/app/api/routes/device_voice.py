@@ -21,6 +21,7 @@ from app.core.config import get_settings
 from app.core.dependencies import DbSession
 from app.models import (
     AIWorkspaceConversation,
+    AIEmployee,
     ApprovalRequest,
     CalendarEventMirror,
     CustomerConversation,
@@ -602,6 +603,62 @@ def _greeting_text(profile: dict[str, Any]) -> str:
     if style == "namaste":
         return "Namaste."
     return f"Hello, {assistant_name} is ready."
+
+
+@router.get("/workforce")
+def verified_workforce(
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Verified tenant-bound AI employees and job records; read-only."""
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    user = db.get(User, device.owner_user_id)
+    tenant = db.get(Tenant, device.tenant_id)
+    if user is None or not user.is_active or tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
+    membership = get_membership_for_workspace(
+        db, user_id=user.id, workspace_slug=tenant.slug,
+    )
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Workspace access revoked")
+    permissions = {p.code for p in membership.role.permissions}
+    if not (user.is_platform_admin or "agents.view" in permissions):
+        raise HTTPException(status_code=403, detail="Agent viewing permission required")
+    if not (user.is_platform_admin or "jobs.view" in permissions):
+        raise HTTPException(status_code=403, detail="Job viewing permission required")
+
+    agents = db.scalars(
+        select(AIEmployee).where(AIEmployee.tenant_id == device.tenant_id)
+        .order_by(AIEmployee.display_name.asc()).limit(40)
+    ).all()
+    jobs = db.scalars(
+        select(JobRun).where(JobRun.tenant_id == device.tenant_id)
+        .order_by(JobRun.created_at.desc()).limit(30)
+    ).all()
+    return {
+        "generated_at": datetime.now(UTC).isoformat(),
+        "source": "verified_tenant_database",
+        "agents": [
+            {
+                "id": item.id, "name": item.display_name,
+                "role": item.role_title, "status": item.status,
+                "current_work": (item.current_work or "")[:240],
+                "active": bool(item.is_active),
+            }
+            for item in agents
+        ],
+        "jobs": [
+            {
+                "id": item.id, "name": item.name, "status": item.status,
+                "progress": int(item.progress or 0),
+                "requires_approval": bool(item.requires_approval),
+                "owner_type": item.owner_type, "owner_id": item.owner_id,
+            }
+            for item in jobs
+        ],
+        "read_only": True,
+        "external_actions": False,
+    }
 
 
 @router.get("/briefing")
