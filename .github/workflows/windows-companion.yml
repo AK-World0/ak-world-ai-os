@@ -52,7 +52,14 @@ jobs:
       - name: Package Windows x64 installer
         run: npm run windows:dist
 
+      - name: Report artifact distribution limit on isolated WIP branch
+        if: github.ref_name == 'feature/executive-companion-videos-rebuild-20261009'
+        shell: pwsh
+        run: |
+          "Installer packaged and smoke-tested locally in CI. Artifact upload intentionally disabled on WIP branch because GitHub Actions artifact storage quota is exhausted. This run does NOT provide a downloadable installer." >> $env:GITHUB_STEP_SUMMARY
+
       - name: Upload installer
+        if: github.ref_name != 'feature/executive-companion-videos-rebuild-20261009'
         uses: actions/upload-artifact@v4
         with:
           name: ak-world-executive-companion-windows-master
