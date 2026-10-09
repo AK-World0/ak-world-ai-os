@@ -1068,7 +1068,24 @@ export class HumanAvatarRuntime {
       try { this.vrm.expressionManager.setValue("blink", blink); } catch {}
       const mouth = this.state === "speaking" ? clamp(this.speechLevel * 1.55, 0.035, 0.95) : 0;
       try { this.vrm.expressionManager.setValue("aa", mouth); } catch {}
-      try { this.vrm.expressionManager.setValue("happy", this.state === "greeting" ? 0.22 : 0); } catch {}
+      // Vary mouth shapes from the measured playback envelope rather than
+      // freezing the face on one permanent "aa" phoneme. This remains
+      // amplitude approximation, not falsely advertised phoneme alignment.
+      const moving = this.state === "speaking" && this.speechLevel > 0.05;
+      const cadence = Math.sin(t * 13.5);
+      const shape = moving ? Math.max(0, Math.min(0.42, this.speechLevel * (0.42 + cadence * 0.20))) : 0;
+      for (const name of ["ih", "ou", "ee", "oh"]) {
+        let value = 0;
+        if (name === "ih") value = shape * Math.max(0, cadence);
+        if (name === "ou") value = shape * Math.max(0, -cadence);
+        if (name === "ee") value = shape * Math.max(0, Math.sin(t * 8.7)) * 0.6;
+        if (name === "oh") value = shape * Math.max(0, Math.sin(t * 6.2)) * 0.6;
+        try { this.vrm.expressionManager.setValue(name, value); } catch {}
+      }
+      const approachable = this.state === "greeting" ? 0.30 :
+        this.state === "attentive" ? 0.08 : this.state === "speaking" ? 0.10 : 0;
+      try { this.vrm.expressionManager.setValue("happy", approachable); } catch {}
+      try { this.vrm.expressionManager.setValue("surprised", this.state === "interrupted" ? 0.2 : 0); } catch {}
     }
   }
 
