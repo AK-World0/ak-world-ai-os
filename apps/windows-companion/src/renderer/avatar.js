@@ -494,7 +494,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const value = String(text || "").trim();
     if (!value || containsInternalText(value)) return;
     const chunks = speechChunks(value);
-    if (!chunks.length) return;
+    if (!chunks.length || !snapshot?.paired || !localSettings.agent_enabled ||
+        localSettings.emergency_stop || localSettings.mic_muted) return;
     const epoch = speechEpoch;
     showBubble(value, state === "greeting" ? 11000 : 7600);
     // Prefetch the next synthesized sentence while the first one is playing.
@@ -507,18 +508,24 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       if (!result?.audio_base64) throw new Error("Cloud TTS returned no audio");
       return String(result.audio_base64);
     };
+    // Settle every prefetched request immediately so a failed future chunk
+    // cannot trigger an unhandled rejection while the current one is playing.
+    const safeSynth = (fragment) => synth(fragment).then(
+      (audio) => ({ ok: true, audio }),
+      (error) => ({ ok: false, error }),
+    );
     try {
-      let next = synth(chunks[0]);
+      let next = safeSynth(chunks[0]);
       for (let index = 0; index < chunks.length; index += 1) {
-        const base64 = await next;
-        if (epoch !== speechEpoch || localSettings.emergency_stop || !localSettings.agent_enabled) return;
-        next = index + 1 < chunks.length ? synth(chunks[index + 1]) : Promise.resolve("");
-        await playBase64(base64, state);
-        if (epoch !== speechEpoch) {
-          // Consume a prefetched response to avoid an unhandled rejection.
-          void next.catch(() => {});
-          return;
-        }
+        const result = await next;
+        if (epoch !== speechEpoch || !snapshot?.paired || localSettings.emergency_stop ||
+            !localSettings.agent_enabled || localSettings.mic_muted) return;
+        if (!result.ok) throw result.error;
+        next = index + 1 < chunks.length
+          ? safeSynth(chunks[index + 1]) : Promise.resolve({ ok: true, audio: "" });
+        await playBase64(result.audio, state);
+        if (epoch !== speechEpoch || !snapshot?.paired || localSettings.emergency_stop ||
+            !localSettings.agent_enabled || localSettings.mic_muted) return;
       }
     } catch (error) {
       if (epoch !== speechEpoch) return;
@@ -742,10 +749,18 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function handleUtterance(blob) {
-    if (!blob || blob.size < 900 || busyGenerating || localSettings.emergency_stop) return;
+    if (!blob || blob.size < 900 || busyGenerating || localSettings.emergency_stop ||
+        !localSettings.agent_enabled || !snapshot?.paired) return;
+    const sessionEpoch = speechEpoch;
+    const sessionValid = () => (
+      sessionEpoch === speechEpoch && snapshot?.paired === true &&
+      localSettings.agent_enabled === true && !localSettings.emergency_stop &&
+      !localSettings.mic_muted
+    );
 
     try {
       const text = await transcribe(blob);
+      if (!sessionValid()) return;
       if (!text) {
         voiceDiagnostic("transcript-empty");
         setState("idle");
@@ -788,6 +803,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         include_audio: false, // fetch text first; stream spoken sentence chunks separately
       });
 
+      // Revoked pairing, Take Offline, Emergency Stop or owner interruption
+      // invalidates an in-flight cloud answer before it can reach the speaker.
+      if (!sessionValid()) {
+        busyGenerating = false;
+        return;
+      }
       const answer = String(turn?.response_text || "").trim();
       if (!answer || containsInternalText(answer)) {
         if (answer) voiceDiagnostic("response-filtered");
@@ -1031,6 +1052,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     } else {
       stopMicrophone();
+      stopCurrentAudio();
+      busyGenerating = false;
+      conversationActiveUntil = 0;
       setState("idle");
     }
   }
