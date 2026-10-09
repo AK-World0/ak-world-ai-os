@@ -82,3 +82,26 @@ All changes are GitHub commits on feature/executive-companion-videos-rebuild-202
 Original file blobs and parent commits remain available as the targeted rollback baseline.
 Revert only the repair commits on this feature branch if needed; do not move main, reset pairing,
 replace Android keys, prune VPS archives, or change Astra/CINEON/production systems.
+
+## Verified engineering baseline and Android update preparation
+
+At 20dee8b5b88cb8a18872f7ef7878fe117cba56f0, Windows CI 37972466081,
+combined engineering 37972466106, private preview packaging 37972466108 and Android CI
+37972472556 succeeded. Full API/worker run 37972472368 succeeded: 641 tests passed;
+Alembic single head b99a3854cc81 was validated against disposable CI PostgreSQL only.
+
+Android candidate version is now 0.4.1 / versionCode 6. The combined gate additionally
+compiles an unsigned RELEASE APK, distinct from the debug build and stable signed delivery.
+The signing helper in apps/android-companion/scripts rejects wrong/multiple certificates,
+debug packages, non-increasing versionCode and existing output files. It verifies both the
+existing installed-release APK and signed result against the documented owner certificate
+SHA256 a20128ef4d08c6ae79ca25e13eb1c332022e5a133f7f5988c98b990ed4dd84ed.
+Passwords are passed by protected environment references, not command arguments. It neither
+creates a key nor installs/uninstalls an app. Five refusal-path tests pass locally.
+
+Actual stable signing and in-place device update remain OPEN: no protected keystore was
+accessed and no signed Android update has been produced in this session. Version 6 must still
+exceed the device's actual installed version; the helper verifies that before signing.
+The newly expanded release gate must succeed on this new commit before release compilation
+is reported verified. Full-duplex voice, phoneme sync, broader GUI work and all physical/staging
+gates above remain OPEN. No production deployment or merge is authorized by engineering CI.

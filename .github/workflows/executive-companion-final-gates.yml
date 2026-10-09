@@ -75,7 +75,7 @@ jobs:
           npm run smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   android-build:
-    name: Android code and unsigned-debug build
+    name: Android unit tests and unsigned release build
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -91,9 +91,15 @@ jobs:
         with:
           gradle-version: "8.13"
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
-      - name: Android unit tests and debug APK compile (no signing reset)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Existing-signer refusal regression tests
         working-directory: apps/android-companion
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        run: python -m unittest discover -s scripts -p 'test_existing_android_signer.py' -v
+      - name: Android unit tests, debug and unsigned release APK compile
+        working-directory: apps/android-companion
+        run: gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
   engineering-summary:
     name: Engineering checks only — physical acceptance always separate
     needs: [backend-contract, windows-runtime, android-build]
@@ -110,7 +116,7 @@ jobs:
             echo "## AK World Executive Companion — automated engineering gate"
             echo "Backend contract: $BACKEND"
             echo "Windows Electron + VRM: $WINDOWS"
-            echo "Android debug build: $ANDROID"
+            echo "Android debug/unsigned release build: $ANDROID"
             echo
             echo "**NOT TESTED BY THIS WORKFLOW:** real owner Windows/Android devices, current staging backend deployment, physical mic / multilingual speech quality, high-fidelity photorealism, full-duplex speech, unrestricted GUI automation, existing production Android signing key or owner approval."
             echo "**Passing this job MUST NOT be called FINAL PRODUCT PASS or used to merge/deploy production.**"
