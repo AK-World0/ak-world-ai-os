@@ -70,3 +70,84 @@ def test_v18_legacy_default_voice_migrates_to_chirp() -> None:
     )
     assert payload["voice_name"] == "en-US-Chirp3-HD-Aoede"
     assert "speaking_rate" not in payload
+
+def test_companion_internal_job_requires_device_credential(client) -> None:
+    payload = {
+        "task": "system_snapshot",
+        "idempotency_key": "companion_test_credential_001",
+    }
+    response = client.post("/api/v1/device-voice/workforce/jobs", json=payload)
+    assert response.status_code == 401
+
+
+def test_companion_internal_job_receipt_and_worker_execution(client, auth_headers) -> None:
+    from sqlalchemy import select
+    from app.core.database import SessionLocal
+    from app.models import JobRun
+    from app.services.job_runtime import execute_job_once
+
+    pairing = client.post(
+        "/api/v1/workspaces/ak-world/devices/pairings",
+        headers=auth_headers,
+        json={
+            "display_name": "Companion Work Test",
+            "platform": "windows",
+            "device_type": "desktop",
+            "requested_capabilities": ["device.apps.launch"],
+        },
+    )
+    assert pairing.status_code == 201, pairing.text
+    claimed = client.post(
+        "/api/v1/device-pairing/claim",
+        json={"pairing_token": pairing.json()["pairing_token"], "device_key": "test-work-device-01"},
+    )
+    assert claimed.status_code == 200, claimed.text
+    headers = {"X-AK-Device-Secret": claimed.json()["device_secret"]}
+    task = {
+        "task": "evidence_review",
+        "focus": "operations",
+        "idempotency_key": "companion_review_001",
+    }
+
+    queued = client.post("/api/v1/device-voice/workforce/jobs", headers=headers, json=task)
+    assert queued.status_code == 200, queued.text
+    job_id = queued.json()["id"]
+    assert queued.json()["status"] == "queued"
+    assert queued.json()["duplicate"] is False
+
+    duplicate = client.post("/api/v1/device-voice/workforce/jobs", headers=headers, json=task)
+    assert duplicate.status_code == 200
+    assert duplicate.json()["duplicate"] is True
+    assert duplicate.json()["id"] == job_id
+
+    conflict = client.post(
+        "/api/v1/device-voice/workforce/jobs",
+        headers=headers,
+        json={**task, "task": "system_snapshot"},
+    )
+    assert conflict.status_code == 409
+
+    with SessionLocal() as db:
+        job = db.scalar(select(JobRun).where(JobRun.id == job_id))
+        assert job.handler_key == "internal.workflow_evidence_review"
+        assert job.run_metadata["external_execution"] is False
+        outcome = execute_job_once(db, job_id, "companion-test-worker")
+        assert outcome.status == "completed", outcome.error_message
+
+    roster = client.get("/api/v1/device-voice/workforce", headers=headers)
+    assert roster.status_code == 200, roster.text
+    assert roster.json()["source"] == "verified_tenant_database"
+    actual = next(item for item in roster.json()["jobs"] if item["id"] == job_id)
+    assert actual["status"] == "completed"
+    assert actual["progress"] == 100
+    assert isinstance(actual["result_summary"]["projects"], int)
+    assert actual["result_summary"]["projects"] >= 0
+    assert actual["result_summary"]["tasks"] >= 0
+    assert "external_execution" not in actual["result_summary"]
+
+    invalid = client.post(
+        "/api/v1/device-voice/workforce/jobs",
+        headers=headers,
+        json={**task, "idempotency_key": "with spaces"},
+    )
+    assert invalid.status_code == 422
