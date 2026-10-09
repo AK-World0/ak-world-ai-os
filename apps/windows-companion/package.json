@@ -8,7 +8,7 @@
     "test": "tsx --test src/**/*.test.ts",
     "prebuild": "node scripts/install-cc0-avatars.mjs",
     "build": "tsc && npm run build:renderer",
-    "dist": "npm run build && electron-builder --win nsis --x64",
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
     "build:renderer": "vite build --config vite.config.ts"
   },
   "dependencies": {
