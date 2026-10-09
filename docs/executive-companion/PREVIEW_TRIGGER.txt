@@ -10,3 +10,5 @@ Latest reference: docs/executive-companion/REFERENCE_LOCK_20261009.md
 Second private preview candidate: corrected Electron Builder implicit publish issue; require both rigged human renderer tests.
 
 Final-candidate engineering preview retry — 2026-10-09: preserve authoritative master spec, corrected Android-to-Windows app contract, authenticated command history and safe queued-command cancellation. Still not owner-accepted; no production deploy.
+
+Owner-facing engineering candidate retry: safety-gated Take Offline, always available tray Emergency Stop, voice stale-response suppression and cross-device command receipts. This is a PRIVATE DRAFT preview, not final acceptance. 2026-10-09.
