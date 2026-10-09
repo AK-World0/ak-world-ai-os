@@ -15,6 +15,7 @@ def test_voice_routes_are_mounted():
     assert "/device-voice/synthesize" in paths
     assert "/device-voice/turn" in paths
     assert "/device-voice/workforce" in paths
+    assert "/device-voice/workforce/jobs" in paths
 
 
 
