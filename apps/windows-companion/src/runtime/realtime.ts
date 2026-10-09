@@ -10,6 +10,7 @@ import type {
   StoredIdentity,
 } from "./types";
 import { executeDeviceAction } from "./actions";
+import { CommandExecutionGate } from "./execution-gate";
 import { parseDeviceNotificationEvent } from "./notifications";
 
 type StatusListener = (status: CompanionStatus, error?: string) => void;
@@ -30,6 +31,7 @@ export class RealtimeClient {
     private readonly secret: string,
     private readonly onStatus: StatusListener,
     private readonly onNotification: NotificationListener = async () => false,
+    private readonly executionGate = new CommandExecutionGate(),
   ) {}
 
   start(): void {
@@ -151,9 +153,17 @@ export class RealtimeClient {
 
     if (message?.type !== "device.command" || !message.payload?.command_id) return;
     const event = message as DeviceCommandEvent;
+    const ticket = this.executionGate.ticket();
 
     this.executionQueue = this.executionQueue.then(async () => {
-      if (this.socket?.readyState !== WebSocket.OPEN) return;
+      if (this.stopped || this.socket?.readyState !== WebSocket.OPEN) return;
+      if (!this.executionGate.allows(ticket)) {
+        this.send({
+          type: "command.ack", command_id: event.payload.command_id,
+          accepted: false, note: "Emergency Stop revoked local execution.",
+        });
+        return;
+      }
 
       if (!event.payload.ack_required || event.payload.protocol_version !== 1) {
         this.send({
@@ -165,6 +175,7 @@ export class RealtimeClient {
         return;
       }
 
+      const leasePromise = this.waitForExecutionLease(event.payload.command_id);
       this.send({
         type: "command.ack",
         command_id: event.payload.command_id,
@@ -174,8 +185,17 @@ export class RealtimeClient {
 
       // The server grants a single execution lease by returning command.state execute=true.
       // Actual execution is deferred until that state message arrives.
-      const lease = await this.waitForExecutionLease(event.payload.command_id);
-      if (!lease) return;
+      const lease = await leasePromise;
+      if (!lease || this.stopped) return;
+      if (!this.executionGate.allows(ticket)) {
+        this.send({
+          type: "command.result", command_id: event.payload.command_id,
+          outcome: "failed", result: {},
+          verification: { verified: false, method: "emergency_stop_revoked_lease" },
+          error_message: "Emergency Stop revoked local execution before the action started.",
+        });
+        return;
+      }
 
       const result = await executeDeviceAction(event);
       this.send({

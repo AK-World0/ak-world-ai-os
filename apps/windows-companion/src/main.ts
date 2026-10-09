@@ -20,6 +20,7 @@ import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
+import { CommandExecutionGate } from "./runtime/execution-gate";
 import { deviceVoiceRequest } from "./runtime/voice";
 import { knownWindowsApp } from "./runtime/policy";
 import type {
@@ -83,6 +84,7 @@ let tray: Tray | null = null;
 let identityStore: IdentityStore;
 let identity: StoredIdentity;
 let realtime: RealtimeClient | null = null;
+const executionGate = new CommandExecutionGate();
 let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
@@ -283,7 +285,7 @@ async function startRealtime(): Promise<void> {
     return;
   }
 
-  realtime = new RealtimeClient(identity, secret, setStatus, showExecutiveNotification);
+  realtime = new RealtimeClient(identity, secret, setStatus, showExecutiveNotification, executionGate);
   realtime.start();
 }
 
@@ -645,6 +647,14 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 
 
 async function takeCompanionOffline(emergency = false): Promise<void> {
+  // Revoke before disk I/O so Stop cannot wait on a settings read.
+  if (emergency) executionGate.setStopped(true);
+  currentLocalSettings = {
+    ...currentLocalSettings, agent_enabled: false,
+    emergency_stop: emergency || currentLocalSettings.emergency_stop,
+    mic_muted: emergency || currentLocalSettings.mic_muted,
+  };
+  await destroyAvatarWindow();
   const stored = await loadLocalSettings();
   const next: LocalAgentSettings = {
     ...stored,
@@ -821,6 +831,7 @@ app.whenReady().then(async () => {
     identity = await identityStore.loadIdentity();
     let initialLocalSettings = await loadLocalSettings();
     currentLocalSettings = initialLocalSettings;
+    executionGate.setStopped(initialLocalSettings.emergency_stop);
 
     ipcMain.handle("companion:get-snapshot", () => snapshot());
 
@@ -982,8 +993,10 @@ app.whenReady().then(async () => {
         schema_version: 1,
       };
 
+      if (next.emergency_stop) executionGate.setStopped(true);
       await saveLocalSettings(next);
       currentLocalSettings = next;
+      executionGate.setStopped(next.emergency_stop);
       mainWindow?.webContents.send("companion:local-settings", next);
       avatarWindow?.webContents.send("companion:local-settings", next);
 
@@ -1000,8 +1013,10 @@ app.whenReady().then(async () => {
       if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
       const current = await loadLocalSettings();
       const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
+      if (next.emergency_stop) executionGate.setStopped(true);
       await saveLocalSettings(next);
       currentLocalSettings = next;
+      executionGate.setStopped(next.emergency_stop);
       mainWindow?.webContents.send("companion:local-settings", next);
       await syncAvatarPresence(next);
       rebuildTrayMenu();
