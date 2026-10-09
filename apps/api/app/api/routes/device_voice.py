@@ -36,6 +36,7 @@ from app.services.access import get_membership_for_workspace
 from app.services.audit import record_audit_event
 from app.services.device_commands import (
     attempt_dispatch_device_command,
+    cancel_device_command,
     command_request_fingerprint,
     expire_device_command,
 )
@@ -828,6 +829,61 @@ def remote_windows_note(
     attempt_dispatch_device_command(db, item)
     db.commit()
     return {"command_id": item.id, "status": item.status, "duplicate": False}
+
+
+@router.get("/remote/windows/history")
+def remote_windows_history(
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """Last 20 owner-issued remote actions, scoped to this paired phone only."""
+    source, _ = _remote_phone_owner(db, x_ak_device_secret)
+    commands = db.scalars(
+        select(DeviceCommand).where(
+            DeviceCommand.tenant_id == source.tenant_id,
+            DeviceCommand.correlation_id == source.id,
+            DeviceCommand.action_type.in_(["app.launch", "note.create"]),
+        ).order_by(DeviceCommand.created_at.desc()).limit(20)
+    ).all()
+    return {"commands": [
+        {
+            "command_id": item.id,
+            "action": item.action_type,
+            "status": item.status,
+            "verified": item.status == "completed"
+                and (item.verification or {}).get("verified") is True,
+            # Don't leak note contents or arbitrary on-device command output.
+            "target_device_id": item.device_id,
+            "created_at": item.created_at.isoformat() if item.created_at else None,
+            "can_cancel": item.status in {"queued", "waiting_approval"},
+        } for item in commands
+    ]}
+
+
+@router.post("/remote/windows/commands/{command_id}/cancel")
+def cancel_remote_windows_command(
+    command_id: str,
+    db: DbSession,
+    x_ak_device_secret: str | None = Header(default=None),
+) -> dict[str, Any]:
+    source, user = _remote_phone_owner(db, x_ak_device_secret)
+    item = db.scalar(select(DeviceCommand).where(
+        DeviceCommand.id == command_id,
+        DeviceCommand.tenant_id == source.tenant_id,
+        DeviceCommand.correlation_id == source.id,
+        DeviceCommand.action_type.in_(["app.launch", "note.create"]),
+    ))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Remote command not found")
+    if item.status in {"dispatched", "acknowledged"}:
+        raise HTTPException(status_code=409, detail="Command already dispatched; cannot safely cancel")
+    try:
+        cancel_device_command(db, item, actor_user_id=user.id,
+                              note="Owner cancelled phone request before dispatch")
+    except ValueError:
+        raise HTTPException(status_code=409, detail="Command no longer safely cancellable")
+    db.commit()
+    return {"command_id": item.id, "status": item.status}
 
 
 @router.get("/remote/windows/commands/{command_id}")
