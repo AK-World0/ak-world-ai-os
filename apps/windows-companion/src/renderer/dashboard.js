@@ -443,6 +443,41 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("make-live").disabled = snapshot.paired !== true;
   }
 
+  function renderAgentTown(agents) {
+    const room = q("agent-town");
+    if (!room) return;
+    room.replaceChildren();
+    if (!agents.length) {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "No registered specialist agents. Agent Town does not simulate workers.";
+      room.append(note);
+      return;
+    }
+    for (const agent of agents.slice(0, 24)) {
+      const desk = document.createElement("div");
+      desk.className = "town-desk";
+      const active = agent.active === true;
+      const reported = String(agent.status || "unknown").toLowerCase();
+      const working = active && ["working", "busy", "running", "executing"].includes(reported);
+      if (working) desk.classList.add("town-desk-working");
+      const person = document.createElement("div");
+      person.className = "town-character";
+      person.setAttribute("aria-hidden", "true");
+      const initials = String(agent.name || "?").trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("").toUpperCase();
+      person.textContent = initials.slice(0, 2);
+      const info = document.createElement("div");
+      info.className = "town-desk-label";
+      const name = document.createElement("strong");
+      name.textContent = String(agent.name || "Unnamed specialist");
+      const status = document.createElement("small");
+      status.textContent = active ? `Reported: ${reported.replaceAll("_", " ")}` : "Inactive";
+      info.append(name, status);
+      desk.append(person, info);
+      room.append(desk);
+    }
+  }
+
   function renderVerifiedAgents(data) {
     const list = q("verified-agent-list");
     if (!list) return;
@@ -452,6 +487,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (description) description.textContent = data?.source === "verified_tenant_database"
       ? `${agents.length} agent record(s) verified in your workspace.`
       : "Live agent roster not available.";
+    renderAgentTown(agents);
     for (const agent of agents) {
       const row = document.createElement("div");
       row.className = "workforce-job";
@@ -482,6 +518,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     } catch (error) {
       if (label) label.textContent = "Verified agent roster unavailable: " + readableError(error);
       q("verified-agent-list")?.replaceChildren();
+      q("agent-town")?.replaceChildren();
+      q("workforce-jobs")?.replaceChildren();
+      if (q("workforce-status")) q("workforce-status").textContent = "Recent jobs could not be verified.";
     }
   }
 
@@ -492,8 +531,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     output.replaceChildren();
     const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
     status.textContent = jobs.length
-      ? `${jobs.length} active or pending job(s) reported by Business OS.`
-      : "No active or pending jobs returned by Business OS. No specialist activity is being claimed.";
+      ? `${jobs.length} recent job(s) reported by Business OS (including completed history).`
+      : "No recent jobs returned by Business OS. No specialist activity is being claimed.";
     for (const job of jobs) {
       const entry = document.createElement("div");
       entry.className = "workforce-job";
@@ -536,6 +575,22 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         entry.appendChild(track);
       }
       entry.appendChild(footer);
+      const summary = job.result_summary;
+      if (state === "completed" && summary && typeof summary === "object") {
+        const evidence = Object.entries(summary).filter(([name, amount]) =>
+          /^[a-z_]{2,40}$/.test(name) && Number.isSafeInteger(amount) && amount >= 0
+        ).slice(0, 12);
+        if (evidence.length) {
+          const report = document.createElement("div");
+          report.className = "workforce-result";
+          for (const [name, amount] of evidence) {
+            const metric = document.createElement("span");
+            metric.textContent = `${name.replaceAll("_", " ")}: ${amount}`;
+            report.appendChild(metric);
+          }
+          entry.appendChild(report);
+        }
+      }
       output.appendChild(entry);
     }
   }
@@ -791,6 +846,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   q("run-system-snapshot").addEventListener("click", () => void submitInternalWork("system_snapshot"));
   q("run-evidence-review").addEventListener("click", () => void submitInternalWork("evidence_review"));
+
+  // Passive refresh only while this tab is open. Polling never invents work
+  // or mutates tasks; backend returns authoritative worker states.
+  setInterval(() => {
+    if (snapshot?.paired &&
+      document.querySelector('.panel-page[data-page="workforce"]')?.classList.contains("active")) {
+      void refreshVerifiedWorkforce();
+    }
+  }, 20000);
 
   const VOICE_DIAG_LABELS = Object.freeze({
     "mic-ready": "Microphone permission granted and capture armed",

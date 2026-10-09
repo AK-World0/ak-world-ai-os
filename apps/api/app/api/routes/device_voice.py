@@ -643,6 +643,34 @@ def verified_workforce(
         select(JobRun).where(JobRun.tenant_id == device.tenant_id)
         .order_by(JobRun.created_at.desc()).limit(30)
     ).all()
+    # Display only low-risk numeric evidence. Never leak arbitrary job output
+    # or another job handler's potentially private payload into Agent Town.
+    safe_fields = frozenset({
+        "ai_employees", "human_employees", "departments", "projects",
+        "tasks", "brain_sources", "audit_events", "pending_approvals",
+        "active_jobs", "revenue_signals", "leads", "accounts",
+        "opportunities", "followups", "conversations",
+        "upcoming_calendar_events",
+    })
+
+    def summary_of(job: JobRun) -> dict[str, int] | None:
+        if job.status != "completed":
+            return None
+        record = dict(job.result or {})
+        if job.handler_key == "internal.system_snapshot":
+            raw = record.get("snapshot")
+        elif job.handler_key == "internal.workflow_evidence_review":
+            raw = record.get("evidence")
+        else:
+            return None
+        if not isinstance(raw, dict):
+            return None
+        return {
+            key: int(value)
+            for key, value in raw.items()
+            if key in safe_fields and type(value) is int and value >= 0
+        }
+
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "source": "verified_tenant_database",
@@ -661,6 +689,7 @@ def verified_workforce(
                 "progress": int(item.progress or 0),
                 "requires_approval": bool(item.requires_approval),
                 "owner_type": item.owner_type, "owner_id": item.owner_id,
+                "result_summary": summary_of(item),
             }
             for item in jobs
         ],

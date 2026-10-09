@@ -619,6 +619,32 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       return true;
     }
 
+    // Spoken, wake-name-gated owner request: enqueue only whitelisted internal
+    // read-only tasks, never declare completion on a queue receipt.
+    if (hasAny([
+      "system snapshot lo", "system snapshot banao", "system snapshot bana",
+      "run system snapshot", "take a system snapshot",
+      "operations review karo", "run operations review",
+      "review operations evidence", "operations ki report banao",
+    ])) {
+      const evidence = hasAny(["operations review", "operations evidence", "operations ki report"]);
+      try {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        const key = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+        const receipt = await window.akCompanion.internalWorkRequest({
+          task: evidence ? "evidence_review" : "system_snapshot",
+          focus: "operations",
+          idempotency_key: key,
+        });
+        if (!receipt?.id || !receipt?.status) throw new Error("No verified job receipt");
+        await speakLocalConfirmation(`${owner}, aapki internal report ${receipt.status} hai. Result complete hone ke baad Agents aur Work dashboard mein nazar aayega.`);
+      } catch {
+        await speakLocalConfirmation(`${owner}, report queue hona confirm nahi hua. Main ise complete nahi kahunga.`);
+      }
+      return true;
+    }
+
     const appCommands = [
       { words: ["notepad", "note pad", "نوٹ پیڈ"], alias: "notepad", reply: "Notepad khol raha hoon." },
       { words: ["calculator", "calc", "کیلکولیٹر"], alias: "calculator", reply: "Calculator khol raha hoon." },
