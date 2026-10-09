@@ -1095,8 +1095,7 @@ app.whenReady().then(async () => {
     const message = error instanceof Error ? error.stack || error.message : String(error);
     console.error("AK_RUNTIME_FATAL", message);
     if (SMOKE_MODE) {
-      process.exitCode = 1;
-      app.quit();
+      app.exit(1);
     } else {
       dialog.showErrorBox(
         "AK Executive Companion could not start",

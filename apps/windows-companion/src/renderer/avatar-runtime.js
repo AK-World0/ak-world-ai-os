@@ -682,7 +682,7 @@ export class HumanAvatarRuntime {
     if (diagnostics.loaded !== true || diagnostics.inView !== true ||
         diagnostics.bones < 10 || diagnostics.texturedMaterials < 1) {
       this.clearModel();
-      throw new Error("CC0 human avatar failed skeleton, texture or visibility validation.");
+      throw new Error(`CC0 human avatar failed skeleton, texture or visibility validation: ${JSON.stringify(diagnostics)}`);
     }
   }
 
