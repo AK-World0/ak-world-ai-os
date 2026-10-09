@@ -780,7 +780,7 @@ app.whenReady().then(async () => {
 
     identityStore = new IdentityStore(app.getPath("userData"));
     identity = await identityStore.loadIdentity();
-    const initialLocalSettings = await loadLocalSettings();
+    let initialLocalSettings = await loadLocalSettings();
     currentLocalSettings = initialLocalSettings;
 
     ipcMain.handle("companion:get-snapshot", () => snapshot());
