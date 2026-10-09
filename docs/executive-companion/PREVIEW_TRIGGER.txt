@@ -6,3 +6,5 @@ low-latency Google Chirp speech turns, governed Business OS task monitor,
 and authorized Android-to-Windows remote app/notes command foundation.
 Android signing identity is not modified by this draft preview.
 Latest reference: docs/executive-companion/REFERENCE_LOCK_20261009.md
+
+Second private preview candidate: corrected Electron Builder implicit publish issue; require both rigged human renderer tests.
