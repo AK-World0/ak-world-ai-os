@@ -381,6 +381,8 @@ async function loadAvatarWindow(
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Non-focusable desktop presence must keep VAD and speech animation clocks running.
+      backgroundThrottling: false,
     },
   });
 
