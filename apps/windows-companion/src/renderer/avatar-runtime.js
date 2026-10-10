@@ -1136,6 +1136,7 @@ export class HumanAvatarRuntime {
     return {
       ...this.lastDiagnostics,
       state: this.state,
+      phoneticMouthWeight: Number(this.vrm?.expressionManager?.getValue?.("aa") || 0),
       currentKey: this.currentKey,
       hasModelRoot: Boolean(this.modelRoot),
       expressive: this.expressive === true,

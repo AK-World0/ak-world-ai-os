@@ -1152,6 +1152,29 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     namedCommand: hasWakeName("Astra calculator kholo") || hasWakeName(`${profile.wake_name || profile.assistant_name} calculator kholo`),
     ambientIgnored: !hasWakeName("The weather is nice today and the laptop is ready"),
   });
+  window.__akPCMWorkletSmoke = async () => {
+    const context = new AudioContext({sampleRate:48000});
+    let timeout;
+    try {
+      await context.audioWorklet.addModule(new URL("./pcm-capture.worklet.js", import.meta.url));
+      const capture = new AudioWorkletNode(context, "ak-pcm-capture");
+      const oscillator = context.createOscillator(); oscillator.frequency.value = 440;
+      const silent = context.createGain(); silent.gain.value = 0;
+      oscillator.connect(capture); capture.connect(silent); silent.connect(context.destination);
+      const frame = new Promise((resolve,reject) => {
+        timeout = setTimeout(() => reject(new Error("PCM worklet emitted no frame")),4000);
+        capture.port.onmessage = event => {
+          const view = new DataView(event.data);
+          let energy = 0;
+          for (let i=0;i<view.byteLength;i+=2) energy += Math.abs(view.getInt16(i,true));
+          resolve(view.byteLength===3200 && energy>0);
+        };
+      });
+      oscillator.start(); await context.resume();
+      const valid = await frame; capture.port.close();
+      return valid;
+    } finally { clearTimeout(timeout); await context.close(); }
+  };
   window.__akAvatarSmokeLoad = async () => {
     const item = avatarById("ak_bot_blue");
     await human.loadRobotAsset(
@@ -1173,9 +1196,11 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     human.setScale(65);
     setState("speaking");
     human.setSpeechLevel(0.63);
+    human.setSpeechViseme({aa:0.95});
     await new Promise((resolve) => setTimeout(resolve, 650));
     const result = human.diagnostics();
     human.setSpeechLevel(0);
+    human.setSpeechViseme(null);
     return result;
   };
 

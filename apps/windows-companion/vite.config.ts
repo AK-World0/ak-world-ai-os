@@ -9,6 +9,8 @@ export default defineConfig({
     outDir: resolve(__dirname, "dist-renderer"),
     emptyOutDir: true,
     sourcemap: false,
+    // Worklet modules must be same-origin files; data URLs violate renderer CSP.
+    assetsInlineLimit: 0,
     rollupOptions: {
       input: {
         dashboard: resolve(__dirname, "src/renderer/index.html"),
@@ -17,3 +19,4 @@ export default defineConfig({
     },
   },
 });
+

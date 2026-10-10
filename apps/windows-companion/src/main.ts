@@ -786,6 +786,9 @@ async function runSmokeCheck(): Promise<void> {
     throw new Error(`Wake-first routing smoke failed: ${JSON.stringify(voiceGate)}`);
   }
   console.log("AK_VOICE_WAKE_GATE_SMOKE=PASS");
+  const pcmWorklet = await avatarWindow.webContents.executeJavaScript("window.__akPCMWorkletSmoke()", true);
+  if (pcmWorklet !== true) throw new Error("Packaged PCM worklet failed CSP/audio frame smoke.");
+  console.log("AK_PCM_WORKLET_CSP_SMOKE=PASS");
 
   const diagnostics = await avatarWindow.webContents.executeJavaScript(
     "window.__akAvatarSmokeLoad()",
@@ -824,7 +827,8 @@ async function runSmokeCheck(): Promise<void> {
     if (humanResult?.loaded !== true || humanResult?.vrm !== true ||
         humanResult?.inView !== true || Number(humanResult?.bones || 0) < 10 ||
         Number(humanResult?.texturedMaterials || 0) < 1 ||
-        Number(humanResult?.skinnedMeshes || 0) < 1) {
+        Number(humanResult?.skinnedMeshes || 0) < 1 ||
+        Number(humanResult?.phoneticMouthWeight || 0) < 0.8) {
       throw new Error(`Bundled ${gender} CC0 VRM smoke failed: ${JSON.stringify(humanResult)}`);
     }
     console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);

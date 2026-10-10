@@ -1,6 +1,7 @@
 export const requiredSmokeMarkers = [
   "AK_ENTERPRISE_DASHBOARD_REDESIGN=PASS",
   "AK_VOICE_WAKE_GATE_SMOKE=PASS",
+  "AK_PCM_WORKLET_CSP_SMOKE=PASS",
   "AK_AVATAR_SMOKE=PASS",
   "AK_BUNDLED_CC0_FEMALE=PASS",
   "AK_BUNDLED_CC0_MALE=PASS",
@@ -13,3 +14,4 @@ export function smokeFailure(code, signal, output) {
   const missing = requiredSmokeMarkers.filter(marker => !output.includes(marker));
   return missing.length ? `Missing smoke evidence: ${missing.join(", ")}` : "";
 }
+
