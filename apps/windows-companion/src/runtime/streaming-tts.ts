@@ -23,13 +23,19 @@ export class StreamingTTS {
     return new Promise((resolve,reject) => {
       const readyTimer = setTimeout(() => {reject(new Error("Streaming synthesis readiness timed out."));this.cancel(owner,token);},10000);
       let ready = false;
-      const fail = () => {
+      const fail = (authorizationRejected = false) => {
         clearTimeout(readyTimer);
-        if (!ready) reject(new Error("Streaming synthesis unavailable."));
+        const error = new Error(authorizationRejected ? "Streaming synthesis authorization rejected." : "Streaming synthesis unavailable.");
+        if (!ready) reject(error);
+        if (session.pending) { clearTimeout(session.pending.timer); session.pending.reject(error); session.pending = undefined; }
         this.cancel(owner,token);
       };
       socket.on("open", () => socket.send(JSON.stringify({text:request.text,preferred_language:request.preferred_language})));
-      socket.on("error",fail); socket.on("close",fail);
+      socket.on("error", () => fail());
+      socket.on("close", code => fail(code === 4401 || code === 4403));
+      socket.on("unexpected-response", (_request, response) => {
+        response.resume(); fail(response.statusCode === 401 || response.statusCode === 403);
+      });
       socket.on("message", raw => {
         try {
           const packet = JSON.parse(raw.toString());

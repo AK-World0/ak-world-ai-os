@@ -811,6 +811,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     let ticket = null;
     try {
       const streamed = streamingResult ? await streamingResult : null;
+      if (!sessionValid()) { releaseCapture(); return; }
       const text = streamed === null ? await transcribe(blob) : String(streamed);
       releaseCapture();
       if (!sessionValid()) return;

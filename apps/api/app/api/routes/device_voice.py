@@ -1435,6 +1435,16 @@ def voice_turn(
 
 
 
+def _require_speech_owner(db, device) -> None:
+    user = db.get(User, device.owner_user_id)
+    tenant = db.get(Tenant, device.tenant_id)
+    if (device.trust_level != "paired" or device.revoked_at is not None or
+            user is None or not user.is_active or tenant is None or tenant.status != "active"):
+        raise HTTPException(status_code=403, detail="Speech owner/device authorization revoked")
+    if get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug) is None:
+        raise HTTPException(status_code=403, detail="Speech workspace membership revoked")
+
+
 _active_speech_devices: set[str] = set()
 
 
@@ -1454,6 +1464,7 @@ async def speech_stream(websocket: WebSocket) -> None:
     def authorize_sync() -> str:
         with SessionLocal() as db:
             device, _ = _authenticate_device(db, device_secret=secret)
+            _require_speech_owner(db, device)
             grant = db.scalar(select(DeviceCapabilityGrant).where(
                 DeviceCapabilityGrant.tenant_id == device.tenant_id,
                 DeviceCapabilityGrant.device_id == device.id,
@@ -1622,12 +1633,7 @@ async def streaming_synthesize(websocket: WebSocket) -> None:
     def context():
         with SessionLocal() as db:
             device, _ = _authenticate_device(db, device_secret=secret)
-            user = db.get(User, device.owner_user_id)
-            tenant = db.get(Tenant, device.tenant_id)
-            if user is None or not user.is_active or tenant is None or tenant.status != "active":
-                raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
-            if get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug) is None:
-                raise HTTPException(status_code=403, detail="Owner membership revoked")
+            _require_speech_owner(db, device)
             return device.id, _profile(device)
 
     async def authorize():

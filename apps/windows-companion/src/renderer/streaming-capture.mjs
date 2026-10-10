@@ -24,7 +24,9 @@ export class StreamingCapture {
       await this.chain;
       if (this.cancelled) return null;
       return await this.api.voiceStreamFinish(this.token);
-    } catch { return null; }
+    } catch (error) {
+      return /authorization rejected/i.test(String(error?.message || error)) ? "" : null;
+    }
     finally { this.cancel(); }
   }
   cancel() {

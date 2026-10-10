@@ -31,15 +31,18 @@ export class StreamingVoice {
     return new Promise<string>((yes, no) => {
       let ready = false;
       const readyTimeout = setTimeout(() => { no(new Error("Streaming readiness timed out.")); this.cancel(owner, token); }, 5000);
-      const fail = () => {
+      const fail = (authorizationRejected = false) => {
         clearTimeout(readyTimeout);
-        const error = new Error("Streaming speech unavailable.");
+        const error = new Error(authorizationRejected ? "Streaming microphone authorization rejected." : "Streaming speech unavailable.");
         if (!ready) no(error);
         reject(error);
         this.cancel(owner, token);
       };
-      socket.on("error", fail);
-      socket.on("close", fail);
+      socket.on("error", () => fail());
+      socket.on("close", code => fail(code === 4401 || code === 4403));
+      socket.on("unexpected-response", (_request, response) => {
+        response.resume(); fail(response.statusCode === 401 || response.statusCode === 403);
+      });
       socket.on("message", (raw) => {
         try {
           const message = JSON.parse(raw.toString());

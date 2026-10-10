@@ -66,3 +66,35 @@ def test_streaming_route_rejects_missing_or_wrong_credential(client):
         with pytest.raises(WebSocketDisconnect):
             with client.websocket_connect("/api/v1/device-voice/stream", headers=headers):
                 pass
+
+
+def test_streaming_rejects_inactive_owner_without_starting_provider(client, auth_headers, monkeypatch):
+    from app.models import ExecutiveDevice, User
+    from starlette.websockets import WebSocketDisconnect
+    import pytest
+
+    created = client.post("/api/v1/workspaces/ak-world/devices/pairings", headers=auth_headers, json={
+        "display_name": "Speech ownership guard", "platform": "windows", "device_type": "desktop",
+        "requested_capabilities": ["device.microphone.use"],
+    })
+    assert created.status_code == 201, created.text
+    claimed = client.post("/api/v1/device-pairing/claim", json={
+        "pairing_token": created.json()["pairing_token"], "device_key": "speech-owner-revocation-test",
+    }).json()
+    headers = {"X-AK-Device-Secret": claimed["device_secret"]}
+    with SessionLocal() as db:
+        device = db.get(ExecutiveDevice, claimed["device_id"])
+        owner_id = device.owner_user_id
+        user = db.get(User, owner_id)
+        user.is_active = False
+        db.commit()
+    monkeypatch.setenv("SPEECH_STREAMING_ENABLED", "true")
+    try:
+        for path in ["/api/v1/device-voice/stream", "/api/v1/device-voice/synthesize/stream"]:
+            with pytest.raises(WebSocketDisconnect):
+                with client.websocket_connect(path, headers=headers):
+                    pass
+    finally:
+        with SessionLocal() as db:
+            db.get(User, owner_id).is_active = True
+            db.commit()

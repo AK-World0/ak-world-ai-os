@@ -58,3 +58,12 @@ test("Emergency Stop rejects the in-flight renderer response before playback", a
   f.first.resolve({response_text: "late answer"}); await one;
   assert.deepEqual(f.spoken, []);
 });
+
+test("Stop while streaming finalization is pending suppresses batch audio re-upload", async () => {
+  const f = fixture(); const stream = deferred(); let uploads=0;
+  f.context.transcribe=async () => {uploads++;return "Astra report";};
+  const turn=f.context.turn({size:1000},()=>{},stream.promise);
+  f.context.localSettings.emergency_stop=true;f.context.stopCurrentAudio();
+  stream.resolve(null);await turn;
+  assert.equal(uploads,0);assert.equal(f.started.length,0);
+});

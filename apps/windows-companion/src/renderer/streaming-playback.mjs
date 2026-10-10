@@ -23,7 +23,7 @@ export async function streamPlayback(api, text, language, play, current) {
     return true;
   } catch (error) {
     if (!current()) return true;
-    if (acceptedAudio) throw error; // Never replay the whole reply after partial speech.
+    if (acceptedAudio || /authorization rejected/i.test(String(error?.message || error))) throw error; // Never replay the whole reply after partial speech.
     return false;
   } finally {
     await api.voiceTTSCancel(token).catch(() => {});

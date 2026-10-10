@@ -69,3 +69,11 @@ test("output Stop between blocks cancels token and does not speak prefetched aud
   assert.equal(await streamPlayback(api,"reply","en",async () => {played++;current=false;},() => current),true);
   assert.equal(played,1);
 });
+
+test("revoked microphone or synthesis authorization cannot trigger legacy voice fallback", async () => {
+  const capture = new StreamingCapture({voiceStreamStart:async () => {throw Error("Streaming microphone authorization rejected.");},
+    voiceStreamCancel:async () => {}}, "ur-IN");
+  assert.equal(await capture.finish(), "");
+  await assert.rejects(streamPlayback({voiceTTSStart:async () => {throw Error("Streaming synthesis authorization rejected.");},
+    voiceTTSCancel:async () => {}},"reply","ur",async () => {},() => true), /authorization rejected/);
+});

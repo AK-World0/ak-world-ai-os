@@ -960,6 +960,7 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle("companion:voice-stream-cancel", (event, token: unknown) => {
       if (typeof token === "string") streamingVoice.cancel(event.sender.id, token);
+      else streamingVoice.cancel(event.sender.id);
     });
 
     ipcMain.handle("companion:voice-transcribe", async (event, payload: unknown) => {
