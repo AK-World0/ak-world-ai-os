@@ -40,3 +40,32 @@ test("audio clock selects phonetic cues; silence, seek and end do not invent mou
   assert.equal(mouthTrack({available:false}), null);
   assert.equal(mouthTrack({available:true,source:"rhubarb_phonetic_audio",mouth_cues:[{start:0,end:NaN,value:"D"}]}), null);
 });
+
+const { streamPlayback } = await import("../src/renderer/streaming-playback.mjs");
+test("streaming output plays first audio before provider completion and prefetches only one block", async () => {
+  const events = []; let count = 0;
+  const api = {voiceTTSStart: async () => {}, voiceTTSCancel: async () => events.push("cancel"),
+    voiceTTSNext: async () => {events.push("pull");return ++count <= 2 ? {type:"audio",audio_base64:String(count)} : {type:"done"};}};
+  const handled = await streamPlayback(api, "owner reply", "en", async packet => {
+    events.push("play" + packet.audio_base64);
+  }, () => true);
+  assert.equal(handled,true);
+  assert.deepEqual(events,["pull","pull","play1","pull","play2","cancel"]);
+});
+test("streaming output falls back only before any speech and never duplicates partially spoken reply", async () => {
+  const api = {voiceTTSStart: async () => {throw Error("not ready");}, voiceTTSCancel:async () => {}};
+  assert.equal(await streamPlayback(api,"reply","en",async () => {},() => true),false);
+  let pulls=0; let plays=0;
+  const partial = {voiceTTSStart:async () => {},voiceTTSCancel:async () => {},voiceTTSNext:async () => {
+    if(++pulls===1)return {type:"audio",audio_base64:"first"};throw Error("provider disconnected");
+  }};
+  await assert.rejects(streamPlayback(partial,"reply","en",async () => {plays++;},() => true));
+  assert.equal(plays,1);
+});
+test("output Stop between blocks cancels token and does not speak prefetched audio", async () => {
+  let current=true,played=0;
+  const api={voiceTTSStart:async () => {},voiceTTSCancel:async () => {},
+    voiceTTSNext:async () => ({type:"audio",audio_base64:"speech"})};
+  assert.equal(await streamPlayback(api,"reply","en",async () => {played++;current=false;},() => current),true);
+  assert.equal(played,1);
+});

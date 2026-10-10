@@ -1,3 +1,4 @@
+import { StreamingTTS } from "./runtime/streaming-tts";
 import { listGUIWindows } from "./runtime/gui-workflow";
 import { StreamingVoice } from "./runtime/streaming-voice";
 import { createHash } from "node:crypto";
@@ -27,6 +28,7 @@ import { CommandExecutionGate } from "./runtime/execution-gate";
 import { deviceVoiceRequest } from "./runtime/voice";
 import { VoiceRequestScope } from "./runtime/voice-request-scope";
 const streamingVoice = new StreamingVoice();
+const streamingTTS = new StreamingTTS();
 const voiceRequests = new VoiceRequestScope();
 import { knownWindowsApp } from "./runtime/policy";
 import type {
@@ -185,6 +187,7 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
 async function destroyAvatarWindow(): Promise<void> {
   voiceRequests.cancelAll();
   streamingVoice.cancelAll();
+  streamingTTS.cancelAll();
   avatarPresenceEpoch += 1;
 
   if (avatarMoveTimer) {
@@ -921,6 +924,24 @@ app.whenReady().then(async () => {
       if (!secret) throw new Error("Device credential unavailable.");
       return deviceVoiceRequest(identity, secret, "capabilities", "GET");
     });
+    ipcMain.handle("companion:voice-tts-start", async (event, payload: unknown, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      if (typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid synthesis token.");
+      const request = voiceRequests.begin(event.sender.id, "synthesize");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret || request.signal.aborted) throw new Error("Synthesis request cancelled or credential unavailable.");
+        requireStreamingOwner(event.sender.id);
+        return await streamingTTS.start(event.sender.id, identity, secret, payload, token);
+      } finally { request.finish(); }
+    });
+    ipcMain.handle("companion:voice-tts-next", (event, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      return streamingTTS.next(event.sender.id, token);
+    });
+    ipcMain.handle("companion:voice-tts-cancel", (event, token: unknown) => {
+      if (typeof token === "string") streamingTTS.cancel(event.sender.id, token);
+    });
     ipcMain.handle("companion:voice-stream-start", async (event, language: unknown, token: unknown) => {
       if (typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid stream token.");
       requireStreamingOwner(event.sender.id);
@@ -970,6 +991,7 @@ app.whenReady().then(async () => {
 
     ipcMain.handle("companion:voice-cancel-reply", (event) => {
       voiceRequests.cancelReply(event.sender.id);
+      streamingTTS.cancel(event.sender.id);
       return true;
     });
     // Renderer sends no timestamp: main owns the local calendar day and pairing scope.
@@ -1221,6 +1243,7 @@ app.on("window-all-closed", () => {
 app.on("will-quit", () => {
   voiceRequests.cancelAll();
   streamingVoice.cancelAll();
+  streamingTTS.cancelAll();
   globalShortcut.unregisterAll();
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);

@@ -9,6 +9,7 @@ on:
       - "apps/api/app/api/routes/device_voice.py"
       - "apps/api/tests/test_device_voice_contract.py"
       - "apps/api/app/services/streaming_speech.py"
+      - "apps/api/app/services/streaming_tts.py"
       - "apps/api/app/services/speech_alignment.py"
       - "apps/api/app/services/gui_workflow.py"
       - "apps/api/tests/test_companion_streaming.py"
@@ -24,7 +25,7 @@ concurrency:
 
 jobs:
   backend-contract:
-    name: Paired-device APIs / PostgreSQL regression
+    name: Full API and paired-device PostgreSQL regression
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -57,7 +58,10 @@ jobs:
         working-directory: apps/api
         run: |
           python -m compileall -q app
-          python -m pytest -q tests/test_device_voice_contract.py tests/test_companion_streaming.py tests/test_companion_gui_contract.py tests/test_executive_device_commands.py tests/test_executive_device_foundation.py
+          python -m pytest
+          test "$(alembic heads | grep -c '(head)')" -eq 1
+          alembic upgrade head
+          alembic current
   windows-runtime:
     name: Windows avatar/voice dashboard Electron smoke
     runs-on: windows-latest
@@ -120,7 +124,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg unzip
           curl --fail --location --retry 3 https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip -o "$RUNNER_TEMP/rhubarb.zip"
-          sha256sum "$RUNNER_TEMP/rhubarb.zip"
+          echo "a9a9074862cff47b2d59b8bf399a678a3b0b74f9452ad6ad94cb292913dd8667  $RUNNER_TEMP/rhubarb.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/rhubarb.zip" -d "$RUNNER_TEMP/rhubarb"
           chmod +x "$RUNNER_TEMP/rhubarb/Rhubarb-Lip-Sync-1.14.0-Linux/rhubarb"
       - name: Analyze generated speech through real phonetic recognizer

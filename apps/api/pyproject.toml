@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-speech-streaming = ["google-cloud-speech>=2.41,<3"]
+speech-streaming = ["google-cloud-speech>=2.41,<3", "google-cloud-texttospeech>=2.37,<3"]
 dev = [
   "pytest>=8,<10",
   "httpx>=0.28,<1",

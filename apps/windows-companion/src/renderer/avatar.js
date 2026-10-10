@@ -1,3 +1,4 @@
+import { streamPlayback } from "./streaming-playback.mjs";
 import { mouthTrack } from "./viseme-track.mjs";
 import { StreamingCapture } from "./streaming-capture.mjs";
 import { avatarById } from "./avatar-catalog.js";
@@ -53,6 +54,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   let pcmPreRoll = [];
   let streamingCapture = null;
   let streamingASR = false;
+  let streamingTTS = false;
   let analyser = null;
   let monitorTimer = null;
   let recorder = null;
@@ -424,9 +426,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (!value) return Promise.resolve();
     stopCurrentAudio(false);
 
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let settled = false;
-      const finish = () => {
+      const finish = (error = null) => {
         if (settled) return;
         settled = true;
         speaking = false;
@@ -435,7 +437,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         human.setSpeechLevel(0);
         postSpeechGuardUntil = Date.now() + 1100;
         void closePlaybackGraph();
-        resolve();
+        if (error) reject(error); else resolve();
       };
 
       const payload = typeof value === "string" ? { audio_base64: value } : value;
@@ -467,15 +469,15 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       currentAudio = audio;
       currentAudioFinish = finish;
       setState(state);
-      audio.onended = finish;
-      audio.onerror = finish;
+      audio.onended = () => finish();
+      audio.onerror = () => finish(new Error("Audio playback failed."));
 
       void ctx.resume()
         .then(() => {
           lipLoop();
           return audio.play();
         })
-        .catch(finish);
+        .catch(error => finish(error));
     });
   }
 
@@ -517,6 +519,17 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         localSettings.emergency_stop || localSettings.mic_muted) return;
     const epoch = speechEpoch;
     showBubble(value, state === "greeting" ? 11000 : 7600);
+    if (streamingTTS) {
+      const current = () => epoch === speechEpoch && snapshot?.paired && localSettings.agent_enabled &&
+        !localSettings.emergency_stop && !localSettings.mic_muted;
+      try {
+        if (await streamPlayback(window.akCompanion, value.slice(0,3900), preferredLanguage,
+            packet => playBase64(packet, state), current)) return;
+      } catch (error) {
+        if (current()) human.status(`Streaming voice interrupted · ${safeError(error)}`, "warning");
+        return;
+      }
+    }
     // Prefetch the next synthesized sentence while the first one is playing.
     // Never synthesize after an owner barge-in or Take Offline.
     const synth = async (fragment) => {
@@ -1049,6 +1062,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       try {
         const capabilities = await window.akCompanion.voiceCapabilities();
         streamingASR = capabilities.streaming_asr === true;
+        streamingTTS = capabilities.streaming_tts === true;
         if (streamingASR) {
           await audioContext.audioWorklet.addModule(new URL("./pcm-capture.worklet.js", import.meta.url));
           pcmNode = new AudioWorkletNode(audioContext, "ak-pcm-capture");

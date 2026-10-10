@@ -20,6 +20,9 @@ declare global {
       guiWorkflowHistory(): Promise<any>;
       guiWindows(): Promise<Array<{pid: number; app: string; title: string; process_start_ms: number}>>;
       guiWorkflowRequest(payload: unknown): Promise<any>;
+      voiceTTSStart(payload: unknown, token: string): Promise<string>;
+      voiceTTSNext(token: string): Promise<any>;
+      voiceTTSCancel(token: string): Promise<void>;
       voiceCapabilities(): Promise<any>;
       voiceStreamStart(language: string, token: string): Promise<string>;
       voiceStreamPush(token: string, frame: Uint8Array): Promise<void>;

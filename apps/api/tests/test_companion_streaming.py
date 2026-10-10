@@ -9,6 +9,7 @@ from unittest.mock import patch
 from app.services.gui_workflow import validate_gui_plan
 from app.services.speech_alignment import align_audio, validate_cues
 from app.services.streaming_speech import PCMStreamBudget, recognize
+from app.services.streaming_tts import wav_audio, synthesize_stream
 
 
 class CompanionSpeechTests(unittest.TestCase):
@@ -108,3 +109,54 @@ class CompanionSpeechTests(unittest.TestCase):
         self.assertEqual(received, [b"00"])
         self.assertEqual(len(authorized), 3)
         self.assertEqual(closed, [True])
+
+
+class StreamingOutputTests(unittest.TestCase):
+    def test_pcm_wave_has_real_sample_rate_and_frames(self):
+        import base64
+        import io
+        import wave
+        with wave.open(io.BytesIO(base64.b64decode(wav_audio(b"00" * 100))), "rb") as wav:
+            self.assertEqual(wav.getframerate(), 24000)
+            self.assertEqual(wav.getnframes(), 100)
+            self.assertEqual(wav.getnchannels(), 1)
+
+    def test_tts_first_audio_is_sent_before_provider_finishes_and_requires_playback_credit(self):
+        events = []
+        class Config:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+        class Client:
+            def __init__(self):
+                async def close():
+                    events.append("close")
+                self.transport = types.SimpleNamespace(close=close)
+            async def streaming_synthesize(self, requests):
+                async def responses():
+                    submitted = [request async for request in requests]
+                    self.assertions = len(submitted) >= 2
+                    events.append("provider_first")
+                    yield types.SimpleNamespace(audio_content=b"00" * 48000)
+                    events.append("provider_last")
+                    yield types.SimpleNamespace(audio_content=b"00" * 200)
+                return responses()
+        fake = types.SimpleNamespace(TextToSpeechAsyncClient=Client, StreamingSynthesizeRequest=Config,
+                                     StreamingSynthesizeConfig=Config, VoiceSelectionParams=Config,
+                                     StreamingAudioConfig=Config, StreamingSynthesisInput=Config,
+                                     AudioEncoding=types.SimpleNamespace(PCM=1))
+        class Socket:
+            async def send_json(self, message):
+                events.append(message["type"])
+            async def receive_text(self):
+                events.append("credit")
+                return "next"
+        async def authorize():
+            events.append("authorize")
+        with patch.dict(sys.modules, {"google": types.ModuleType("google"),
+            "google.cloud": types.SimpleNamespace(texttospeech=fake)}):
+            with patch("app.services.streaming_tts.align_audio", return_value={"available": False}):
+                asyncio.run(synthesize_stream(Socket(), {"voice_name": "ur-IN-Chirp3-HD-Aoede",
+                    "language_code": "ur-IN", "text": "Hello owner"}, authorize))
+        self.assertLess(events.index("audio"), events.index("provider_last"))
+        self.assertEqual(events.count("credit"), 3)
+        self.assertEqual(events[-2:], ["done", "close"])

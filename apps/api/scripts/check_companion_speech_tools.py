@@ -20,6 +20,14 @@ async def check_provider_contract():
     assert speech.StreamingRecognizeRequest(audio_content=b"00").audio_content == b"00"
     client = speech.SpeechAsyncClient(credentials=AnonymousCredentials())
     await client.transport.close()
+    from google.cloud import texttospeech as tts
+    config = tts.StreamingSynthesizeConfig(
+        voice=tts.VoiceSelectionParams(name="ur-IN-Chirp3-HD-Aoede", language_code="ur-IN"),
+        streaming_audio_config=tts.StreamingAudioConfig(audio_encoding=tts.AudioEncoding.PCM, sample_rate_hertz=24000),
+    )
+    assert tts.StreamingSynthesizeRequest(streaming_config=config).streaming_config.streaming_audio_config.sample_rate_hertz == 24000
+    client = tts.TextToSpeechAsyncClient(credentials=AnonymousCredentials())
+    await client.transport.close()
 
 
 if __name__ == "__main__":

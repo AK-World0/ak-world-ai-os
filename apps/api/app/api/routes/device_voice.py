@@ -1441,7 +1441,7 @@ _active_speech_devices: set[str] = set()
 @router.get("/capabilities")
 def speech_capabilities(db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict:
     _authenticate_device(db, device_secret=x_ak_device_secret)
-    return {"streaming_asr": streaming_enabled(), "pcm_rate": 16000,
+    return {"streaming_asr": streaming_enabled(), "streaming_tts": streaming_enabled(), "pcm_rate": 16000,
             "phonetic_alignment": bool(os.getenv("SPEECH_RHUBARB_BIN") and os.getenv("SPEECH_FFMPEG_BIN"))}
 
 
@@ -1606,3 +1606,62 @@ def gui_workflow_history(db: DbSession, x_ak_device_secret: str | None = Header(
                           "approval_request_id": item.approval_request_id,
                           "result": item.command_result, "verification": item.verification,
                           "error_message": item.error_message} for item in commands]}
+
+
+_active_tts_devices: set[str] = set()
+
+
+@router.websocket("/synthesize/stream")
+async def streaming_synthesize(websocket: WebSocket) -> None:
+    from app.services.streaming_tts import synthesize_stream
+
+    secret = websocket.headers.get("x-ak-device-secret")
+    owns_stream = False
+    device_id = None
+
+    def context():
+        with SessionLocal() as db:
+            device, _ = _authenticate_device(db, device_secret=secret)
+            user = db.get(User, device.owner_user_id)
+            tenant = db.get(Tenant, device.tenant_id)
+            if user is None or not user.is_active or tenant is None or tenant.status != "active":
+                raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
+            if get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug) is None:
+                raise HTTPException(status_code=403, detail="Owner membership revoked")
+            return device.id, _profile(device)
+
+    async def authorize():
+        await asyncio.to_thread(context)
+
+    try:
+        device_id, profile = await asyncio.to_thread(context)
+        if not streaming_enabled():
+            await websocket.close(code=1013, reason="Streaming synthesis is not enabled")
+            return
+        if device_id in _active_tts_devices or len(_active_tts_devices) >= 32:
+            await websocket.close(code=4429, reason="Synthesis stream capacity reached")
+            return
+        _active_tts_devices.add(device_id)
+        owns_stream = True
+        await websocket.accept()
+        async with asyncio.timeout(120):
+            request = VoiceTextRequest.model_validate(await asyncio.wait_for(websocket.receive_json(), timeout=5))
+            text, leaked = _sanitize_companion_output(request.text)
+            if leaked or not text or len(text) > 3900:
+                raise ValueError("Unsafe or oversized synthesis text")
+            payload = _tts_payload(text=text, language=request.preferred_language, profile=profile)
+            with SessionLocal() as db:
+                device, _ = _authenticate_device(db, device_secret=secret)
+                record_audit_event(db, tenant_id=device.tenant_id, actor_user_id=device.owner_user_id,
+                                   action="device.voice.streaming.synthesis", resource_type="executive_device",
+                                   resource_id=device.id, metadata={"raw_audio_persisted": False, "text_chars": len(text)})
+                db.commit()
+            await synthesize_stream(websocket, payload, authorize)
+        await websocket.close(code=1000)
+    except HTTPException:
+        await websocket.close(code=4403, reason="Device synthesis authorization rejected")
+    except Exception:
+        await websocket.close(code=1011, reason="Streaming synthesis unavailable")
+    finally:
+        if owns_stream and device_id is not None:
+            _active_tts_devices.discard(device_id)
