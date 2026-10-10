@@ -20,6 +20,8 @@ declare global {
       voiceTranscribe(payload: unknown): Promise<any>;
       voiceSynthesize(payload: unknown): Promise<any>;
       voiceTurn(payload: unknown): Promise<any>;
+      voiceCancelReply(): Promise<boolean>;
+      claimStartupBriefing(): Promise<boolean>;
       voiceBriefing(): Promise<any>;
       verifiedWorkforce(): Promise<any>;
       internalWorkRequest(payload: unknown): Promise<any>;
@@ -34,3 +36,4 @@ declare global {
     };
   }
 }
+

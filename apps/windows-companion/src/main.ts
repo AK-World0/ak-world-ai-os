@@ -6,6 +6,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -22,6 +23,8 @@ import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
 import { CommandExecutionGate } from "./runtime/execution-gate";
 import { deviceVoiceRequest } from "./runtime/voice";
+import { VoiceRequestScope } from "./runtime/voice-request-scope";
+const voiceRequests = new VoiceRequestScope();
 import { knownWindowsApp } from "./runtime/policy";
 import type {
   CompanionSnapshot,
@@ -47,6 +50,7 @@ type LocalAgentSettings = {
   assistant_name?: string;
   wake_name?: string;
   preferred_language?: string;
+  last_startup_briefing?: string;
   custom_model?: {
     original_name: string;
     stored_file: string;
@@ -176,6 +180,7 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
 }
 
 async function destroyAvatarWindow(): Promise<void> {
+  voiceRequests.cancelAll();
   avatarPresenceEpoch += 1;
 
   if (avatarMoveTimer) {
@@ -263,7 +268,7 @@ async function showExecutiveNotification(event: DeviceNotificationEvent): Promis
     try {
       notification.show();
       if (avatarWindow && !avatarWindow.isDestroyed() && avatarShouldBeVisible()) {
-        avatarWindow.webContents.send("companion:executive-notification", content);
+        avatarWindow.webContents.send("companion:executive-notification", { ...content, id: event.payload.notification_id, priority: event.payload.priority });
       }
     } catch {
       finish(false);
@@ -882,22 +887,50 @@ app.whenReady().then(async () => {
       return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
     });
 
-    ipcMain.handle("companion:voice-transcribe", async (_event, payload: unknown) => {
-      const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "transcribe", "POST", payload);
+    ipcMain.handle("companion:voice-transcribe", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "transcribe");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "transcribe", "POST", payload, request.signal);
+      } finally { request.finish(); }
     });
 
-    ipcMain.handle("companion:voice-synthesize", async (_event, payload: unknown) => {
-      const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "synthesize", "POST", payload);
+    ipcMain.handle("companion:voice-synthesize", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "synthesize");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "synthesize", "POST", payload, request.signal);
+      } finally { request.finish(); }
     });
 
-    ipcMain.handle("companion:voice-turn", async (_event, payload: unknown) => {
-      const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
+    ipcMain.handle("companion:voice-turn", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "turn");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "turn", "POST", payload, request.signal);
+      } finally { request.finish(); }
+    });
+
+    ipcMain.handle("companion:voice-cancel-reply", (event) => {
+      voiceRequests.cancelReply(event.sender.id);
+      return true;
+    });
+    // Renderer sends no timestamp: main owns the local calendar day and pairing scope.
+    ipcMain.handle("companion:claim-startup-briefing", async (event) => {
+      if (!avatarWindow || event.sender.id !== avatarWindow.webContents.id ||
+          !avatarShouldBeVisible() || currentLocalSettings.emergency_stop) return false;
+      const now = new Date();
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const key = `${identity.tenantId}:${identity.deviceId}:${day}`;
+      const settings = await loadLocalSettings();
+      if (!avatarShouldBeVisible() || settings.last_startup_briefing === key) return false;
+      const next = { ...settings, last_startup_briefing: key };
+      await saveLocalSettings(next);
+      currentLocalSettings = next;
+      return true;
     });
 
     const voiceDiagnosticCodes = new Set([
@@ -1101,6 +1134,12 @@ app.whenReady().then(async () => {
     }
 
     createTray();
+    if (!globalShortcut.register("CommandOrControl+Alt+Escape", () => {
+      void takeCompanionOffline(true).catch(() => {
+        // Presence/tickets are revoked before persistence. Keep Stop active.
+        executionGate.setStopped(true);
+      });
+    })) console.warn("Emergency Stop shortcut unavailable; use tray/dashboard Stop.");
     await startRealtime();
     await syncAvatarPresence(initialLocalSettings);
 
@@ -1126,6 +1165,9 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+  voiceRequests.cancelAll();
+  globalShortcut.unregisterAll();
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 });
+

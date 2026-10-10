@@ -6,6 +6,7 @@ export async function deviceVoiceRequest(
   route: "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
   method: "GET" | "PUT" | "POST",
   payload?: unknown,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   if (!identity.deviceId || !identity.tenantId || !identity.apiBaseUrl) throw new Error("Pair the Windows Companion first.");
   const response = await fetch(`${identity.apiBaseUrl}/device-voice/${route}`, {
@@ -15,7 +16,7 @@ export async function deviceVoiceRequest(
       ...(payload === undefined ? {} : { "content-type": "application/json" }),
     },
     body: payload === undefined ? undefined : JSON.stringify(payload),
-    signal: AbortSignal.timeout(75_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(75_000)]) : AbortSignal.timeout(75_000),
   });
   const raw = await response.text();
   let data: Record<string, unknown> = {};

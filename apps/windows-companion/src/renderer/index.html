@@ -147,8 +147,8 @@
       <section class="panel-page" data-page="proactive">
         <div class="section-intro"><div><p class="eyebrow">PROACTIVE ASSISTANCE</p><h2>Decide when the companion may speak first</h2><p>Unsolicited speaking is disabled while wake-first behavior is under physical acceptance. Important notifications remain visible.</p></div><div class="purpose-card"><strong>Useful, not noisy</strong><p>The agent should surface meaningful meetings, messages, jobs and approvals—not random chatter.</p></div></div>
         <article class="card"><div class="toggle-grid">
-          <label class="toggle-row"><span><strong>Startup briefing</strong><small>Greet the owner and summarize useful work context once per day.</small></span><input id="startup-briefing" type="checkbox" disabled /></label>
-          <label class="toggle-row"><span><strong>Speak important notifications</strong><small>When live, speak important realtime notifications as well as showing them.</small></span><input id="proactive-speech" type="checkbox" disabled /></label>
+          <label class="toggle-row"><span><strong>Startup briefing</strong><small>Greet the owner and summarize useful work context once per day.</small></span><input id="startup-briefing" type="checkbox" /></label>
+          <label class="toggle-row"><span><strong>Speak important notifications</strong><small>Opt in to speak important notification titles while idle. Quiet hours and microphone mute suppress speech.</small></span><input id="proactive-speech" type="checkbox" /></label>
           <label class="toggle-row"><span><strong>Quiet hours</strong><small>Suppress proactive speech during the selected period.</small></span><input id="quiet-hours-enabled" type="checkbox" /></label>
         </div><div class="form-grid"><label>Quiet hours start<input id="quiet-hours-start" type="time" value="22:00" /></label><label>Quiet hours end<input id="quiet-hours-end" type="time" value="07:00" /></label></div></article>
       </section>
@@ -175,7 +175,7 @@
 
       <section class="panel-page" data-page="privacy">
         <div class="section-intro"><div><p class="eyebrow">PRIVACY & EMERGENCY</p><h2>Immediate owner control</h2><p>Mute the microphone or stop the desktop agent at any time. Raw microphone audio is not persisted by the companion.</p></div><div class="purpose-card"><strong>Emergency stop</strong><p>Stops local voice and desktop presence immediately without deleting pairing or company data.</p></div></div>
-        <article class="card"><div class="toggle-grid"><label class="toggle-row"><span><strong>Mute microphone</strong><small>Stop hands-free capture until re-enabled.</small></span><input id="mic-muted" type="checkbox" /></label><label class="toggle-row danger-row"><span><strong>Companion emergency stop</strong><small>Immediately stop voice and hide the agent.</small></span><input id="emergency-stop" type="checkbox" /></label></div><div class="info-grid"><div><span>Raw microphone audio</span><strong>Not persisted</strong></div><div><span>Desktop overlay</span><strong>Click-through</strong></div><div><span>Internal prompts</span><strong>Output firewall</strong></div></div></article>
+        <article class="card"><div class="toggle-grid"><label class="toggle-row"><span><strong>Mute microphone</strong><small>Stop hands-free capture until re-enabled.</small></span><input id="mic-muted" type="checkbox" /></label><label class="toggle-row danger-row"><span><strong>Companion emergency stop</strong><small>Immediately stop voice and hide the agent.</small></span><input aria-label="Emergency Stop; keyboard shortcut Ctrl Alt Escape" id="emergency-stop" type="checkbox" /></label></div><div class="info-grid"><div><span>Raw microphone audio</span><strong>Not persisted</strong></div><div><span>Desktop overlay</span><strong>Click-through</strong></div><div><span>Internal prompts</span><strong>Output firewall</strong></div></div></article>
       </section>
 
       <footer>AK World Executive Companion · Owner-controlled · Governed actions · Windows runtime</footer>
@@ -184,3 +184,4 @@
   <script type="module" src="./dashboard.js"></script>
 </body>
 </html>
+

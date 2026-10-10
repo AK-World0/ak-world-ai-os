@@ -219,10 +219,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (ql) ql.value = q("preferred-language").value || "roman_ur";
   }
 
-  function applyAutoVoiceForSelection() {
+  function applyAutoVoiceForSelection(preserveCustomVoice = false) {
     const gender = autoVoiceGender();
     setSelect("voice-gender", gender, gender);
-    q("voice-name").value = "";
+    if (!preserveCustomVoice) q("voice-name").value = "";
     q("overview-voice").textContent =
       `${gender === "female" ? "Female" : "Male"} · Google Cloud HD`;
   }
@@ -394,15 +394,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     setSelect("personality-style", profile.personality_style, "adaptive");
     setSelect("greeting-style", profile.greeting_style, "assalam");
     q("custom-greeting").value = String(profile.custom_greeting || "");
-    q("startup-briefing").checked = false;
-    q("proactive-speech").checked = false;
+    q("startup-briefing").checked = profile.startup_briefing === true;
+    q("proactive-speech").checked = profile.proactive_speech === true;
     q("company-brain").checked = profile.use_company_brain !== false;
     q("hero-agent-name").textContent = q("agent-name").value;
     q("hero-role").textContent = roleLabel(profile.agent_role || "ai_ceo");
     q("hero-language").textContent = languageLabel(profile.preferred_language || "roman_ur");
     q("overview-voice").textContent = `${profile.voice_gender === "male" ? "Male" : "Female"} · ${Number(profile.speaking_rate || 1).toFixed(2)}×`;
     q("wake-name").value = q("agent-name").value;
-    applyAutoVoiceForSelection();
+    applyAutoVoiceForSelection(true);
     syncQuickSetupFromFields();
   }
 
@@ -695,7 +695,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       avatar_scale: Math.max(30, Math.min(180, Number(q("avatar-scale").value) || 45)),
       avatar_position: q("avatar-position").value,
       voice_gender: autoVoiceGender(),
-      voice_name: "",
+      voice_name: q("voice-name").value.trim().slice(0, 120),
       speaking_rate: Number.isFinite(rate) ? Math.max(0.75, Math.min(1.35, rate)) : 1.0,
       personality_style: q("personality-style").value,
       movement_level: q("movement-level").value,
@@ -1018,3 +1018,4 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     })
     .catch((error) => message(readableError(error), "error"));
 })();
+

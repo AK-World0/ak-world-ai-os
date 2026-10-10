@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld("akCompanion", {
     ipcRenderer.invoke("companion:voice-synthesize", payload),
   voiceTurn: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-turn", payload),
+  voiceCancelReply: () => ipcRenderer.invoke("companion:voice-cancel-reply"),
+  claimStartupBriefing: () => ipcRenderer.invoke("companion:claim-startup-briefing"),
   voiceBriefing: () => ipcRenderer.invoke("companion:voice-briefing"),
   verifiedWorkforce: () => ipcRenderer.invoke("companion:verified-workforce"),
   internalWorkRequest: (payload: unknown) => ipcRenderer.invoke("companion:internal-work-request", payload),
@@ -66,3 +68,4 @@ contextBridge.exposeInMainWorld("akCompanion", {
     return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });
+

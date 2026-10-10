@@ -1,11 +1,11 @@
 {
   "name": "@ak-world/windows-companion",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "private": true,
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts && node --test scripts/smoke-contract.test.mjs",
+    "test": "tsx --test src/**/*.test.ts && node --test scripts/*.test.mjs",
     "prebuild": "node scripts/install-cc0-avatars.mjs",
     "build": "tsc && npm run build:renderer",
     "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
@@ -57,3 +57,4 @@
     }
   }
 }
+
