@@ -170,6 +170,15 @@
 
       <section class="panel-page" data-page="governance">
         <div class="section-intro"><div><p class="eyebrow">PERMISSIONS & APPROVALS</p><h2>Give the agent useful authority without losing control</h2><p>Read/write/execute actions remain scoped and auditable. High-risk business actions remain approval-gated.</p></div><div class="purpose-card"><strong>Local safe actions</strong><p>App/folder launch and owner-requested clipboard actions use fixed local policy. Arbitrary shell execution is not enabled.</p></div></div>
+        <article class="card"><div class="card-head"><div><h3>Approved desktop workflow</h3><p>Build a scoped workflow across your open Notepad, Calculator and Paint windows. Review the steps before requesting approval.</p></div><button id="gui-find-windows" type="button" class="button ghost">Find open windows</button></div>
+          <div class="form-grid"><label>Target window<select id="gui-window"><option value="">Find open windows first</option></select></label>
+          <label>Action<select id="gui-operation"><option value="inspect">Inspect available controls</option><option value="focus">Focus window</option><option value="read">Read a control</option><option value="set_value">Write Notepad text</option><option value="invoke">Press Calculator button</option></select></label>
+          <label>Control type<select id="gui-control-type"><option value="Edit">Text field</option><option value="Document">Document</option><option value="Text">Display text</option><option value="Button">Button</option></select></label>
+          <label>Control identifier<input id="gui-control-id" maxlength="100" placeholder="From an inspected control" /></label>
+          <label>Notepad text<textarea id="gui-text" maxlength="2000" rows="3"></textarea></label></div>
+          <div class="test-row"><button id="gui-add-step" type="button" class="button ghost">Add step</button><button id="gui-clear" type="button" class="button ghost">Clear plan</button><button id="gui-request" type="button" class="button primary">Request workflow approval</button></div>
+          <ol id="gui-plan"></ol><button id="gui-refresh" type="button" class="button ghost">Refresh workflow results</button><div id="gui-results" class="agent-list"></div><p id="gui-feedback" role="status" aria-live="polite" class="hint">Every workflow requires a separate human approval. Ctrl+Alt+Esc stops remaining steps; completed effects are retained.</p>
+        </article>
         <article class="card"><div class="permission-grid"><span>Read</span><span>Write</span><span>Execute</span><span>Delete</span><span>Publish</span><span>Payments</span></div><div id="approval-list" class="approval-list"></div></article>
       </section>
 

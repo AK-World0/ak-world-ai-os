@@ -905,6 +905,10 @@ export class HumanAvatarRuntime {
     this.speechLevel = clamp(Number(level || 0), 0, 1);
   }
 
+  setSpeechViseme(weights) {
+    this.speechViseme = weights && typeof weights === "object" ? weights : null;
+  }
+
   poseQuaternion(x = 0, y = 0, z = 0) {
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, "XYZ"));
     return [q.x, q.y, q.z, q.w];
@@ -1085,11 +1089,11 @@ export class HumanAvatarRuntime {
     }
     if (this.vrm?.expressionManager) {
       try { this.vrm.expressionManager.setValue("blink", blink); } catch {}
-      const mouth = this.state === "speaking" ? clamp(this.speechLevel * 1.55, 0.035, 0.95) : 0;
+      const mouth = this.speechViseme ? Number(this.speechViseme.aa || 0) :
+        this.state === "speaking" ? clamp(this.speechLevel * 1.55, 0.035, 0.95) : 0;
       try { this.vrm.expressionManager.setValue("aa", mouth); } catch {}
-      // Vary mouth shapes from the measured playback envelope rather than
-      // freezing the face on one permanent "aa" phoneme. This remains
-      // amplitude approximation, not falsely advertised phoneme alignment.
+      // Audio-derived phonetic timing takes priority. Without a valid track,
+      // preserve the explicitly approximate amplitude fallback.
       const moving = this.state === "speaking" && this.speechLevel > 0.05;
       const cadence = Math.sin(t * 13.5);
       const shape = moving ? Math.max(0, Math.min(0.42, this.speechLevel * (0.42 + cadence * 0.20))) : 0;
@@ -1099,6 +1103,7 @@ export class HumanAvatarRuntime {
         if (name === "ou") value = shape * Math.max(0, -cadence);
         if (name === "ee") value = shape * Math.max(0, Math.sin(t * 8.7)) * 0.6;
         if (name === "oh") value = shape * Math.max(0, Math.sin(t * 6.2)) * 0.6;
+        if (this.speechViseme) value = Number(this.speechViseme[name] || 0);
         try { this.vrm.expressionManager.setValue(name, value); } catch {}
       }
       const approachable = this.state === "greeting" ? 0.30 :
@@ -1176,3 +1181,4 @@ export class HumanAvatarRuntime {
     });
   }
 }
+

@@ -1,3 +1,5 @@
+import { listGUIWindows } from "./runtime/gui-workflow";
+import { StreamingVoice } from "./runtime/streaming-voice";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -24,6 +26,7 @@ import { RealtimeClient } from "./runtime/realtime";
 import { CommandExecutionGate } from "./runtime/execution-gate";
 import { deviceVoiceRequest } from "./runtime/voice";
 import { VoiceRequestScope } from "./runtime/voice-request-scope";
+const streamingVoice = new StreamingVoice();
 const voiceRequests = new VoiceRequestScope();
 import { knownWindowsApp } from "./runtime/policy";
 import type {
@@ -181,6 +184,7 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
 
 async function destroyAvatarWindow(): Promise<void> {
   voiceRequests.cancelAll();
+  streamingVoice.cancelAll();
   avatarPresenceEpoch += 1;
 
   if (avatarMoveTimer) {
@@ -887,6 +891,56 @@ app.whenReady().then(async () => {
       return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
     });
 
+    const requireStreamingOwner = (senderId: number) => {
+      if (senderId !== avatarWindow?.webContents.id || !currentLocalSettings?.agent_enabled ||
+          currentLocalSettings?.emergency_stop || currentLocalSettings?.mic_muted) {
+        throw new Error("Live companion microphone permission required.");
+      }
+    };
+    ipcMain.handle("companion:gui-workflow-history", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Pair the Companion first.");
+      return deviceVoiceRequest(identity, secret, "gui/workflows", "GET");
+    });
+    ipcMain.handle("companion:gui-windows", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret || currentLocalSettings.emergency_stop) throw new Error("Paired owner permission required.");
+      const permission = await deviceVoiceRequest(identity, secret, "gui/permissions", "GET");
+      if (permission.window_discovery !== true || currentLocalSettings.emergency_stop) throw new Error("Window read permission required.");
+      return listGUIWindows();
+    });
+    ipcMain.handle("companion:gui-workflow-request", async (_event, payload: unknown) => {
+      if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Pair the Companion first.");
+      if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
+      return deviceVoiceRequest(identity, secret, "gui/workflows", "POST", payload);
+    });
+    ipcMain.handle("companion:voice-capabilities", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Device credential unavailable.");
+      return deviceVoiceRequest(identity, secret, "capabilities", "GET");
+    });
+    ipcMain.handle("companion:voice-stream-start", async (event, language: unknown, token: unknown) => {
+      if (typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid stream token.");
+      requireStreamingOwner(event.sender.id);
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Device credential unavailable.");
+      requireStreamingOwner(event.sender.id);
+      return streamingVoice.start(event.sender.id, identity, secret, language, token);
+    });
+    ipcMain.handle("companion:voice-stream-push", (event, token: unknown, frame: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      streamingVoice.push(event.sender.id, token, frame);
+    });
+    ipcMain.handle("companion:voice-stream-finish", (event, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      return streamingVoice.finish(event.sender.id, token);
+    });
+    ipcMain.handle("companion:voice-stream-cancel", (event, token: unknown) => {
+      if (typeof token === "string") streamingVoice.cancel(event.sender.id, token);
+    });
+
     ipcMain.handle("companion:voice-transcribe", async (event, payload: unknown) => {
       const request = voiceRequests.begin(event.sender.id, "transcribe");
       try {
@@ -1166,6 +1220,7 @@ app.on("window-all-closed", () => {
 
 app.on("will-quit", () => {
   voiceRequests.cancelAll();
+  streamingVoice.cancelAll();
   globalShortcut.unregisterAll();
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);

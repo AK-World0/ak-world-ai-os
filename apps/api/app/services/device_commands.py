@@ -63,6 +63,7 @@ DEVICE_ACTIONS: dict[str, DeviceActionSpec] = {
             "device.clipboard.write",
             "Write owner-approved clipboard content.",
         ),
+        DeviceActionSpec("gui.workflow", "device.commands.execute", "Run an approved bounded Windows UI Automation workflow."),
         DeviceActionSpec("app.launch", "device.apps.launch", "Launch an installed application."),
         DeviceActionSpec("note.create", "device.files.write", "Create a new desktop text note without overwriting an existing file."),
         DeviceActionSpec(
@@ -656,3 +657,4 @@ def cancel_device_command(
         },
     )
     return item
+

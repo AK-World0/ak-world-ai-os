@@ -24,6 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+speech-streaming = ["google-cloud-speech>=2.41,<3"]
 dev = [
   "pytest>=8,<10",
   "httpx>=0.28,<1",
@@ -49,3 +50,4 @@ build-backend = "setuptools.build_meta"
 where = ["."]
 include = ["app*"]
 exclude = ["alembic*", "tests*", "scripts*"]
+

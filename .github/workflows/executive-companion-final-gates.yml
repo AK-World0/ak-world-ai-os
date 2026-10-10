@@ -8,6 +8,11 @@ on:
       - ".github/workflows/executive-companion-final-gates.yml"
       - "apps/api/app/api/routes/device_voice.py"
       - "apps/api/tests/test_device_voice_contract.py"
+      - "apps/api/app/services/streaming_speech.py"
+      - "apps/api/app/services/speech_alignment.py"
+      - "apps/api/app/services/gui_workflow.py"
+      - "apps/api/tests/test_companion_streaming.py"
+      - "apps/api/tests/test_companion_gui_contract.py"
       - "apps/windows-companion/**"
       - "apps/android-companion/**"
   workflow_dispatch:
@@ -52,7 +57,7 @@ jobs:
         working-directory: apps/api
         run: |
           python -m compileall -q app
-          python -m pytest -q tests/test_device_voice_contract.py tests/test_executive_device_commands.py tests/test_executive_device_foundation.py
+          python -m pytest -q tests/test_device_voice_contract.py tests/test_companion_streaming.py tests/test_companion_gui_contract.py tests/test_executive_device_commands.py tests/test_executive_device_foundation.py
   windows-runtime:
     name: Windows avatar/voice dashboard Electron smoke
     runs-on: windows-latest
@@ -100,9 +105,33 @@ jobs:
       - name: Android unit tests, debug and unsigned release APK compile
         working-directory: apps/android-companion
         run: gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
+  speech-tools:
+    name: Real phonetic audio analysis and Google async provider contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e "./apps/api[speech-streaming]"
+      - name: Install isolated audio analyzer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg unzip
+          curl --fail --location --retry 3 https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip -o "$RUNNER_TEMP/rhubarb.zip"
+          sha256sum "$RUNNER_TEMP/rhubarb.zip"
+          unzip -q "$RUNNER_TEMP/rhubarb.zip" -d "$RUNNER_TEMP/rhubarb"
+          chmod +x "$RUNNER_TEMP/rhubarb/Rhubarb-Lip-Sync-1.14.0-Linux/rhubarb"
+      - name: Analyze generated speech through real phonetic recognizer
+        working-directory: apps/api
+        run: |
+          export SPEECH_RHUBARB_BIN="$RUNNER_TEMP/rhubarb/Rhubarb-Lip-Sync-1.14.0-Linux/rhubarb"
+          export SPEECH_FFMPEG_BIN=/usr/bin/ffmpeg
+          python scripts/check_companion_speech_tools.py
   engineering-summary:
     name: Engineering checks only — physical acceptance always separate
-    needs: [backend-contract, windows-runtime, android-build]
+    needs: [backend-contract, windows-runtime, android-build, speech-tools]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -111,12 +140,14 @@ jobs:
           BACKEND: ${{ needs.backend-contract.result }}
           WINDOWS: ${{ needs.windows-runtime.result }}
           ANDROID: ${{ needs.android-build.result }}
+          SPEECH: ${{ needs.speech-tools.result }}
         run: |
           {
             echo "## AK World Executive Companion — automated engineering gate"
             echo "Backend contract: $BACKEND"
             echo "Windows Electron + VRM: $WINDOWS"
             echo "Android debug/unsigned release build: $ANDROID"
+            echo "Real phonetic audio / provider contract: $SPEECH"
             echo
             echo "**NOT TESTED BY THIS WORKFLOW:** real owner Windows/Android devices, current staging backend deployment, physical mic / multilingual speech quality, high-fidelity photorealism, full-duplex speech, unrestricted GUI automation, existing production Android signing key or owner approval."
             echo "**Passing this job MUST NOT be called FINAL PRODUCT PASS or used to merge/deploy production.**"
@@ -124,3 +155,5 @@ jobs:
           test "$BACKEND" = "success"
           test "$WINDOWS" = "success"
           test "$ANDROID" = "success"
+          test "$SPEECH" = "success"
+

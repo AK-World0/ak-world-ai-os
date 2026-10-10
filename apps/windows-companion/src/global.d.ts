@@ -17,6 +17,14 @@ declare global {
       localSettingsUpdate(payload: unknown): Promise<any>;
       voiceProfile(): Promise<any>;
       voiceProfileUpdate(payload: unknown): Promise<any>;
+      guiWorkflowHistory(): Promise<any>;
+      guiWindows(): Promise<Array<{pid: number; app: string; title: string; process_start_ms: number}>>;
+      guiWorkflowRequest(payload: unknown): Promise<any>;
+      voiceCapabilities(): Promise<any>;
+      voiceStreamStart(language: string, token: string): Promise<string>;
+      voiceStreamPush(token: string, frame: Uint8Array): Promise<void>;
+      voiceStreamFinish(token: string): Promise<string>;
+      voiceStreamCancel(token?: string): Promise<void>;
       voiceTranscribe(payload: unknown): Promise<any>;
       voiceSynthesize(payload: unknown): Promise<any>;
       voiceTurn(payload: unknown): Promise<any>;

@@ -820,6 +820,69 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     void refreshVerifiedWorkforce();
   });
 
+  let guiWindows = [];
+  let guiPlan = [];
+  const guiFeedback = (text) => { q("gui-feedback").textContent = text; };
+  q("gui-find-windows").addEventListener("click", async () => {
+    try {
+      guiWindows = await window.akCompanion.guiWindows();
+      const select = q("gui-window"); select.replaceChildren();
+      for (const [index, target] of guiWindows.entries()) {
+        const option = document.createElement("option"); option.value = String(index);
+        option.textContent = `${target.app} · ${target.title}`; select.append(option);
+      }
+      guiFeedback(guiWindows.length ? "Choose the exact owner window for each step." : "Open Notepad, Calculator or Paint, then find windows again.");
+    } catch (error) { guiFeedback(readableError(error)); }
+  });
+  q("gui-add-step").addEventListener("click", () => {
+    const target = guiWindows[Number(q("gui-window").value)];
+    if (!target || guiPlan.length >= 20) { guiFeedback("Choose a window; a plan supports up to twenty steps."); return; }
+    const operation = q("gui-operation").value;
+    const step = {app: target.app, pid: target.pid, operation, process_start_ms: target.process_start_ms, window_title: target.title};
+    if (!["inspect", "focus"].includes(operation)) step.control_type = q("gui-control-type").value;
+    const identifier = q("gui-control-id").value.trim();
+    if (identifier) step.automation_id = identifier;
+    if (operation === "set_value") step.text = q("gui-text").value;
+    guiPlan.push(step);
+    const row = document.createElement("li");
+    row.textContent = `${operation} · ${target.app} · ${target.title}${identifier ? " · " + identifier : ""}${step.text !== undefined ? " · " + step.text : ""}`;
+    q("gui-plan").append(row); guiFeedback("Review the plan, then request approval.");
+  });
+  q("gui-refresh").addEventListener("click", async () => {
+    try {
+      const data = await window.akCompanion.guiWorkflowHistory();
+      if (!Array.isArray(data?.commands)) throw new Error("Workflow results could not be verified.");
+      q("gui-results").replaceChildren();
+      for (const command of data.commands) {
+        const article = document.createElement("article"); article.className = "workforce-job";
+        const heading = document.createElement("strong");
+        heading.textContent = `${command.status} · ${command.id} · ${command.result?.completed_steps || 0} verified step receipts`;
+        article.append(heading);
+        for (const receipt of command.result?.receipts || []) {
+          const line = document.createElement("p"); line.textContent = receipt.text || receipt.method; article.append(line);
+          for (const control of receipt.controls || []) {
+            const entry = document.createElement("p");
+            entry.textContent = `${control.name || "Control"} · ${control.control_type} · ${control.automation_id || "No identifier"}`;
+            article.append(entry);
+          }
+        }
+        if (command.error_message) { const error = document.createElement("p"); error.textContent = command.error_message; article.append(error); }
+        q("gui-results").append(article);
+      }
+    } catch (error) { guiFeedback(readableError(error)); }
+  });
+  q("gui-clear").addEventListener("click", () => { guiPlan = []; q("gui-plan").replaceChildren(); });
+  q("gui-request").addEventListener("click", async () => {
+    const button = q("gui-request"); button.disabled = true;
+    try {
+      if (!guiPlan.length) throw new Error("Add a workflow step first.");
+      const result = await window.akCompanion.guiWorkflowRequest({steps: guiPlan, idempotency_key: crypto.randomUUID()});
+      if (!result?.id || !result?.approval_request_id) throw new Error("No governed approval receipt returned.");
+      guiFeedback(`Workflow ${result.status} · ${result.id}. Approve request ${result.approval_request_id} in Business OS. Execution has not been confirmed.`);
+    } catch (error) { guiFeedback(readableError(error)); }
+    finally { button.disabled = false; }
+  });
+
   async function submitInternalWork(task) {
     const label = q("workforce-request-feedback");
     const system = q("run-system-snapshot");

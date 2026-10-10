@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 
 export const SUPPORTED_ACTIONS = new Set([
+  "gui.workflow",
   "app.launch",
   "clipboard.read",
   "clipboard.write",
@@ -65,3 +66,4 @@ export function knownWindowsApp(input: unknown): { exe: string; args: string[]; 
   }
   return app;
 }
+

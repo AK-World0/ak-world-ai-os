@@ -1,3 +1,5 @@
+import { mouthTrack } from "./viseme-track.mjs";
+import { StreamingCapture } from "./streaming-capture.mjs";
 import { avatarById } from "./avatar-catalog.js";
 import { HumanAvatarRuntime } from "./avatar-runtime.js";
 import { ConversationSession, briefingSummary } from "./conversation-session.mjs";
@@ -47,6 +49,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   let loadedAvatarKey = "";
   let stream = null;
   let audioContext = null;
+  let pcmNode = null;
+  let pcmPreRoll = [];
+  let streamingCapture = null;
+  let streamingASR = false;
   let analyser = null;
   let monitorTimer = null;
   let recorder = null;
@@ -382,6 +388,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (playbackFrame) cancelAnimationFrame(playbackFrame);
     playbackFrame = null;
     human.setSpeechLevel(0);
+    human.setSpeechViseme(null);
     if (playbackContext) {
       const ctx = playbackContext;
       playbackContext = null;
@@ -431,7 +438,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         resolve();
       };
 
-      const audio = new Audio(`data:audio/mpeg;base64,${value}`);
+      const payload = typeof value === "string" ? { audio_base64: value } : value;
+      const mime = ["audio/mpeg", "audio/wav", "audio/ogg"].includes(payload.mime_type) ? payload.mime_type : "audio/mpeg";
+      const track = mouthTrack(payload.alignment);
+      const audio = new Audio(`data:${mime};base64,${payload.audio_base64}`);
       const ctx = new AudioContext();
       const source = ctx.createMediaElementSource(audio);
       const voiceAnalyser = ctx.createAnalyser();
@@ -449,6 +459,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         const limit = Math.min(88, bins.length);
         for (let i = 2; i < limit; i += 1) total += bins[i];
         human.setSpeechLevel(Math.min(1, total / Math.max(1, limit - 2) / 88));
+        human.setSpeechViseme(track ? track(audio.currentTime) : null);
         playbackFrame = requestAnimationFrame(lipLoop);
       };
 
@@ -514,7 +525,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         preferred_language: preferredLanguage,
       });
       if (!result?.audio_base64) throw new Error("Cloud TTS returned no audio");
-      return String(result.audio_base64);
+      return result;
     };
     // Settle every prefetched request immediately so a failed future chunk
     // cannot trigger an unhandled rejection while the current one is playing.
@@ -774,7 +785,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     return false;
   }
 
-  async function handleUtterance(blob, releaseCapture) {
+  async function handleUtterance(blob, releaseCapture, streamingResult = null) {
     if (!blob || blob.size < 900 || localSettings.emergency_stop ||
         !localSettings.agent_enabled || !snapshot?.paired) return;
     let sessionEpoch = speechEpoch;
@@ -786,7 +797,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
     let ticket = null;
     try {
-      const text = await transcribe(blob);
+      const streamed = streamingResult ? await streamingResult : null;
+      const text = streamed === null ? await transcribe(blob) : String(streamed);
       releaseCapture();
       if (!sessionValid()) return;
       if (!text) {
@@ -890,6 +902,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   async function finishUtterance() {
     if (!utteranceActive || !recorder) return;
     utteranceActive = false;
+    const capturedStream = streamingCapture;
+    streamingCapture = null;
+    const streamingResult = capturedStream?.finish();
     transcribing = true;
     if (bufferedRollover) clearTimeout(bufferedRollover);
     bufferedRollover = null;
@@ -921,7 +936,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     try {
       if (blob.size >= 900) {
         voiceDiagnostic("speech-captured");
-        await handleUtterance(blob, releaseCapture);
+        await handleUtterance(blob, releaseCapture, streamingResult);
       }
     } finally { releaseCapture(); }
   }
@@ -933,6 +948,11 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     bufferedRollover = null;
     if (speaking) { setState("interrupted"); stopCurrentAudio(); }
     utteranceActive = true;
+    if (streamingASR && pcmNode) {
+      streamingCapture = new StreamingCapture(window.akCompanion, speechCode(preferredLanguage));
+      for (const frame of pcmPreRoll) streamingCapture.push(frame);
+    }
+    pcmPreRoll = [];
     utteranceStartedAt = Date.now();
     lastLoudAt = Date.now();
     setState("listening");
@@ -1020,12 +1040,28 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         video: false,
       });
 
-      audioContext = new AudioContext();
+      audioContext = new AudioContext({ sampleRate: 48000 });
       const source = audioContext.createMediaStreamSource(stream);
       analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.12;
       source.connect(analyser);
+      try {
+        const capabilities = await window.akCompanion.voiceCapabilities();
+        streamingASR = capabilities.streaming_asr === true;
+        if (streamingASR) {
+          await audioContext.audioWorklet.addModule(new URL("./pcm-capture.worklet.js", import.meta.url));
+          pcmNode = new AudioWorkletNode(audioContext, "ak-pcm-capture");
+          pcmNode.port.onmessage = (event) => {
+            const frame = new Uint8Array(event.data);
+            if (utteranceActive && streamingCapture) streamingCapture.push(frame);
+            else { pcmPreRoll.push(frame); if (pcmPreRoll.length > 4) pcmPreRoll.shift(); }
+          };
+          source.connect(pcmNode);
+          const silent = audioContext.createGain(); silent.gain.value = 0;
+          pcmNode.connect(silent); silent.connect(audioContext.destination);
+        }
+      } catch { streamingASR = false; }
 
       recorder = null;
       chunks = [];
@@ -1044,6 +1080,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   }
 
   function stopMicrophone() {
+    streamingCapture?.cancel(); streamingCapture = null;
+    void window.akCompanion.voiceStreamCancel().catch(() => {});
+    pcmNode?.disconnect(); pcmNode = null; pcmPreRoll = [];
     clearLifeTimer();
     if (bufferedRollover) clearTimeout(bufferedRollover);
     bufferedRollover = null;

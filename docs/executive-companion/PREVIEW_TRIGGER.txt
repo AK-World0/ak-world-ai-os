@@ -17,3 +17,5 @@ Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedde
 
 
 2026-10-10: v0.5.11 concurrent voice capture, reply cancellation, opted-in daily briefing and keyboard Stop; physical acceptance remains open.
+
+2026-10-10: v0.5.12 authenticated streaming PCM, phonetic timed mouth cues, approved scoped multi-app UIA workflows.

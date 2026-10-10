@@ -1,3 +1,4 @@
+import { executeGUIWorkflow } from "./gui-workflow";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, stat, open, access } from "node:fs/promises";
 import os from "node:os";
@@ -234,7 +235,7 @@ export async function executeLocalOwnerAction(
   }
 }
 
-export async function executeDeviceAction(event: DeviceCommandEvent): Promise<ActionExecutionResult> {
+export async function executeDeviceAction(event: DeviceCommandEvent, allowed: () => boolean = () => false, authorizeGUI: () => Promise<boolean> = async () => false): Promise<ActionExecutionResult> {
   const action = event.payload.action_type;
   if (!SUPPORTED_ACTIONS.has(action)) {
     return {
@@ -247,6 +248,12 @@ export async function executeDeviceAction(event: DeviceCommandEvent): Promise<Ac
 
   try {
     switch (action) {
+      case "gui.workflow":
+        if (event.payload.capability !== "device.commands.execute" || event.payload.risk_level !== "P3") {
+          throw new Error("GUI workflow requires the approved governed command capability.");
+        }
+        return await executeGUIWorkflow(event.payload.payload, allowed, undefined, Date.now,
+          Math.max(0, new Date(event.payload.expires_at).getTime() - Date.now()), authorizeGUI);
       case "app.launch":
         return await executeAppLaunch(event.payload.payload);
       case "clipboard.read":
@@ -274,3 +281,4 @@ export async function executeDeviceAction(event: DeviceCommandEvent): Promise<Ac
     };
   }
 }
+

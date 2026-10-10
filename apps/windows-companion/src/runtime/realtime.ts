@@ -22,6 +22,7 @@ export class RealtimeClient {
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectMs = RECONNECT_MIN_MS;
   private stopped = true;
+  private sessionId: string | null = null;
   private heartbeatIntervalSeconds = 20;
   private executionQueue: Promise<void> = Promise.resolve();
   private readonly displayedNotificationIds = new Set<string>();
@@ -41,6 +42,7 @@ export class RealtimeClient {
 
   stop(): void {
     this.stopped = true;
+    this.sessionId = null;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.heartbeatTimer = null;
@@ -126,6 +128,7 @@ export class RealtimeClient {
     }
 
     if (message?.type === "presence.ready") {
+      this.sessionId = typeof message.session_id === "string" ? message.session_id : null;
       this.heartbeatIntervalSeconds = Number(message.heartbeat_interval_seconds || 20);
       this.startHeartbeat();
       this.onStatus("online");
@@ -197,7 +200,21 @@ export class RealtimeClient {
         return;
       }
 
-      const result = await executeDeviceAction(event);
+      const leasedSessionId = this.sessionId;
+      const authorizeGUI = async () => {
+        if (!leasedSessionId || this.sessionId !== leasedSessionId || this.stopped || !this.executionGate.allows(ticket)) return false;
+        try {
+          const response = await fetch(`${this.identity.apiBaseUrl}/device-voice/gui/${event.payload.command_id}/lease`, {
+            method: "POST", headers: { "X-AK-Device-Secret": this.secret, "content-type": "application/json" },
+            body: JSON.stringify({ session_id: leasedSessionId }), signal: AbortSignal.timeout(3000),
+          });
+          if (!response.ok) return false;
+          const data = await response.json() as { allowed?: boolean };
+          return data.allowed === true && this.sessionId === leasedSessionId;
+        } catch { return false; }
+      };
+      const result = await executeDeviceAction(event, () => !this.stopped && this.executionGate.allows(ticket) &&
+        this.socket?.readyState === WebSocket.OPEN && Date.now() < new Date(event.payload.expires_at).getTime(), authorizeGUI);
       this.send({
         type: "command.result",
         command_id: event.payload.command_id,
@@ -237,3 +254,4 @@ export class RealtimeClient {
     });
   }
 }
+

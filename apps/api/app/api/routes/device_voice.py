@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -12,11 +13,12 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import httpx
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, WebSocket
 from sqlalchemy import select
 from pydantic import BaseModel, Field, field_validator
 
 from app.api.routes.device_push import _authenticate_device
+from app.core.database import SessionLocal
 from app.core.config import get_settings
 from app.core.dependencies import DbSession
 from app.models import (
@@ -32,6 +34,8 @@ from app.models import (
     Tenant,
     User,
 )
+from app.services.speech_alignment import align_audio
+from app.services.streaming_speech import recognize, streaming_enabled
 from app.services.access import get_membership_for_workspace
 from app.services.audit import record_audit_event
 from app.services.device_commands import (
@@ -619,6 +623,7 @@ def synthesize(
     return {
         "audio_base64": result.get("audio_base64", ""),
         "mime_type": result.get("mime_type", "audio/mpeg"),
+        "alignment": align_audio(str(result.get("audio_base64") or "")),
     }
 
 
@@ -1427,3 +1432,177 @@ def voice_turn(
         "internal_output_firewall_triggered": internal_leak_detected,
         "external_actions": False,
     }
+
+
+
+_active_speech_devices: set[str] = set()
+
+
+@router.get("/capabilities")
+def speech_capabilities(db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict:
+    _authenticate_device(db, device_secret=x_ak_device_secret)
+    return {"streaming_asr": streaming_enabled(), "pcm_rate": 16000,
+            "phonetic_alignment": bool(os.getenv("SPEECH_RHUBARB_BIN") and os.getenv("SPEECH_FFMPEG_BIN"))}
+
+
+@router.websocket("/stream")
+async def speech_stream(websocket: WebSocket) -> None:
+    secret = websocket.headers.get("x-ak-device-secret")
+    device_id = None
+    owns_stream = False
+
+    def authorize_sync() -> str:
+        with SessionLocal() as db:
+            device, _ = _authenticate_device(db, device_secret=secret)
+            grant = db.scalar(select(DeviceCapabilityGrant).where(
+                DeviceCapabilityGrant.tenant_id == device.tenant_id,
+                DeviceCapabilityGrant.device_id == device.id,
+                DeviceCapabilityGrant.capability == "device.microphone.use",
+            ))
+            if device.platform != "windows" or grant is None or not grant.allowed:
+                raise HTTPException(status_code=403, detail="Streaming microphone permission required")
+            return device.id
+
+    async def authorize() -> None:
+        await asyncio.to_thread(authorize_sync)
+
+    try:
+        device_id = await asyncio.to_thread(authorize_sync)
+        if not streaming_enabled():
+            await websocket.close(code=1013, reason="Streaming speech is not enabled")
+            return
+        if device_id in _active_speech_devices or len(_active_speech_devices) >= 32:
+            await websocket.close(code=4429, reason="Streaming speech capacity reached")
+            device_id = None
+            return
+        _active_speech_devices.add(device_id)
+        owns_stream = True
+        with SessionLocal() as db:
+            device, _ = _authenticate_device(db, device_secret=secret)
+            record_audit_event(db, tenant_id=device.tenant_id, actor_user_id=device.owner_user_id,
+                               action="device.voice.streaming.started", resource_type="executive_device",
+                               resource_id=device.id, metadata={"raw_audio_persisted": False, "max_seconds": 16})
+            db.commit()
+        await websocket.accept()
+        async with asyncio.timeout(24):
+            await recognize(websocket, websocket.query_params.get("language", "ur-IN"), authorize)
+        await websocket.close(code=1000)
+    except HTTPException:
+        await websocket.close(code=4403, reason="Device microphone authorization rejected")
+    except Exception:
+        # Do not expose credentials or provider diagnostics to spoken output.
+        await websocket.close(code=1011, reason="Streaming speech unavailable")
+    finally:
+        if owns_stream and device_id is not None:
+            _active_speech_devices.discard(device_id)
+
+
+class GUIWorkflowRequest(BaseModel):
+    steps: list[dict[str, Any]] = Field(min_length=1, max_length=20)
+    idempotency_key: str = Field(min_length=8, max_length=120, pattern=r"^[A-Za-z0-9_-]+$")
+    target_device_id: str | None = Field(default=None, max_length=120)
+
+
+def _gui_owner_access(db, source):
+    from app.core.dependencies import WorkspaceAccess
+
+    user = db.get(User, source.owner_user_id)
+    tenant = db.get(Tenant, source.tenant_id)
+    if user is None or not user.is_active or tenant is None or tenant.status != "active":
+        raise HTTPException(status_code=403, detail="Owner/workspace unavailable")
+    membership = get_membership_for_workspace(db, user_id=user.id, workspace_slug=tenant.slug)
+    if membership is None:
+        raise HTTPException(status_code=403, detail="Owner membership revoked")
+    access = WorkspaceAccess(user=user, membership=membership)
+    if not (user.is_platform_admin or "devices.commands.manage" in access.permission_codes):
+        raise HTTPException(status_code=403, detail="Device command management permission required")
+    return access
+
+
+@router.post("/gui/workflows")
+def request_gui_workflow(payload: GUIWorkflowRequest, db: DbSession,
+                         x_ak_device_secret: str | None = Header(default=None)):
+    from fastapi import Response
+    from app.api.routes.device_commands import create_device_command
+    from app.schemas.devices import DeviceCommandCreate
+
+    source, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    if source.platform not in {"windows", "android"} or source.trust_level != "paired":
+        raise HTTPException(status_code=403, detail="Paired Companion required")
+    access = _gui_owner_access(db, source)
+    target = db.scalar(select(ExecutiveDevice).where(
+        ExecutiveDevice.id == (payload.target_device_id or source.id),
+        ExecutiveDevice.tenant_id == source.tenant_id,
+        ExecutiveDevice.owner_user_id == source.owner_user_id,
+        ExecutiveDevice.platform == "windows",
+    ))
+    if target is None:
+        raise HTTPException(status_code=404, detail="Owner Windows target unavailable")
+    # Reuse the existing approval, idempotency, audit and dispatch architecture.
+    return create_device_command(target.id, DeviceCommandCreate(
+        action_type="gui.workflow", payload={"steps": payload.steps}, timeout_seconds=30,
+        idempotency_key=f"gui:{source.id}:{payload.idempotency_key}", correlation_id=source.id,
+    ), Response(), db, access)
+
+
+class GUILeaseRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/gui/{command_id}/lease")
+def revalidate_gui_lease(command_id: str, payload: GUILeaseRequest, db: DbSession,
+                         x_ak_device_secret: str | None = Header(default=None)) -> dict:
+    from app.services.gui_workflow import validate_gui_plan
+
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    _gui_owner_access(db, device)
+    item = db.scalar(select(DeviceCommand).where(
+        DeviceCommand.id == command_id, DeviceCommand.tenant_id == device.tenant_id,
+        DeviceCommand.device_id == device.id, DeviceCommand.action_type == "gui.workflow",
+    ))
+    if item is None:
+        raise HTTPException(status_code=404, detail="GUI lease unavailable")
+    if expire_device_command(db, item):
+        db.commit()
+    approval = db.get(ApprovalRequest, item.approval_request_id) if item.approval_request_id else None
+    allowed = (item.status == "acknowledged" and item.execution_session_id == payload.session_id and
+               approval is not None and approval.status == "approved")
+    for capability in validate_gui_plan(item.command_payload):
+        grant = db.scalar(select(DeviceCapabilityGrant).where(
+            DeviceCapabilityGrant.tenant_id == device.tenant_id,
+            DeviceCapabilityGrant.device_id == device.id,
+            DeviceCapabilityGrant.capability == capability,
+        ))
+        allowed = allowed and grant is not None and grant.allowed
+    return {"allowed": bool(allowed), "command_id": item.id}
+
+
+@router.get("/gui/permissions")
+def gui_permissions(db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict:
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    _gui_owner_access(db, device)
+    grant = db.scalar(select(DeviceCapabilityGrant).where(
+        DeviceCapabilityGrant.device_id == device.id,
+        DeviceCapabilityGrant.tenant_id == device.tenant_id,
+        DeviceCapabilityGrant.capability == "device.screen.read",
+    ))
+    return {"window_discovery": device.platform == "windows" and grant is not None and grant.allowed}
+
+
+@router.get("/gui/workflows")
+def gui_workflow_history(db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict:
+    source, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    _gui_owner_access(db, source)
+    commands = db.scalars(select(DeviceCommand).where(
+        DeviceCommand.tenant_id == source.tenant_id,
+        DeviceCommand.requested_by_user_id == source.owner_user_id,
+        DeviceCommand.action_type == "gui.workflow",
+        DeviceCommand.correlation_id == source.id,
+    ).order_by(DeviceCommand.created_at.desc()).limit(20)).all()
+    for item in commands:
+        expire_device_command(db, item)
+    db.commit()
+    return {"commands": [{"id": item.id, "status": item.status,
+                          "approval_request_id": item.approval_request_id,
+                          "result": item.command_result, "verification": item.verification,
+                          "error_message": item.error_message} for item in commands]}

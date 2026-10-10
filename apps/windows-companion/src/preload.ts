@@ -20,6 +20,14 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-profile-update", payload),
+  guiWorkflowHistory: () => ipcRenderer.invoke("companion:gui-workflow-history"),
+  guiWindows: () => ipcRenderer.invoke("companion:gui-windows"),
+  guiWorkflowRequest: (payload: unknown) => ipcRenderer.invoke("companion:gui-workflow-request", payload),
+  voiceCapabilities: () => ipcRenderer.invoke("companion:voice-capabilities"),
+  voiceStreamStart: (language: string, token: string) => ipcRenderer.invoke("companion:voice-stream-start", language, token),
+  voiceStreamPush: (token: string, frame: Uint8Array) => ipcRenderer.invoke("companion:voice-stream-push", token, frame),
+  voiceStreamFinish: (token: string) => ipcRenderer.invoke("companion:voice-stream-finish", token),
+  voiceStreamCancel: (token?: string) => ipcRenderer.invoke("companion:voice-stream-cancel", token),
   voiceTranscribe: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-transcribe", payload),
   voiceSynthesize: (payload: unknown) =>
