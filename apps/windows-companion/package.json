@@ -1,6 +1,6 @@
 {
   "name": "@ak-world/windows-companion",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "private": true,
   "main": "dist/main.js",
   "scripts": {
@@ -57,4 +57,3 @@
     }
   }
 }
-

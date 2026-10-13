@@ -906,7 +906,20 @@ export class HumanAvatarRuntime {
   }
 
   setSpeechViseme(weights) {
-    this.speechViseme = weights && typeof weights === "object" ? weights : null;
+    const names = ["aa", "ih", "ou", "ee", "oh"];
+    this.speechViseme = weights && typeof weights === "object"
+      ? Object.fromEntries(names.map((name) => {
+        const value = Number(weights[name] || 0);
+        return [name, Number.isFinite(value) ? clamp(value, 0, 1) : 0];
+      })) : null;
+    // Audio cues and Stop must reach the actual VRM expressions immediately.
+    // A hidden/occluded desktop window may not receive an animation frame yet.
+    if (this.vrm?.expressionManager) {
+      for (const name of names) {
+        try { this.vrm.expressionManager.setValue(name, this.speechViseme?.[name] || 0); } catch {}
+      }
+      this.vrm.expressionManager.update();
+    }
   }
 
   poseQuaternion(x = 0, y = 0, z = 0) {

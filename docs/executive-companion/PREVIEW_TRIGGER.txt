@@ -23,3 +23,5 @@ Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedde
 2026-10-10: fail closed on streaming authorization rejection; mute/Stop cancels pending capture without batch re-upload.
 2026-10-10: packaged same-origin PCM worklet with actual CSP/synthetic audio and loaded VRM phonetic expression smoke checks.
 2026-10-10: keep the non-focusable avatar renderer VAD/animation timers running while backgrounded; preserve strict mouth-expression smoke.
+
+2026-10-13: v0.5.13 existing HMAC Cloud Run speech streaming relay and immediate VRM audio cue/Stop expression updates; physical acceptance still open.
