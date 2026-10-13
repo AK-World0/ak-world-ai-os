@@ -26,6 +26,13 @@ def streaming_enabled() -> bool:
 
 
 async def recognize(websocket, language: str, authorize) -> None:
+    from app.services.speech_relay_stream import bridge, relay_selected
+    if relay_selected():
+        return await bridge(websocket, "stt", {"language_code": language}, authorize)
+    return await recognize_google(websocket, language, authorize)
+
+
+async def recognize_google(websocket, language: str, authorize) -> None:
     # Optional deployment dependency; ordinary relay speech stays available.
     from google.cloud import speech_v1 as speech
 

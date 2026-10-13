@@ -10,6 +10,9 @@ on:
       - "apps/api/tests/test_device_voice_contract.py"
       - "apps/api/app/services/streaming_speech.py"
       - "apps/api/app/services/streaming_tts.py"
+      - "apps/api/app/services/speech_relay_stream.py"
+      - "apps/api/tests/test_speech_relay_stream.py"
+      - "infra/companion-speech-relay/**"
       - "apps/api/app/services/speech_alignment.py"
       - "apps/api/app/services/gui_workflow.py"
       - "apps/api/tests/test_companion_streaming.py"
@@ -24,6 +27,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  relay-contract:
+    name: Existing Cloud Run relay compatibility and streaming authentication
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r infra/companion-speech-relay/requirements.txt httpx
+      - name: Verify existing HTTP endpoints, stream auth, replay rejection and cleanup
+        run: python -m unittest discover -s infra/companion-speech-relay -p 'test_relay_runtime.py' -v
+      - name: Build isolated relay container without deployment
+        run: docker build -t companion-speech-relay-ci infra/companion-speech-relay
   backend-contract:
     name: Full API and paired-device PostgreSQL regression
     runs-on: ubuntu-latest
@@ -135,7 +152,7 @@ jobs:
           python scripts/check_companion_speech_tools.py
   engineering-summary:
     name: Engineering checks only — physical acceptance always separate
-    needs: [backend-contract, windows-runtime, android-build, speech-tools]
+    needs: [backend-contract, windows-runtime, android-build, speech-tools, relay-contract]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -145,6 +162,7 @@ jobs:
           WINDOWS: ${{ needs.windows-runtime.result }}
           ANDROID: ${{ needs.android-build.result }}
           SPEECH: ${{ needs.speech-tools.result }}
+          RELAY: ${{ needs.relay-contract.result }}
         run: |
           {
             echo "## AK World Executive Companion — automated engineering gate"
@@ -152,6 +170,7 @@ jobs:
             echo "Windows Electron + VRM: $WINDOWS"
             echo "Android debug/unsigned release build: $ANDROID"
             echo "Real phonetic audio / provider contract: $SPEECH"
+            echo "Existing Cloud Run relay / stream auth: $RELAY"
             echo
             echo "**NOT TESTED BY THIS WORKFLOW:** real owner Windows/Android devices, current staging backend deployment, physical mic / multilingual speech quality, high-fidelity photorealism, full-duplex speech, unrestricted GUI automation, existing production Android signing key or owner approval."
             echo "**Passing this job MUST NOT be called FINAL PRODUCT PASS or used to merge/deploy production.**"
@@ -160,4 +179,5 @@ jobs:
           test "$WINDOWS" = "success"
           test "$ANDROID" = "success"
           test "$SPEECH" = "success"
+          test "$RELAY" = "success"
 

@@ -25,6 +25,13 @@ def wav_audio(pcm: bytes) -> str:
 
 
 async def synthesize_stream(websocket, payload: dict, authorize) -> None:
+    from app.services.speech_relay_stream import bridge, relay_selected
+    if relay_selected():
+        return await bridge(websocket, "tts", payload, authorize)
+    return await synthesize_google(websocket, payload, authorize)
+
+
+async def synthesize_google(websocket, payload: dict, authorize) -> None:
     from google.cloud import texttospeech as tts
 
     voice = str(payload.get("voice_name") or "")
