@@ -40,7 +40,14 @@ jobs:
       - name: Verify existing HTTP endpoints, stream auth, replay rejection and cleanup
         run: python -m unittest discover -s infra/companion-speech-relay -p 'test_relay_runtime.py' -v
       - name: Build isolated relay container without deployment
-        run: docker build -t companion-speech-relay-ci infra/companion-speech-relay
+        run: |
+          chmod 0600 infra/companion-speech-relay/*.py infra/companion-speech-relay/requirements.txt
+          docker build -t companion-speech-relay-ci infra/companion-speech-relay
+      - name: Boot private-permission source image as the non-root runtime user
+        run: |
+          docker run --rm -d --name companion-speech-relay-ci -p 127.0.0.1:18080:8080 -e PORT=8080 -e AK_RELAY_HMAC=ci-only-nonproduction-secret companion-speech-relay-ci
+          python infra/companion-speech-relay/check_container_runtime.py
+          docker stop companion-speech-relay-ci
   backend-contract:
     name: Full API and paired-device PostgreSQL regression
     runs-on: ubuntu-latest
