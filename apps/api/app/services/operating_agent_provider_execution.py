@@ -7,7 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import AIEmployee, JobSchedule, Tenant
+from app.models import AIEmployee, JobRun, JobSchedule, Tenant
 from app.services.agent_quality_engine import (
     aggregate_execution_usage,
     build_agent_execution_plan,
@@ -336,6 +336,11 @@ def execute_provider_backed_operating_review(
     model_keys: list[str] = []
 
     def run_pass(*, pass_name: str, input_text: str, instruction: str) -> Any:
+        if db is not None:
+            from app.services.companion_work import companion_job_allowed
+            job=db.get(JobRun,job_id)
+            if job is not None and not companion_job_allowed(db,job):
+                raise ProviderAgentExecutionError("Companion plan stopped or authorization revoked")
         try:
             execution, model, provider = execute_safe_text_analysis(
                 db,
@@ -466,3 +471,4 @@ def execute_provider_backed_operating_review(
         estimated_max_cost_microusd=estimated_max_cost,
         governor=governor_metadata,
     )
+

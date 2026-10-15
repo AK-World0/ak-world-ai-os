@@ -326,6 +326,10 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             "generated_at": utc_now().isoformat(),
         }
 
+        if job.run_metadata.get("companion_plan_id"):
+            evidence["owner_objective"]=str(job.run_metadata.get("owner_objective") or "")[:2000]
+            evidence["project_context"]=[{"name":p.name,"status":p.status,"priority":p.priority,"progress":p.progress}
+                for p in db.scalars(select(Project).where(Project.tenant_id==job.tenant_id).order_by(Project.updated_at.desc()).limit(10)).all()]
         if review_type == "operations":
             evidence["projects"] = _count(db, Project, job.tenant_id)
             evidence["tasks"] = _count(db, WorkTask, job.tenant_id)
@@ -393,7 +397,7 @@ def run_handler(db: Session, job: JobRun) -> HandlerResult:
             provider_result = execute_provider_backed_operating_review(
                 db,
                 tenant=tenant,
-                actor_user_id=job.owner_id if job.owner_type == "user" else None,
+                actor_user_id=job.owner_id if job.owner_type == "user" else job.run_metadata.get("requested_by_user_id"),
                 job_id=job.id,
                 job_attempt=job.attempt,
                 agent_key=agent_key,
@@ -959,9 +963,15 @@ def execute_job_once(db: Session, job_id: str, worker_key: str) -> JobRun:
     job = db.scalar(select(JobRun).where(JobRun.id == job_id))
     if job is None:
         raise LookupError("Job run not found after claim")
+    db.refresh(job)
     append_job_event(db, job, event_type="started", message=f"Worker {worker_key} claimed the job.", progress=10)
     db.commit()
 
+    from app.services.companion_work import companion_job_allowed, sync_plan
+    if not companion_job_allowed(db,job):
+        job.status="cancelled";job.completed_at=utc_now();job.locked_by=None;job.locked_at=None
+        append_job_event(db,job,event_type="cancelled",message="Companion plan or owner authorization revoked.")
+        sync_plan(db,job);db.commit();return job
     try:
         job.progress = 50
         job.heartbeat_at = utc_now()
@@ -1012,6 +1022,7 @@ def execute_job_once(db: Session, job_id: str, worker_key: str) -> JobRun:
                 message="Maximum attempts reached; job failed safely.",
                 evidence={"error": str(exc)},
             )
+    sync_plan(db,job)
     db.commit()
     db.refresh(job)
     return job
@@ -1108,3 +1119,4 @@ def upsert_worker_heartbeat(
     db.commit()
     db.refresh(item)
     return item
+
