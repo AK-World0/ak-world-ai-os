@@ -124,6 +124,9 @@ class VoiceApi {
         )
     }
 
+    fun synthesize(identity: StoredIdentity, secret: String, text: String, language: String): String =
+        post(identity, secret, "synthesize", JSONObject().put("text", text.take(3900)).put("preferred_language", language)).optString("audio_base64")
+
     fun transcribe(
         identity: StoredIdentity,
         secret: String,
@@ -218,3 +221,4 @@ data class VoiceTurnResult(
     val audioBase64: String,
     val internalOutputFirewallTriggered: Boolean,
 )
+

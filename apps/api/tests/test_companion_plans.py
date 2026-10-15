@@ -6,9 +6,9 @@ from app.services.job_runtime import execute_job_once
 from app.services.companion_work import companion_job_allowed
 
 
-def setup_owner(client,auth_headers):
+def setup_owner(client,auth_headers,platform="windows"):
     made=client.post('/api/v1/workspaces/ak-world/devices/pairings',headers=auth_headers,json={
-        'display_name':'Plan regression','platform':'windows','device_type':'desktop','requested_capabilities':[]})
+        'display_name':'Plan regression','platform':platform,'device_type':'mobile' if platform=='android' else 'desktop','requested_capabilities':[]})
     assert made.status_code==201,made.text
     paired=client.post('/api/v1/device-pairing/claim',json={'pairing_token':made.json()['pairing_token'],'device_key':uuid4().hex})
     assert paired.status_code==200,paired.text
@@ -101,3 +101,21 @@ def test_expired_lease_cannot_be_renewed_or_used_for_late_work(client,auth_heade
     response=client.post('/api/v1/device-voice/workforce/plans',headers=headers,json={
         'session_id':sid,'objective':'Operations review','reviews':['operations'],'idempotency_key':'expired_lease_0001'})
     assert response.status_code==409
+
+
+def test_android_voice_owner_plan_preview_dispatch_status_and_stop_use_real_backend(client,auth_headers):
+    phone,sid=setup_owner(client,auth_headers,platform='android');enable_agents()
+    payload={'session_id':sid,'objective':'Review company projects from paired phone','reviews':['operations'],'idempotency_key':'android_voice_plan_0001'}
+    preview=client.post('/api/v1/device-voice/workforce/plans/preview',headers=phone,json=payload)
+    assert preview.status_code==200,preview.text
+    assert preview.json()['requires_owner_confirmation'] and preview.json()['steps'][0]['agent_id']
+    made=client.post('/api/v1/device-voice/workforce/plans',headers=phone,json=payload)
+    assert made.status_code==200,made.text
+    plan=made.json();assert plan['status']=='queued' and plan['source']=='verified_tenant_database'
+    assert client.post('/api/v1/device-voice/workforce/plans',headers=phone,json=payload).json()['id']==plan['id']
+    assert client.get('/api/v1/device-voice/workforce/plans/'+plan['id'],headers=phone).json()['status']=='queued'
+    assert client.post('/api/v1/device-voice/workforce/session/stop',headers=phone,json={'session_id':sid}).status_code==200
+    with SessionLocal() as db:
+        job=execute_job_once(db,plan['steps'][0]['job_id'],'android-voice-stop-test')
+        assert job.status=='cancelled'
+    assert client.get('/api/v1/device-voice/workforce/plans/'+plan['id'],headers=phone).json()['status']=='cancelled'

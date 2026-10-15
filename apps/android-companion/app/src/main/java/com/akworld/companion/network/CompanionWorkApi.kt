@@ -5,6 +5,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import com.akworld.companion.voice.*
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -23,7 +25,7 @@ class CompanionWorkApi {
             val data = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrDefault(JSONObject())
             if (!result.isSuccessful) {
                 val detail = data.optString("detail").take(220)
-                throw IllegalStateException(if (result.code == 404) "Work features are unavailable on this backend version." else "Work request ${result.code}: $detail")
+                throw VoiceWorkHttpError(result.code, if (result.code == 404) "Work features are unavailable on this backend version." else "Work request ${result.code}: $detail")
             }
             return data
         }
@@ -52,4 +54,25 @@ class CompanionWorkApi {
     }
     fun cancelPlan(identity: StoredIdentity, secret: String, planId: String): JSONObject =
         request(identity, secret, "workforce/plans/${id(planId)}/cancel", JSONObject())
+    fun voiceTransport(identity: StoredIdentity, secret: String): VoiceWorkTransport = object : VoiceWorkTransport {
+        private fun payload(value: VoicePlanRequest) = JSONObject().put("objective", value.objective)
+            .put("reviews", JSONArray(value.reviews)).put("idempotency_key", value.key)
+        private fun receipt(value: JSONObject) = VoicePlanReceipt(value.getString("id"), value.getString("status"), value.optString("source") == "verified_tenant_database")
+        private fun control(action: String, session: String, active: Boolean) {
+            val data = request(identity, secret, "workforce/session/$action", JSONObject().put("session_id", id(session)))
+            check(data.optString("session_id") == session && data.optBoolean("active") == active) { "Work session response unconfirmed" }
+        }
+        override fun preview(request: VoicePlanRequest): VoicePlanPreview {
+            val data = this@CompanionWorkApi.request(identity, secret, "workforce/plans/preview", payload(request))
+            val steps = data.getJSONArray("steps")
+            val names = (0 until steps.length()).map { steps.getJSONObject(it).getString("agent_name").take(120) }
+            return VoicePlanPreview(names, data.optString("source") == "verified_tenant_database" && data.optBoolean("requires_owner_confirmation") && names.size in 1..5 && names.all { it.isNotBlank() })
+        }
+        override fun start(session: String) = control("start", session, true)
+        override fun renew(session: String) = control("renew", session, true)
+        override fun stop(session: String) = control("stop", session, false)
+        override fun submit(request: VoicePlanRequest, session: String) = receipt(this@CompanionWorkApi.request(identity, secret, "workforce/plans", payload(request).put("session_id", id(session))))
+        override fun read(id: String) = receipt(this@CompanionWorkApi.request(identity, secret, "workforce/plans/${this@CompanionWorkApi.id(id)}"))
+    }
+
 }

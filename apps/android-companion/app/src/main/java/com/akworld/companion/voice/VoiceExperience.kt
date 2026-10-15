@@ -1,5 +1,18 @@
 package com.akworld.companion.voice
 
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.compose.material3.Button
+import androidx.compose.runtime.key
+import com.akworld.companion.network.CompanionWorkApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -56,11 +69,37 @@ import kotlinx.coroutines.withContext
 
 enum class VoiceVisualState { IDLE, LISTENING, THINKING, SPEAKING, ERROR }
 
+private val workStopScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private fun lifecycleFor(context: Context): Lifecycle? {
+    var current = context
+    repeat(12) {
+        if (current is LifecycleOwner) return (current as LifecycleOwner).lifecycle
+        if (current !is ContextWrapper) return null
+        val next = (current as ContextWrapper).baseContext
+        if (next === current) return null
+        current = next
+    }
+    return null
+}
+
 @Composable
 fun VoiceExperience(identity: StoredIdentity) {
+    key(identity.deviceId, identity.tenantId, identity.apiBaseUrl) { VoiceExperienceSession(identity) }
+}
+
+@Composable
+private fun VoiceExperienceSession(identity: StoredIdentity) {
     val context = LocalContext.current
     val recorder = remember { PcmRecorder() }
     val api = remember { VoiceApi() }
+    val workApi = remember { CompanionWorkApi() }
+    val captureLock = remember { Mutex() }
+    val lifecycle = remember(context) { lifecycleFor(context) }
+    var foreground by remember { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true) }
+    var voiceEnabled by remember { mutableStateOf(true) }
+    var voiceEpoch by remember { mutableStateOf(0) }
+    var work by remember { mutableStateOf<VoiceWorkCoordinator?>(null) }
+    var workStatus by remember { mutableStateOf("No voice work requested.") }
 
     var state by remember { mutableStateOf(VoiceVisualState.IDLE) }
     var reply by remember { mutableStateOf("") }
@@ -79,11 +118,22 @@ fun VoiceExperience(identity: StoredIdentity) {
         )
     }
 
+    fun stopVoiceWork() {
+        voiceEpoch++; voiceEnabled = false; conversationActiveUntil = 0L
+        recorder.cancel(); VoicePlayer.stop()
+        val coordinator = work
+        val ticket = coordinator?.revoke()
+        if (coordinator != null && ticket != null) workStopScope.launch { coordinator.confirmStop(ticket) }
+        workStatus = coordinator?.status ?: "Local voice stopped."
+        state = VoiceVisualState.IDLE
+    }
+
     val permission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micGranted = granted
         if (!granted) {
+            stopVoiceWork()
             state = VoiceVisualState.ERROR
             error = "Microphone permission is required for live conversation."
         }
@@ -93,126 +143,104 @@ fun VoiceExperience(identity: StoredIdentity) {
         if (!micGranted) permission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            recorder.cancel()
-            VoicePlayer.stop()
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) foreground = true
+            if (event == Lifecycle.Event.ON_STOP) { foreground = false; stopVoiceWork() }
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer); stopVoiceWork() }
+    }
+    LaunchedEffect(work, foreground, voiceEnabled) {
+        val coordinator = work ?: return@LaunchedEffect
+        if (!foreground) { workStatus = coordinator.status; return@LaunchedEffect }
+        while (isActive) {
+            workStatus = coordinator.status
+            delay(500)
         }
     }
-
-    LaunchedEffect(identity.deviceId, micGranted) {
-        if (!micGranted) return@LaunchedEffect
-
-        val initialSecret = SecureIdentityStore(context).loadSecret()
-            ?: throw IllegalStateException("Secure device credential is unavailable.")
-
-        val initialProfile = withContext(Dispatchers.IO) {
-            api.profile(identity, initialSecret)
-        }
-
-        assistantName = initialProfile.assistantName
-        wakeName = initialProfile.wakeName
-        preferredLanguage = initialProfile.preferredLanguage
-        avatarScalePercent = initialProfile.avatarScale
-
+    LaunchedEffect(work, foreground, voiceEnabled) {
+        val coordinator = work ?: return@LaunchedEffect
+        if (!foreground || !voiceEnabled) return@LaunchedEffect
         while (isActive) {
+            delay(15000)
+            withContext(Dispatchers.IO) { coordinator.heartbeat() }
+        }
+    }
+    LaunchedEffect(work, foreground, voiceEnabled) {
+        val coordinator = work ?: return@LaunchedEffect
+        if (!foreground || !voiceEnabled) return@LaunchedEffect
+        while (isActive) {
+            delay(10000)
+            try { withContext(Dispatchers.IO) { coordinator.poll() } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { workStatus = "Work status could not be verified. Refresh saved plans." }
+        }
+    }
+    LaunchedEffect(identity.deviceId, micGranted, foreground, voiceEnabled, voiceEpoch) {
+        if (!micGranted || !foreground || !voiceEnabled) return@LaunchedEffect
+        val generation = voiceEpoch
+        fun valid() = isActive && foreground && voiceEnabled && voiceEpoch == generation
+        val initialSecret = SecureIdentityStore(context).loadSecret()
+        if (initialSecret == null) { error = "Secure device credential is unavailable."; return@LaunchedEffect }
+        val coordinator = work ?: VoiceWorkCoordinator(workApi.voiceTransport(identity, initialSecret)).also { work = it }
+        coordinator.resume()
+        try {
+            val profile = withContext(Dispatchers.IO) { api.profile(identity, initialSecret) }
+            if (!valid()) return@LaunchedEffect
+            assistantName = profile.assistantName; wakeName = profile.wakeName
+            preferredLanguage = profile.preferredLanguage; avatarScalePercent = profile.avatarScale
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { error = "Voice profile unavailable. Resume voice to retry."; state = VoiceVisualState.ERROR; return@LaunchedEffect }
+        while (valid()) {
             try {
-                error = ""
-                state = VoiceVisualState.IDLE
-
-                val pcm = withContext(Dispatchers.IO) { recorder.captureUtterance() }
-                if (!isActive) break
-                if (pcm.isEmpty()) {
-                    delay(180)
-                    continue
-                }
-
+                error = ""; state = VoiceVisualState.IDLE
+                val pcm = captureLock.withLock { withContext(Dispatchers.IO) { recorder.captureUtterance() } }
+                if (!valid()) break
+                if (pcm.isEmpty()) { delay(180); continue }
                 state = VoiceVisualState.THINKING
-                val secret = SecureIdentityStore(context).loadSecret()
-                    ?: throw IllegalStateException("Secure device credential is unavailable.")
-
                 val primaryCode = speechCode(preferredLanguage)
-                var text = withContext(Dispatchers.IO) {
-                    api.transcribe(identity, secret, pcm, primaryCode)
-                }
-
-                if (text.isBlank()) {
-                    val fallbackCode = if (primaryCode == "en-US") "ur-IN" else "en-US"
-                    text = withContext(Dispatchers.IO) {
-                        api.transcribe(identity, secret, pcm, fallbackCode)
+                var text = withContext(Dispatchers.IO) { api.transcribe(identity, initialSecret, pcm, primaryCode) }
+                if (!valid()) break
+                if (text.isBlank()) text = withContext(Dispatchers.IO) { api.transcribe(identity, initialSecret, pcm, if (primaryCode == "en-US") "ur-IN" else "en-US") }
+                if (!valid()) break
+                if (text.isBlank()) continue
+                val addressed = containsWakeName(text, wakeName, assistantName)
+                if (System.currentTimeMillis() >= conversationActiveUntil && !addressed) continue
+                conversationActiveUntil = System.currentTimeMillis() + 15000L
+                // Keep the previous language on short confirmations.
+                if (VoiceWorkCoordinator.normalize(text) !in setOf("haan", "han", "yes", "confirm", "cancel", "ہاں", "हाँ")) preferredLanguage = inferLanguage(text, preferredLanguage)
+                val local = withContext(Dispatchers.IO) { coordinator.handle(text, listOf(wakeName, assistantName)) }
+                if (!valid()) break
+                if (local != null) {
+                    reply = local.text; workStatus = coordinator.status
+                    if (local.stopVoice) {
+                        voiceEpoch++; voiceEnabled = false; recorder.cancel(); VoicePlayer.stop(); state = VoiceVisualState.IDLE
+                        break
+                    }
+                    if (!containsInternalText(reply)) {
+                        val audio = withContext(Dispatchers.IO) { api.synthesize(identity, initialSecret, reply, preferredLanguage) }
+                        if (!valid()) break
+                        if (audio.isNotBlank()) { state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, audio) }
+                    }
+                } else {
+                    val turn = withContext(Dispatchers.IO) { api.turn(identity, initialSecret, text, preferredLanguage) }
+                    if (!valid()) break
+                    if (turn.internalOutputFirewallTriggered || containsInternalText(turn.text)) { reply = ""; continue }
+                    reply = turn.text
+                    if (turn.audioBase64.isNotBlank() && turn.text.isNotBlank()) {
+                        state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, turn.audioBase64)
                     }
                 }
-
-                if (text.isBlank()) {
-                    state = VoiceVisualState.IDLE
-                    continue
-                }
-
-                val now = System.currentTimeMillis()
-                val addressed = containsWakeName(
-                    text,
-                    wakeName,
-                    assistantName,
-                )
-                val activeConversation =
-                    now < conversationActiveUntil
-
-                if (!activeConversation && !addressed) {
-                    state = VoiceVisualState.IDLE
-                    continue
-                }
-
-                conversationActiveUntil =
-                    now + 45_000L
-
-                preferredLanguage =
-                    inferLanguage(
-                        text,
-                        preferredLanguage,
-                    )
-
-                val turn = withContext(Dispatchers.IO) {
-                    api.turn(
-                        identity,
-                        secret,
-                        text,
-                        preferredLanguage,
-                    )
-                }
-
-                if (
-                    turn.internalOutputFirewallTriggered ||
-                    containsInternalText(turn.text)
-                ) {
-                    reply = ""
-                    state = VoiceVisualState.IDLE
-                    continue
-                }
-
-                reply = turn.text
-
-                if (
-                    turn.audioBase64.isNotBlank() &&
-                    turn.text.isNotBlank()
-                ) {
-                    state = VoiceVisualState.SPEAKING
-                    VoicePlayer.play(
-                        context,
-                        turn.audioBase64,
-                    )
-                }
-
-                conversationActiveUntil =
-                    System.currentTimeMillis() +
-                    45_000L
-
+                if (!valid()) break
+                conversationActiveUntil = System.currentTimeMillis() + 15000L
                 state = VoiceVisualState.LISTENING
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Throwable) {
-                error = failure.message ?: "Voice conversation temporarily unavailable."
-                state = VoiceVisualState.ERROR
-                delay(1800)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: SecurityException) { stopVoiceWork(); error = "Microphone permission revoked. Resume only after restoring permission."; break }
+            catch (_: Exception) {
+                if (!valid()) break
+                error = "Voice/request temporarily unconfirmed. Saved Work shows actual plan status."
+                state = VoiceVisualState.ERROR; delay(1800)
             }
         }
     }
@@ -314,6 +342,12 @@ fun VoiceExperience(identity: StoredIdentity) {
                 }
             }
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { stopVoiceWork() }) { Text("Stop voice and work") }
+                Button(enabled = foreground, onClick = { voiceEpoch++; voiceEnabled = true; error = "" }) { Text("Resume voice") }
+            }
+            Text(workStatus, color = Color(0xFF9BB0C8), modifier = Modifier.fillMaxWidth())
+            Text("Project/sales review bolein, specialist preview sunein, phir haan confirm ya cancel kahein. Work status se actual result poochhein. Background mein voice work rukta hai; resume manual hai.", color = Color(0xFF9BB0C8), style = MaterialTheme.typography.bodySmall)
             if (reply.isNotBlank()) {
                 Surface(
                     color = Color(0xFF10243A),
@@ -407,7 +441,7 @@ private fun normalizeWakeText(
     return value
         .lowercase()
         .replace(
-            Regex("[^\\p{L}\\p{N}\\s]"),
+            Regex("[^\\p{L}\\p{M}\\p{N}\\s]"),
             " ",
         )
         .replace(
@@ -441,3 +475,4 @@ private fun containsWakeName(
                 )
         }
 }
+
