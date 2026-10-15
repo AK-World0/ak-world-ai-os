@@ -42,3 +42,13 @@ export function reminderIntent(value,now=Date.now()){
   if(!title)return {error:'Kis task ki reminder chahiye? Task bhi batayein.'};
   return {title:title.slice(0,220),due_at:due.toISOString(),timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};
 }
+
+export function busyIntent(value,now=Date.now()){
+ const s=ownerWords(value);
+ if(/^(?:resume proactive speech|resume notifications|quiet mode off|busy mode off|normal mode|خاموشی ختم|फिर बोलो)$/.test(s))return {until:0};
+ if(!/(?:i am busy|i m busy|busy hoon|busy hun|abhi masroof|quiet mode|chup raho|میں مصروف|خاموش رہو|میں مصروف ہوں|मैं व्यस्त|चुप रहो)/u.test(s))return null;
+ const match=/(\d+)\s*(?:minutes?|mins?|minut|منٹ|मिनट)/u.exec(s);
+ const minutes=match?Number(match[1]):30;
+ if(!Number.isSafeInteger(minutes)||minutes<1||minutes>240)return {error:'Temporary quiet mode ke liye 1 se 240 minutes choose karein.'};
+ return {until:now+minutes*60000,minutes};
+}

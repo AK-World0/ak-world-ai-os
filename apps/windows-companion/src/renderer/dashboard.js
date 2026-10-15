@@ -858,6 +858,14 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     finally { button.disabled = false; }
   });
 
+  q("busy-pause")?.addEventListener("click",async()=>{
+    try{applyLocal(await window.akCompanion.localSettingsUpdate({quiet_until:Date.now()+30*60000}));q("busy-status").textContent="Proactive speech paused for 30 minutes; direct wake-name commands remain available.";}
+    catch(error){message(readableError(error),"error");}
+  });
+  q("busy-resume")?.addEventListener("click",async()=>{
+    try{applyLocal(await window.akCompanion.localSettingsUpdate({quiet_until:0}));q("busy-status").textContent="Temporary pause cleared; scheduled quiet hours still apply.";}
+    catch(error){message(readableError(error),"error");}
+  });
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
   workConsole=mountWorkConsole(window.akCompanion,{q,paired:()=>snapshot?.paired===true,
     visible:()=>document.querySelector('.panel-page[data-page="workforce"]')?.classList.contains("active")});

@@ -1,4 +1,4 @@
-import { ownerWords, confirmationIntent, reviewIntent, reminderIntent } from "../src/renderer/work-intent.mjs";
+import { ownerWords, confirmationIntent, reviewIntent, reminderIntent, busyIntent } from "../src/renderer/work-intent.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {WorkFollowupTracker, workFollowupText} from "../src/renderer/work-followup.mjs";
@@ -37,7 +37,7 @@ test("actual voice-control handler does not resurrect a late queue receipt after
  const end=source.indexOf("  async function handleUtterance(",start);
  assert.ok(start>0&&end>start);
  let finish;let active=true;const watched=[];const spoken=[];
- const context={ownerWords,confirmationIntent,reviewIntent,reminderIntent,wakeCandidates:()=>["astra"],pendingWork:null,normalizeWords:t=>t.toLowerCase(),localSettings:{owner_name:"Boss",agent_enabled:true},snapshot:{paired:true},
+ const context={ownerWords,confirmationIntent,reviewIntent,reminderIntent,busyIntent,wakeCandidates:()=>["astra"],pendingWork:null,normalizeWords:t=>t.toLowerCase(),localSettings:{owner_name:"Boss",agent_enabled:true},snapshot:{paired:true},
    conversation:{current:()=>active},speakLocalConfirmation:async text=>spoken.push(text),
    crypto:{getRandomValues:bytes=>bytes.fill(1)},workFollowups:{watch:r=>{watched.push(r);return true;}},voiceDiagnostic:()=>{},
    window:{akCompanion:{internalWorkRequest:()=>new Promise(resolve=>{finish=resolve;})}}};

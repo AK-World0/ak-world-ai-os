@@ -46,6 +46,7 @@ type LocalAgentSettings = {
   schema_version: 1;
   mic_muted: boolean;
   emergency_stop: boolean;
+  quiet_until?: number;
   quiet_hours_enabled: boolean;
   quiet_hours_start: string;
   quiet_hours_end: string;
@@ -1122,6 +1123,8 @@ app.whenReady().then(async () => {
           typeof raw.emergency_stop === "boolean"
             ? raw.emergency_stop
             : current.emergency_stop,
+        quiet_until: typeof raw.quiet_until === "number" && Number.isFinite(raw.quiet_until)
+          ? Math.max(0,Math.min(Date.now()+4*3600000,Math.round(raw.quiet_until))) : current.quiet_until,
         quiet_hours_enabled:
           typeof raw.quiet_hours_enabled === "boolean"
             ? raw.quiet_hours_enabled

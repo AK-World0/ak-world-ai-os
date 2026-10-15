@@ -84,3 +84,18 @@ def test_stop_before_start_and_cancelled_plan_block_future_phases(client,auth_he
     cancelled=client.post('/api/v1/device-voice/workforce/plans/'+plan['id']+'/cancel',headers=headers)
     assert cancelled.status_code==200 and cancelled.json()['status']=='cancelling'
     with SessionLocal() as db:assert not companion_job_allowed(db,db.get(JobRun,plan['steps'][0]['job_id']))
+
+
+def test_expired_lease_cannot_be_renewed_or_used_for_late_work(client,auth_headers):
+    from datetime import UTC,datetime,timedelta
+    from app.models import ExecutiveDevice
+    headers,sid=setup_owner(client,auth_headers);enable_agents()
+    with SessionLocal() as db:
+        device=db.scalar(select(ExecutiveDevice).where(ExecutiveDevice.display_name=='Plan regression'))
+        device.device_metadata={**device.device_metadata,'companion_work_expires_at':(datetime.now(UTC)-timedelta(seconds=1)).isoformat()}
+        db.commit()
+    assert client.post('/api/v1/device-voice/workforce/session/renew',headers=headers,json={'session_id':sid}).status_code==409
+    assert client.post('/api/v1/device-voice/workforce/session/start',headers=headers,json={'session_id':sid}).status_code==409
+    response=client.post('/api/v1/device-voice/workforce/plans',headers=headers,json={
+        'session_id':sid,'objective':'Operations review','reviews':['operations'],'idempotency_key':'expired_lease_0001'})
+    assert response.status_code==409

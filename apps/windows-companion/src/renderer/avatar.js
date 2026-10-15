@@ -1,4 +1,5 @@
-import { ownerWords, confirmationIntent, reviewIntent, reminderIntent } from "./work-intent.mjs";
+import { conversationTone } from "./expression-cues.mjs";
+import { ownerWords, confirmationIntent, reviewIntent, reminderIntent, busyIntent } from "./work-intent.mjs";
 import { WorkFollowupTracker, workFollowupText } from "./work-followup.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { streamPlayback } from "./streaming-playback.mjs";
@@ -255,6 +256,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   function scheduleLife() { clearLifeTimer(); }
 
   function quietNow() {
+    if(Number(localSettings.quiet_until||0)>Date.now())return true;
     if (!localSettings.quiet_hours_enabled) return false;
     const now = new Date();
     const minutes = now.getHours() * 60 + now.getMinutes();
@@ -409,6 +411,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
   function stopCurrentAudio(interrupt = true) {
     if (interrupt) {
+      human.setConversationTone("neutral");
       speechEpoch += 1;
       conversation.cancel();
       busyGenerating = false;
@@ -526,6 +529,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   async function speakText(text, state = "speaking") {
     const value = String(text || "").trim();
     if (!value || containsInternalText(value)) return;
+    human.setConversationTone(conversationTone(value));
     const chunks = speechChunks(value);
     if (!chunks.length || !snapshot?.paired || !localSettings.agent_enabled ||
         localSettings.emergency_stop || localSettings.mic_muted) return;
@@ -581,7 +585,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   }
 
   async function greetOnActivation() {
-    if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop) return;
+    if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop || quietNow()) return;
     greetedThisPresence = true;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
     let addressed=ownerWords(text);
@@ -600,6 +604,13 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       return true;
     }
     if(!decision)pendingWork=null;
+    const busy=busyIntent(addressed);
+    if(busy){
+      if(busy.error){await confirm(busy.error);return true;}
+      const next=await window.akCompanion.localSettingsUpdate({quiet_until:busy.until});applyLocalSettings(next);
+      await confirm(busy.until?`Theek hai ${owner}, ${busy.minutes} minutes proactive speech pause rahegi. Aap wake name se ab bhi command de sakte hain.`:"Temporary speech pause hata di hai. Scheduled quiet hours apni setting ke mutabiq rahengi.");
+      return true;
+    }
     const reminder=reminderIntent(addressed);
     if(reminder){
       if(reminder.error){await confirm(reminder.error);return true;}

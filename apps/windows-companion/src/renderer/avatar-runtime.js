@@ -1,3 +1,4 @@
+import { expressionWeights } from "./expression-cues.mjs";
 import { cameraDistanceForBounds } from "./avatar-framing.mjs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -876,8 +877,13 @@ export class HumanAvatarRuntime {
     this.movement = level === "subtle" ? 0.55 : level === "expressive" ? 1.45 : 1;
   }
 
+  setConversationTone(next) {
+    this.conversationTone=["celebrate","concern","calm"].includes(next)?next:"neutral";
+  }
+
   setState(next) {
     this.state = STATES.has(next) ? next : "idle";
+    if(!["speaking","greeting"].includes(this.state))this.conversationTone="neutral";
 
     if (this.expressive) {
       if (this.state === "walking") {
@@ -958,7 +964,9 @@ export class HumanAvatarRuntime {
       set("head", -this.lookY * 0.025 + Math.sin(t * 0.9) * 0.012, this.lookX * 0.035 + sway * 0.3, sway * 0.12);
     }
     if (this.state === "speaking") {
-      const beat = 0.12 + gesture * 0.06;
+      const amplitude=this.conversationTone==="calm"?.55:this.conversationTone==="concern"?.65:this.conversationTone==="celebrate"?1.15:1;
+      const beat = (0.12 + Math.sin(t*3.7)*0.04 + gesture*0.025)*amplitude;
+      set("head",-this.lookY*.025+Math.sin(t*1.4)*.018*amplitude,this.lookX*.035+sway*.18,this.conversationTone==="concern"?.025:sway*.08);
       set("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
       set("rightLowerArm", -0.34 - beat * 0.45, 0, -0.06);
     } else if (this.state === "greeting") {
@@ -1137,7 +1145,10 @@ export class HumanAvatarRuntime {
       }
       const approachable = this.state === "greeting" ? 0.30 :
         this.state === "attentive" ? 0.08 : this.state === "speaking" ? 0.10 : 0;
-      try { this.vrm.expressionManager.setValue("happy", approachable); } catch {}
+      const tone=expressionWeights(this.conversationTone);
+      try { this.vrm.expressionManager.setValue("happy",this.conversationTone==="concern"?0:Math.max(approachable,tone.happy)); } catch {}
+      try { this.vrm.expressionManager.setValue("sad",tone.sad); } catch {}
+      try { this.vrm.expressionManager.setValue("relaxed",tone.relaxed); } catch {}
       try { this.vrm.expressionManager.setValue("surprised", this.state === "interrupted" ? 0.2 : 0); } catch {}
     }
   }
@@ -1217,5 +1228,6 @@ export class HumanAvatarRuntime {
     });
   }
 }
+
 
 
