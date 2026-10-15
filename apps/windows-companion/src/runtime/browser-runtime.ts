@@ -79,7 +79,12 @@ export async function runBrowserStep(step:BrowserStep,allowed:()=>boolean,deadli
     if(!active()||result.verified!==true)throw Error("Browser step did not verify.");
     return {...result,session_id:step.session_id};
   }catch(error){if(revoked)throw Error("Browser execution revoked; previous effects are not rolled back.");throw error;}
-  finally{clearInterval(timer);page.busy=false;}
+  finally{
+    // Poll completion can win the same tick as the watchdog. Never cancel the
+    // watchdog without independently closing a revoked/expired page.
+    if(!active()&&!win.isDestroyed())win.destroy();
+    clearInterval(timer);page.busy=false;
+  }
 }
 
 export async function runControlledBrowserSmoke(){
