@@ -47,7 +47,13 @@ No completion percentage is defensible from these records. Engineering gates and
 5. **Character framing:** Fit camera distance to width/height/depth and aspect with margin, rather than allowing larger scale to crop the head/feet. Keep the scale preference and existing placement. Actual Windows smoke checks every model at 20/45/100/180%.
 6. **Materials and movement:** Preserve authored VRM material face culling rather than forcing every material/outline double-sided; use a more relaxed arm pose and small idle/listening arm/head changes. These are targeted candidates for the reported issues, not proof of natural performance or a guaranteed flicker fix.
 
+7. **Microphone startup:** Explicitly resume the capture AudioContext before arming VAD; serialize startup; discard/stop late permission results after Stop, mute or Take Offline. Existing code resumed playback/test contexts but not capture. Tests evaluate the actual startup function for resume order, Stop during permission and repeated status updates. This addresses a source-level failure path, not proof of the recording's sole root cause.
+
 Source files: `runtime/connection-target.ts`, `main.ts`, `preload.ts`, `global.d.ts`, `renderer/dashboard.js`, `index.html`, `styles.css`, `office-state.mjs`, `avatar-framing.mjs`, `avatar-runtime.js`, `avatar.js`. Regression tests cover endpoint preservation/destination rejection, office truth and frustum geometry; actual Windows smoke adds real preview and full-model visibility checks. The previous commit preserves the complete rollback source. No VPS/cloud/production change is made by this source batch.
+
+## Local validation
+
+TypeScript typecheck passed; 15 TypeScript runtime tests passed, one Windows-only UIA parser test skipped locally; 23 renderer/session/microphone tests passed. Actual Windows Electron, installer packaging and combined engineering checks must be recorded from the final commit workflow runs. These local results are not physical acceptance.
 
 ## Acceptance sequence
 

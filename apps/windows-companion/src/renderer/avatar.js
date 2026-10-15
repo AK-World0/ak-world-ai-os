@@ -1034,17 +1034,24 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     }
   }
 
+  let microphoneEpoch = 0;
+  let microphoneStarting = false;
+
   async function startMicrophone() {
     if (
-      stream ||
+      stream || microphoneStarting ||
       !snapshot?.paired ||
       !localSettings.agent_enabled ||
       localSettings.mic_muted ||
       localSettings.emergency_stop
     ) return;
 
+    const captureEpoch = microphoneEpoch;
+    microphoneStarting = true;
+    const stillAllowed = () => captureEpoch === microphoneEpoch && snapshot?.paired &&
+      localSettings.agent_enabled && !localSettings.mic_muted && !localSettings.emergency_stop;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      const acquired = await navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -1054,18 +1061,26 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         video: false,
       });
 
-      audioContext = new AudioContext({ sampleRate: 48000 });
-      const source = audioContext.createMediaStreamSource(stream);
+      if (!stillAllowed()) { acquired.getTracks().forEach(track => track.stop()); return; }
+      stream = acquired;
+      const captureContext = new AudioContext({ sampleRate: 48000 });
+      audioContext = captureContext;
+      await captureContext.resume();
+      if (!stillAllowed()) return;
+      if (captureContext.state !== "running") throw new Error("Microphone audio processing is suspended.");
+      const source = captureContext.createMediaStreamSource(stream);
       analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.12;
       source.connect(analyser);
       try {
         const capabilities = await window.akCompanion.voiceCapabilities();
+        if (!stillAllowed()) return;
         streamingASR = capabilities.streaming_asr === true;
         streamingTTS = capabilities.streaming_tts === true;
         if (streamingASR) {
-          await audioContext.audioWorklet.addModule(new URL("./pcm-capture.worklet.js", import.meta.url));
+          await captureContext.audioWorklet.addModule(new URL("./pcm-capture.worklet.js", import.meta.url));
+          if (!stillAllowed()) return;
           pcmNode = new AudioWorkletNode(audioContext, "ak-pcm-capture");
           pcmNode.port.onmessage = (event) => {
             const frame = new Uint8Array(event.data);
@@ -1077,6 +1092,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
           pcmNode.connect(silent); silent.connect(audioContext.destination);
         }
       } catch { streamingASR = false; }
+      if (!stillAllowed()) return;
 
       recorder = null;
       chunks = [];
@@ -1088,13 +1104,19 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       human.status("", "ready");
       voiceDiagnostic("mic-ready");
     } catch (error) {
+      if (captureEpoch !== microphoneEpoch) return;
+      stopMicrophone();
       voiceDiagnostic("mic-failed");
       human.status(`Microphone unavailable · ${safeError(error)}`, "warning");
-      showBubble("Microphone permission is required for hands-free voice activation.", 6000);
+      showBubble("Hands-free microphone could not start. Check microphone permission and try Make Live again.", 6000);
+    } finally {
+      if (captureEpoch === microphoneEpoch) microphoneStarting = false;
     }
   }
 
   function stopMicrophone() {
+    microphoneEpoch += 1;
+    microphoneStarting = false;
     streamingCapture?.cancel(); streamingCapture = null;
     void window.akCompanion.voiceStreamCancel().catch(() => {});
     pcmNode?.disconnect(); pcmNode = null; pcmPreRoll = [];
