@@ -50,3 +50,17 @@ Android compilation and full combined CI are separate pending gates, not implied
 Remaining: fully governed browser actions, Android voice-to-work orchestration where required,
 consolidated release and isolated staging readiness verification, and physical acceptance.
 No new user purchase or repeated partial-device test has been requested.
+
+
+### Worker isolation requirement
+Companion plan children and scheduled reminders now use `executive-companion-v1`, not the existing default queue.
+`apps/worker/companion.py` is an opt-in worker using the existing atomic job claim, retry, owner/lease checks and notification models.
+It promotes only this queue, and never materializes unrelated schedules or runs Astra attachment cleanup.
+Generic job/schedule creation cannot use the reserved queue. A legacy default worker cannot execute these new jobs.
+The worker requires `COMPANION_WORKER_ENABLED=1`; nothing in this source change starts or deploys it.
+Isolated staging must use an authorized isolated database/Redis configuration plus this matching worker.
+Do not point a candidate worker at the shared production/staging database or silently enable existing agents/providers.
+
+Android build `38776481122` completed successfully (debug compile/unit tests only).
+At commit 3f04a30, combined run `38776846060` passed real Windows Electron/VRM smoke, speech tools and relay compatibility;
+full API regression and Android unsigned release were still running at this checkpoint. Those results do not cover later worker changes.

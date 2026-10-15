@@ -888,13 +888,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         const option = document.createElement("option"); option.value = String(index);
         option.textContent = `${target.app} · ${target.title}`; select.append(option);
       }
-      guiFeedback(guiWindows.length ? "Choose the exact owner window for each step." : "Open Notepad, Calculator or Paint, then find windows again.");
+      guiFeedback(guiWindows.length ? "Choose the exact owner window for each step." : "Open a supported desktop app (Notepad, Calculator, Paint, Office, Explorer, Edge or Chrome), then find windows again.");
     } catch (error) { guiFeedback(readableError(error)); }
   });
   q("gui-add-step").addEventListener("click", () => {
     const target = guiWindows[Number(q("gui-window").value)];
     if (!target || guiPlan.length >= 20) { guiFeedback("Choose a window; a plan supports up to twenty steps."); return; }
     const operation = q("gui-operation").value;
+    if ((operation === "set_value" && target.app !== "notepad") || (operation === "invoke" && target.app !== "calculator")) {
+      guiFeedback("This app supports inspection, focus and reading. Choose a supported action before adding the step."); return;
+    }
     const step = {app: target.app, pid: target.pid, operation, process_start_ms: target.process_start_ms, window_title: target.title};
     if (!["inspect", "focus"].includes(operation)) step.control_type = q("gui-control-type").value;
     const identifier = q("gui-control-id").value.trim();

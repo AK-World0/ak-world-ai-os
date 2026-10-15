@@ -158,7 +158,7 @@ def create_schedule(payload: ScheduleCreate, db: DbSession, access: Annotated[Wo
         if allowed_focus and focus not in allowed_focus:
             raise HTTPException(status_code=400, detail="Unsupported workflow evidence focus")
         schedule_metadata.update({"workflow_builder": True, "external_execution": False, "outbound_enabled": False})
-    if payload.handler_key.startswith("companion."):
+    if payload.handler_key.startswith("companion.") or payload.queue_name == "executive-companion-v1":
         raise HTTPException(status_code=400,detail="Use the identity-bound Companion endpoint")
     if payload.handler_key not in SAFE_HANDLER_KEYS:
         raise HTTPException(status_code=400, detail="Handler is not enabled in the controlled worker registry")
@@ -275,7 +275,7 @@ def list_job_events(job_id: str, db: DbSession, access: Annotated[WorkspaceAcces
 
 @router.post("", response_model=JobRead, status_code=status.HTTP_201_CREATED)
 def create_job(payload: JobCreate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.manage"))]) -> JobRead:
-    if payload.handler_key.startswith("companion."):
+    if payload.handler_key.startswith("companion.") or payload.queue_name == "executive-companion-v1":
         raise HTTPException(status_code=400,detail="Use the identity-bound Companion endpoint")
     if payload.handler_key not in SAFE_HANDLER_KEYS:
         raise HTTPException(status_code=400, detail="Handler is not enabled in the controlled worker registry")

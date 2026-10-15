@@ -1,5 +1,6 @@
 """Identity-bound specialist plans using existing WorkTask and JobRun records."""
 from __future__ import annotations
+from app.services.companion_queue import COMPANION_QUEUE
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, uuid5
 from sqlalchemy import select
@@ -42,7 +43,7 @@ def create_plan(db: Session, *, tenant_id: str,user_id: str,device_id: str,objec
     db.add(task);db.flush()
     jobs=[]
     for step in steps:
-        job=JobRun(tenant_id=tenant_id,job_key=f"companion-plan:{plan_id}:{step['review_type']}",
+        job=JobRun(queue_name=COMPANION_QUEUE,tenant_id=tenant_id,job_key=f"companion-plan:{plan_id}:{step['review_type']}",
           handler_key='internal.agent_operational_review',name=f"{step['agent_name']} · owner-requested review",
           owner_type='ai_employee',owner_id=step['agent_id'],status='queued',max_attempts=2,
           idempotency_key=f"companion-plan:{plan_id}:{step['review_type']}",

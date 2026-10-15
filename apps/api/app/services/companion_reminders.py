@@ -1,5 +1,6 @@
 """Durable reminders reuse scheduled jobs, user tasks and existing device notifications."""
 from __future__ import annotations
+from app.services.companion_queue import COMPANION_QUEUE
 from datetime import UTC,datetime,timedelta
 from uuid import NAMESPACE_URL,uuid5
 from zoneinfo import ZoneInfo
@@ -35,7 +36,7 @@ def create_reminder(db,*,tenant_id,user_id,device_id,title,due_at,timezone,idemp
     task=WorkTask(id=task_id,tenant_id=tenant_id,title=title,assignee_type='user',assignee_id=user_id,due_at=due,
                   labels=['companion-reminder'],task_metadata={'source':'companion-reminder'})
     db.add(task);db.flush()
-    job=JobRun(tenant_id=tenant_id,job_key=f'reminder:{task_id}',handler_key=HANDLER,name=title,status='scheduled',
+    job=JobRun(queue_name=COMPANION_QUEUE,tenant_id=tenant_id,job_key=f'reminder:{task_id}',handler_key=HANDLER,name=title,status='scheduled',
         owner_type='user',owner_id=user_id,next_run_at=due,max_attempts=3,idempotency_key=key,
         run_metadata={'title':title,'due_at':due.isoformat(),'timezone':timezone,'task_id':task_id,
           'requested_from_device':device_id,'requested_by_user_id':user_id,'source':'executive-companion','external_actions':False})
