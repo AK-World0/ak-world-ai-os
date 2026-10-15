@@ -25,3 +25,10 @@ test('review areas route only to the implemented operating-team profiles',()=>{
  assert.equal(reviewIntent('open calculator'),null);
  assert.equal(reviewIntent('website traffic report do'),null);
 });
+
+test('conflicting and fractional reminder times ask for clarification instead of scheduling early',()=>{
+ const now=Date.UTC(2026,9,15,10,0);
+ for(const command of ['remind me in 1 hour 30 minutes to call','remind me tomorrow morning at 9pm to call','remind me tomorrow at 13pm to call','remind me tomorrow at 9:00 to call','remind me in -5 minutes to call','remind me in 1.5 hours to call','remind me tomorrow in 10 minutes to call'])assert.ok(reminderIntent(command,now).error,command);
+ assert.equal(reminderIntent('calculator -5 minutes',now),null);
+ assert.ok(reminderIntent('remind me tomorrow at 15:00 to call',now).due_at);
+});

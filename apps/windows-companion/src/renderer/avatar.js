@@ -588,52 +588,6 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop || quietNow()) return;
     greetedThisPresence = true;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
-    let addressed=ownerWords(text);
-    for(const name of wakeCandidates()) if(addressed.startsWith(name+" ")) { addressed=addressed.slice(name.length).trim(); break; }
-    const decision=confirmationIntent(addressed);
-    if(pendingWork && decision){
-      const pending=pendingWork;
-      if(decision==="cancel" || Date.now()>pending.until){pendingWork=null;await confirm("Theek hai, koi naya kaam execute nahi kiya.");return true;}
-      try{
-        const result=await window.akCompanion.workAPI(pending.kind==="plan"?"submit-plan":"create-reminder",pending.payload);
-        if(!conversation.current(ticket))return true;
-        pendingWork=null;
-        if(pending.kind==="plan")planFollowups.watch({id:result.id});
-        await confirm(pending.kind==="plan"?"Plan queue ho gaya hai. Verified result milne par bataunga; queue hona completion nahi hai.":"Reminder save ho gayi hai. Aapka asal task abhi complete mark nahi hua.");
-      }catch{await confirm("Save ya queue hone ki tasdeeq nahi hui. Dobara confirm karne par wohi request key use hogi.");}
-      return true;
-    }
-    if(!decision)pendingWork=null;
-    const busy=busyIntent(addressed);
-    if(busy){
-      if(busy.error){await confirm(busy.error);return true;}
-      const next=await window.akCompanion.localSettingsUpdate({quiet_until:busy.until});applyLocalSettings(next);
-      await confirm(busy.until?`Theek hai ${owner}, ${busy.minutes} minutes proactive speech pause rahegi. Aap wake name se ab bhi command de sakte hain.`:"Temporary speech pause hata di hai. Scheduled quiet hours apni setting ke mutabiq rahengi.");
-      return true;
-    }
-    const reminder=reminderIntent(addressed);
-    if(reminder){
-      if(reminder.error){await confirm(reminder.error);return true;}
-      const payload={...reminder,idempotency_key:crypto.randomUUID().replaceAll("-","")};
-      pendingWork={kind:"reminder",payload,until:Date.now()+60000};
-      await confirm(`${owner}, ${new Date(payload.due_at).toLocaleString()} ${payload.timezone} par ${payload.title} ki reminder set karun? Haan confirm ya cancel kahein.`);
-      if(conversation.current(ticket))activateConversation();
-      return true;
-    }
-    const plan=reviewIntent(addressed);
-    if(plan){
-      try{
-        const payload={...plan,idempotency_key:crypto.randomUUID().replaceAll("-","")};
-        const preview=await window.akCompanion.workAPI("preview-plan",payload);
-        if(!conversation.current(ticket))return true;
-        if(preview.source!=="verified_tenant_database"||!Array.isArray(preview.steps))throw Error("Unverified plan");
-        pendingWork={kind:"plan",payload,until:Date.now()+60000};
-        await confirm(`${owner}, is internal review ke liye ${preview.steps.map(step=>step.agent_name).join(", ")} ka plan hai. Existing permissions aur budget apply honge. Confirm karne ke liye haan kahein, ya cancel.`);
-        if(conversation.current(ticket))activateConversation();
-      }catch{await confirm("Is request ke liye enabled specialist plan verify nahi hua. Agents aur Work mein availability dekhein; maine koi kaam complete assume nahi kiya.");}
-      return true;
-    }
-
     const greeting = preferredLanguage === "en"
       ? `Hello ${owner}. I'm ready. What would you like me to do?`
       : `Assalam o Alaikum ${owner}. Main ready hoon. Batayein, kya karna hai?`;
@@ -700,6 +654,54 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     const value = normalizeWords(text);
     const hasAny = (items) => items.some((item) => value.includes(item));
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
+
+    let addressed=ownerWords(text);
+    for(const name of wakeCandidates()) if(addressed.startsWith(name+" ")) { addressed=addressed.slice(name.length).trim(); break; }
+    const decision=confirmationIntent(addressed);
+    if(pendingWork && decision){
+      const pending=pendingWork;
+      if(decision==="cancel" || Date.now()>pending.until){pendingWork=null;await confirm("Is proposal par koi nayi request nahi bheji. Agar pehli request ka jawab lost hua tha to saved Work mein status check karein.");return true;}
+      try{
+        const result=await window.akCompanion.workAPI(pending.kind==="plan"?"submit-plan":"create-reminder",pending.payload);
+        if(!conversation.current(ticket))return true;
+        if(result?.source!=="verified_tenant_database"||typeof result.id!=="string"||!result.id||typeof result.status!=="string")throw Error("Unverified work receipt");
+        pendingWork=null;
+        if(pending.kind==="plan")planFollowups.watch({id:result.id});
+        await confirm(pending.kind==="plan"?"Plan queue ho gaya hai. Verified result milne par bataunga; queue hona completion nahi hai.":"Reminder save ho gayi hai. Aapka asal task abhi complete mark nahi hua.");
+      }catch{await confirm("Save ya queue hone ki tasdeeq nahi hui. Dobara confirm karne par wohi request key use hogi.");if(conversation.current(ticket))activateConversation();}
+      return true;
+    }
+    if(!decision)pendingWork=null;
+    const busy=busyIntent(addressed);
+    if(busy){
+      if(busy.error){await confirm(busy.error);return true;}
+      const next=await window.akCompanion.localSettingsUpdate({quiet_until:busy.until});applyLocalSettings(next);
+      await confirm(busy.until?`Theek hai ${owner}, ${busy.minutes} minutes proactive speech pause rahegi. Aap wake name se ab bhi command de sakte hain.`:"Temporary speech pause hata di hai. Scheduled quiet hours apni setting ke mutabiq rahengi.");
+      return true;
+    }
+    const reminder=reminderIntent(addressed);
+    if(reminder){
+      if(reminder.error){await confirm(reminder.error);return true;}
+      const payload={...reminder,idempotency_key:crypto.randomUUID().replaceAll("-","")};
+      pendingWork={kind:"reminder",payload,until:Date.now()+60000};
+      await confirm(`${owner}, ${new Date(payload.due_at).toLocaleString()} ${payload.timezone} par ${payload.title} ki reminder set karun? Haan confirm ya cancel kahein.`);
+      if(conversation.current(ticket))activateConversation();
+      return true;
+    }
+    const plan=reviewIntent(addressed);
+    if(plan){
+      try{
+        const payload={...plan,idempotency_key:crypto.randomUUID().replaceAll("-","")};
+        const preview=await window.akCompanion.workAPI("preview-plan",payload);
+        if(!conversation.current(ticket))return true;
+        if(preview.source!=="verified_tenant_database"||!Array.isArray(preview.steps))throw Error("Unverified plan");
+        pendingWork={kind:"plan",payload,until:Date.now()+60000};
+        await confirm(`${owner}, is internal review ke liye ${preview.steps.map(step=>step.agent_name).join(", ")} ka plan hai. Existing permissions aur budget apply honge. Confirm karne ke liye haan kahein, ya cancel.`);
+        if(conversation.current(ticket))activateConversation();
+      }catch{await confirm("Is request ke liye enabled specialist plan verify nahi hua. Agents aur Work mein availability dekhein; maine koi kaam complete assume nahi kiya.");}
+      return true;
+    }
+
 
     if (hasAny(["sit down","sit ho jao","baith jao","beth jao","baitho","betho","بیٹھ جاؤ","بیٹھو"])) {
       human.setPosture("sitting");
