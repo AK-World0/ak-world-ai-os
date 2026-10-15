@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { ActionExecutionResult } from "./types";
 
-export interface GUIStep { app: "notepad" | "calculator" | "paint"; pid: number; process_start_ms: number; window_title: string;
+export interface GUIStep { app: "notepad" | "calculator" | "paint" | "explorer" | "word" | "excel" | "powerpoint" | "edge" | "chrome"; pid: number; process_start_ms: number; window_title: string;
   operation: "inspect" | "focus" | "read" | "set_value" | "invoke";
   automation_id?: string; control_type?: "Edit" | "Document" | "Button" | "Text"; text?: string; }
 const CALCULATOR_BUTTONS = /^(num[0-9]Button|plusButton|minusButton|multiplyButton|divideButton|equalButton|clearButton|decimalSeparatorButton)$/;
@@ -13,7 +13,7 @@ export function validateGUIPlan(payload: Record<string, unknown>): GUIStep[] {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid GUI step.");
     const step = raw as GUIStep;
     if (Object.keys(step).some(key => !["app", "pid", "process_start_ms", "window_title", "operation", "automation_id", "control_type", "text"].includes(key)) ||
-        !["notepad", "calculator", "paint"].includes(step.app) || !Number.isSafeInteger(step.pid) || step.pid < 1 || step.pid > 2147483647 ||
+        !["notepad", "calculator", "paint", "explorer", "word", "excel", "powerpoint", "edge", "chrome"].includes(step.app) || !Number.isSafeInteger(step.pid) || step.pid < 1 || step.pid > 2147483647 ||
         !Number.isSafeInteger(step.process_start_ms) || step.process_start_ms < 1 ||
         typeof step.window_title !== "string" || !step.window_title.length || step.window_title.length > 512 ||
         !["inspect", "focus", "read", "set_value", "invoke"].includes(step.operation)) throw new Error("Invalid GUI scope.");
@@ -30,6 +30,7 @@ export function validateGUIPlan(payload: Record<string, unknown>): GUIStep[] {
   });
 }
 
+// Office, Explorer and browser scopes support inspection/focus/read only; no navigation, sends or document writes.
 // Fixed program, JSON stdin only. No arbitrary shell, keystrokes, coordinates, URLs or external sends.
 export const UIA_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -42,7 +43,7 @@ $p = Get-Process -Id $s.pid -ErrorAction Stop
 $started = ([DateTimeOffset]$p.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
 if ($started -ne $s.process_start_ms) { throw 'Approved process identity changed' }
 if ($p.MainWindowTitle.TrimStart('*') -cne ([string]$s.window_title).TrimStart('*')) { throw 'Approved document/window changed' }
-$allowed = @{notepad=@('notepad');calculator=@('CalculatorApp','Calculator');paint=@('mspaint','PaintApp')}
+$allowed = @{notepad=@('notepad');calculator=@('CalculatorApp','Calculator');paint=@('mspaint','PaintApp');explorer=@('explorer');word=@('WINWORD');excel=@('EXCEL');powerpoint=@('POWERPNT');edge=@('msedge');chrome=@('chrome')}
 if ($p.ProcessName -notin $allowed[$s.app]) { throw 'Target process differs from approved app' }
 if ($p.SessionId -ne (Get-Process -Id $PID).SessionId) { throw 'Target outside current desktop session' }
 $cim = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $s.pid)
@@ -172,7 +173,7 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $session=(Get-Process -Id $PID).SessionId
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$aliases=@{notepad='notepad';CalculatorApp='calculator';Calculator='calculator';mspaint='paint';PaintApp='paint'}
+$aliases=@{notepad='notepad';CalculatorApp='calculator';Calculator='calculator';mspaint='paint';PaintApp='paint';explorer='explorer';WINWORD='word';EXCEL='excel';POWERPNT='powerpoint';msedge='edge';chrome='chrome'}
 $items=@()
 foreach ($p in (Get-Process | Where-Object {$_.ProcessName -in $aliases.Keys -and $_.SessionId -eq $session -and $_.MainWindowTitle})) {
   if ($items.Count -ge 20) { break }
@@ -199,3 +200,4 @@ ConvertTo-Json -InputObject @($items) -Compress
     });
   });
 }
+

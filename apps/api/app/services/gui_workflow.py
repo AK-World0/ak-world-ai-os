@@ -14,7 +14,7 @@ def validate_gui_plan(payload: dict) -> set[str]:
     for step in steps:
         if not isinstance(step, dict) or set(step) - {"app", "pid", "process_start_ms", "window_title", "operation", "automation_id", "control_type", "text"}:
             raise ValueError("Invalid GUI step")
-        if (step.get("app") not in {"notepad", "calculator", "paint"} or
+        if (step.get("app") not in {"notepad", "calculator", "paint", "explorer", "word", "excel", "powerpoint", "edge", "chrome"} or
                 type(step.get("pid")) is not int or not 1 <= step["pid"] <= 2147483647 or
                 type(step.get("process_start_ms")) is not int or not 1 <= step["process_start_ms"] <= 9007199254740991 or
                 not isinstance(step.get("window_title"), str) or not 1 <= len(step["window_title"]) <= 512 or
@@ -45,3 +45,4 @@ def validate_gui_plan(payload: dict) -> set[str]:
         if operation in {"inspect", "read"}:
             capabilities.add("device.screen.read")
     return capabilities
+

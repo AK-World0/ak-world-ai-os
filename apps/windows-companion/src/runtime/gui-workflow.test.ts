@@ -43,3 +43,14 @@ test("fixed UIA helper parses on Windows without executing owner effects", {skip
     {input:UIA_SCRIPT,encoding:"utf8",timeout:10000});
   assert.equal(result.status,0,result.stderr);
 });
+
+
+test("broader app scopes permit reading but reject unimplemented writes and clicks", () => {
+  for (const app of ["explorer", "word", "excel", "powerpoint", "edge", "chrome"]) {
+    const scope = {...steps[1], app, operation:"read", text:undefined};
+    delete scope.text;
+    assert.equal(validateGUIPlan({steps:[scope]})[0].app, app);
+    assert.throws(() => validateGUIPlan({steps:[{...scope, operation:"set_value", text:"send"}]}));
+    assert.throws(() => validateGUIPlan({steps:[{...scope, operation:"invoke", control_type:"Button", automation_id:"sendButton"}]}));
+  }
+});
