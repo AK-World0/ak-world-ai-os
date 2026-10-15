@@ -487,7 +487,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       return;
     }
     const lead = document.createElement("div"); lead.className = "town-lead";
-    lead.textContent = `${q("assistant-name").value || "Executive Companion"} · Owner-facing companion`;
+    lead.textContent = `${q("agent-name")?.value || "Executive Companion"} · Owner-facing companion`;
     room.append(lead);
     for (const agent of agents.slice(0, 24)) {
       const desk = document.createElement("div");

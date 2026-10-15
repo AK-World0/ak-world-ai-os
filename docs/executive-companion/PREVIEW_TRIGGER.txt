@@ -28,3 +28,4 @@ Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedde
 
 2026-10-15: v0.5.14 owner physical-video review: paired candidate endpoint selector, coordinated dashboard/help, selected real 3D preview, backend-bound office, full-body framing/material preservation and microphone startup/Stop races. Private consolidated acceptance build only; wake, voice quality and physical acceptance remain open.
 2026-10-15: consolidated 0.5.14 also applies saved Chirp speaking pace at playback without double-pacing custom voices; only the final commit installer is the acceptance candidate.
+2026-10-15: final office-renderer regression verifies the real saved agent-name field with a populated roster; rebuild the consolidated 0.5.14 candidate from this exact commit.

@@ -55,7 +55,7 @@ Source files: `runtime/connection-target.ts`, `main.ts`, `preload.ts`, `global.d
 
 ## Local validation
 
-TypeScript typecheck passed; 15 TypeScript runtime tests passed, one Windows-only UIA parser test skipped locally; 24 renderer/session/microphone tests passed. Actual Windows Electron, installer packaging and combined engineering checks must be recorded from the final commit workflow runs. These local results are not physical acceptance.
+TypeScript typecheck passed; 15 TypeScript runtime tests passed, one Windows-only UIA parser test skipped locally; 25 renderer/session/microphone/office tests passed. Actual Windows Electron, installer packaging and combined engineering checks must be recorded from the final commit workflow runs. These local results are not physical acceptance.
 
 ## Acceptance sequence
 

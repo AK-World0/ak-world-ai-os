@@ -1,7 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
+import vm from "node:vm";
 import { officeState } from "../src/renderer/office-state.mjs";
 import { cameraDistanceForBounds } from "../src/renderer/avatar-framing.mjs";
+test("actual office renderer uses the saved identity field and real roster without throwing", () => {
+  const source = fs.readFileSync(new URL("../src/renderer/dashboard.js", import.meta.url), "utf8");
+  const start = source.indexOf("  function renderAgentTown(");
+  const end = source.indexOf("  function renderVerifiedAgents(", start);
+  assert.ok(start > 0 && end > start);
+  const element = tag => ({tag, children: [], dataset: {}, classList: {add() {}},
+    setAttribute() {}, append(...items) {this.children.push(...items);}, replaceChildren() {this.children = [];}});
+  const room = element("section");
+  const context = {officeState, document: {createElement: element}, q: id =>
+    id === "agent-town" ? room : id === "agent-name" ? {value: "Astra"} : null};
+  vm.runInNewContext(source.slice(start, end) + "\nthis.renderOffice = renderAgentTown;", context);
+  context.renderOffice([{id:"a1", name:"Verified analyst", active:true, status:"available"}], []);
+  assert.equal(room.children.length, 2);
+  assert.match(room.children[0].textContent, /Astra/);
+  context.renderOffice([], []);
+  assert.match(room.children[0].textContent, /No registered specialist/);
+});
 test("office does not animate working from a role label or an unrelated job", () => {
   const agent = {id: "a1", active: true, status: "working"};
   assert.equal(officeState(agent).mode, "unknown");
