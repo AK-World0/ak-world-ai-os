@@ -65,10 +65,12 @@ export function mountWorkConsole(api,{q,paired,visible,confirm=window.confirm.bi
       const plans=q('companion-plan-results');plans.replaceChildren();
       if(work.status==='rejected')plans.append(make('p',work.reason.message||'Plans unavailable'));
       else{
-        for(const plan of work.value.plans||[]){
+        for(const plan of Array.isArray(work.value?.plans)?work.value.plans:[]){
+          if(!plan||typeof plan!=='object')continue;
           if(plan.source!=='verified_tenant_database')continue;
           const card=make('article');card.className='workforce-job';card.append(make('h4',plan.objective),make('p',`Plan ${plan.status} · ${plan.progress}%`));
-          for(const step of plan.steps||[]){
+          for(const step of Array.isArray(plan.steps)?plan.steps:[]){
+            if(!step||typeof step!=='object')continue;
             card.append(make('p',`${step.agent_name}: ${step.status} · ${step.execution_mode==='provider_analysis'?'Provider analysis':'Database evidence'}`));
             card.append(make('p',Object.entries(step.evidence||{}).map(([k,v])=>`${k}: ${v}`).join(' · ')));
             if(step.output_blocked)card.append(make('p','Report text was blocked by the output check.'));
@@ -84,7 +86,8 @@ export function mountWorkConsole(api,{q,paired,visible,confirm=window.confirm.bi
       const output=q('companion-reminder-results');output.replaceChildren();
       if(reminders.status==='rejected')output.append(make('p',reminders.reason.message||'Reminders unavailable'));
       else{
-        for(const item of reminders.value.reminders||[]){
+        for(const item of Array.isArray(reminders.value?.reminders)?reminders.value.reminders:[]){
+          if(!item||typeof item!=='object')continue;
           if(item.source!=='verified_tenant_database')continue;
           const row=make('article');row.className='workforce-job';row.append(make('h4',item.title),make('p',`${new Date(item.due_at).toLocaleString()} · ${item.timezone}`),
             make('p',`Reminder: ${item.status} · Task: ${item.task_status} · ${item.delivery_confirmed?'Device receipt confirmed':'Device receipt pending'}`));

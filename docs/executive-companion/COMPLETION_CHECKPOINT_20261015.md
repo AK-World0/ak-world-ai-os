@@ -28,3 +28,25 @@ main, Astra, CINEON and the existing isolated staging boundary.
 - New API adapter is registered alongside existing routers, preserving the original voice-router contract.
 - Fresh local validation: 5 plan/reminder integration tests passed; 17 plan/provider/voice regressions passed before the additional reminder adapter. Work client race tests and work-console tests passed. Final consolidated regression and voice-intent checks are still required.
 - No candidate installer/version bump or physical acceptance is claimed by this checkpoint. Broader GUI, contextual avatar/busy behavior, Android UI and isolated staging readiness remain active development tasks.
+
+## Connection-loss recovery and Android continuation
+GitHub head 55a2113 and the local source files were recovered after the owner laptop interruption.
+A later repair discards definitively expired/revoked work sessions without replaying old plans.
+Only a new explicit owner request can create a fresh session. Network errors remain unconfirmed.
+
+Implemented in source after the initial recovery:
+- Bounded response-tone face/gesture cues, a temporary busy/proactive-speech pause, and persisted quiet settings.
+- Scoped inspection/focus/read support for Explorer, Office and Chrome/Edge; these are NOT general web navigation/click/fill automation.
+- Android reminder create/edit/cancel/acknowledge/owner-complete with explicit confirmation; exact due time/zone shown, retry request identity retained.
+- Android reads actual same-owner plans/results and can request remaining-work cancellation. It does not claim queued work or reminder delivery is task completion.
+- Phone identity changes discard pending UI state. Existing pairing/signing settings are unchanged.
+- Automated CI now also checks the isolated completion branch, without publishing or deploying it.
+
+Fresh local checks: Windows runtime 21 passed, one Windows-specific parser check skipped on Linux;
+renderer 41 passed; TypeScript noEmit passed. Plan/reminder/GUI backend integration 13 passed,
+including Android reading a Windows-created owner reminder and confirming only the owner's task.
+Android compilation and full combined CI are separate pending gates, not implied by these results.
+
+Remaining: fully governed browser actions, Android voice-to-work orchestration where required,
+consolidated release and isolated staging readiness verification, and physical acceptance.
+No new user purchase or repeated partial-device test has been requested.

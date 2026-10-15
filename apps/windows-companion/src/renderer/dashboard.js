@@ -444,6 +444,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("agent-live-pill").classList.toggle("agent-offline", !live);
     q("take-offline").classList.toggle("hidden", !live);
     q("make-live").textContent = live ? "Apply & Keep Live" : "Make Live";
+    q("busy-status").textContent = Number(local.quiet_until || 0) > Date.now()
+      ? `Proactive speech paused until ${new Date(local.quiet_until).toLocaleTimeString()}; direct wake-name commands remain available.`
+      : "No temporary speech pause; scheduled quiet hours still apply.";
     q("quiet-hours-enabled").checked = local.quiet_hours_enabled === true;
     q("quiet-hours-start").value = String(local.quiet_hours_start || "22:00");
     q("quiet-hours-end").value = String(local.quiet_hours_end || "07:00");

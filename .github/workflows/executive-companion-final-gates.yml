@@ -3,9 +3,17 @@ on:
   push:
     branches:
       - feature/executive-companion-videos-rebuild-20261009
+      - feature/executive-companion-completion-checkpoint-20261015
     paths:
       - docs/executive-companion/PREVIEW_TRIGGER.txt
       - ".github/workflows/executive-companion-final-gates.yml"
+      - "apps/api/app/api/routes/companion_tasks.py"
+      - "apps/api/app/api/router.py"
+      - "apps/api/app/api/routes/jobs.py"
+      - "apps/api/app/services/companion_*.py"
+      - "apps/api/app/services/job_runtime.py"
+      - "apps/api/app/services/operating_agent_provider_execution.py"
+      - "apps/api/tests/test_companion_*.py"
       - "apps/api/app/api/routes/device_voice.py"
       - "apps/api/tests/test_device_voice_contract.py"
       - "apps/api/app/services/streaming_speech.py"
@@ -187,4 +195,5 @@ jobs:
           test "$ANDROID" = "success"
           test "$SPEECH" = "success"
           test "$RELAY" = "success"
+
 

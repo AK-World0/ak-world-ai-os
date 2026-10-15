@@ -66,6 +66,8 @@ def test_inactive_agents_and_stopped_sessions_fail_closed(client,auth_headers):
     with SessionLocal() as db:
         job=db.get(JobRun,plan['steps'][0]['job_id']);assert not companion_job_allowed(db,job)
         assert execute_job_once(db,job.id,'stopped-plan-test').status=='cancelled'
+    stopped_plan=client.get('/api/v1/device-voice/workforce/plans/'+plan['id'],headers=headers)
+    assert stopped_plan.json()['status']=='cancelled'
     assert client.post('/api/v1/device-voice/workforce/session/start',headers=headers,json={'session_id':sid}).status_code==409
     assert client.post('/api/v1/device-voice/workforce/plans',headers=headers,json={**payload,'idempotency_key':'late_request_0001'}).status_code==409
 

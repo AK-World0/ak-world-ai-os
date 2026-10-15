@@ -74,6 +74,7 @@ def serialize_plan(db: Session,task: WorkTask) -> dict:
     if (task.task_metadata or {}).get('cancel_requested'):
         status='cancelling' if any(s not in TERMINAL for s in statuses) else 'cancelled'
     elif statuses and all(s=='completed' for s in statuses): status='completed'
+    elif statuses and all(s=='cancelled' for s in statuses): status='cancelled'
     elif any(s in {'failed','unavailable','cancelled','expired'} for s in statuses):
         status='failed' if all(s in TERMINAL or s=='unavailable' for s in statuses) else 'partial'
     else: status='running' if 'running' in statuses else 'queued'
