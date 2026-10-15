@@ -879,6 +879,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   let guiWindows = [];
   let guiPlan = [];
+  let guiPlanKey=crypto.randomUUID();
   const guiFeedback = (text) => { q("gui-feedback").textContent = text; };
   q("gui-find-windows").addEventListener("click", async () => {
     try {
@@ -891,21 +892,36 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       guiFeedback(guiWindows.length ? "Choose the exact owner window for each step." : "Open a supported desktop app (Notepad, Calculator, Paint, Office, Explorer, Edge or Chrome), then find windows again.");
     } catch (error) { guiFeedback(readableError(error)); }
   });
+  q("gui-browser-open").addEventListener("click",async()=>{
+    const button=q("gui-browser-open");button.disabled=true;
+    try{await window.akCompanion.browserOpen(q("gui-browser-url").value.trim());q("gui-find-windows").click();guiFeedback("Visible browser opened. Find/select its exact page, add steps, then request approval.");}
+    catch(error){guiFeedback(readableError(error));}finally{button.disabled=false;}
+  });
   q("gui-add-step").addEventListener("click", () => {
     const target = guiWindows[Number(q("gui-window").value)];
     if (!target || guiPlan.length >= 20) { guiFeedback("Choose a window; a plan supports up to twenty steps."); return; }
     const operation = q("gui-operation").value;
-    if ((operation === "set_value" && target.app !== "notepad") || (operation === "invoke" && target.app !== "calculator")) {
-      guiFeedback("This app supports inspection, focus and reading. Choose a supported action before adding the step."); return;
+    let step;
+    if(target.app==="browser"){
+      if(!["inspect","read","fill","click","navigate"].includes(operation)){guiFeedback("Choose a Browser action, Inspect, or Read.");return;}
+      const previous=[...guiPlan].reverse().find(item=>item.app==="browser"&&item.session_id===target.session_id);
+      const page=previous?.operation==="navigate"?previous.url:previous?.operation==="click"?previous.after_url:previous?.page_url||target.page_url;
+      step={app:"browser",session_id:target.session_id,page_url:page,operation};
+      if(["read","fill","click"].includes(operation))step.selector=q("gui-control-id").value.trim();
+      if(operation==="fill")step.text=q("gui-text").value;
+      if(operation==="navigate")step.url=q("gui-browser-url").value.trim();
+      if(operation==="click")Object.assign(step,{expected_selector:q("gui-browser-expect-selector").value.trim(),expected_text:q("gui-browser-expect-text").value,after_url:q("gui-browser-after-url").value.trim()||page});
+    }else{
+      if(!["inspect","focus","read","set_value","invoke"].includes(operation)||(operation==="set_value"&&target.app!=="notepad")||(operation==="invoke"&&target.app!=="calculator")){guiFeedback("Choose an action supported by this desktop app.");return;}
+      step={app:target.app,pid:target.pid,operation,process_start_ms:target.process_start_ms,window_title:target.title};
+      if(!["inspect","focus"].includes(operation))step.control_type=q("gui-control-type").value;
+      const identifier=q("gui-control-id").value.trim();if(identifier)step.automation_id=identifier;
+      if(operation==="set_value")step.text=q("gui-text").value;
     }
-    const step = {app: target.app, pid: target.pid, operation, process_start_ms: target.process_start_ms, window_title: target.title};
-    if (!["inspect", "focus"].includes(operation)) step.control_type = q("gui-control-type").value;
-    const identifier = q("gui-control-id").value.trim();
-    if (identifier) step.automation_id = identifier;
-    if (operation === "set_value") step.text = q("gui-text").value;
+    guiPlanKey=crypto.randomUUID();
     guiPlan.push(step);
     const row = document.createElement("li");
-    row.textContent = `${operation} · ${target.app} · ${target.title}${identifier ? " · " + identifier : ""}${step.text !== undefined ? " · " + step.text : ""}`;
+    row.textContent = `${operation} · ${target.app} · ${target.title}${step.selector||step.automation_id ? " · " + (step.selector||step.automation_id) : ""}${step.app==="browser" ? " · " + step.page_url + (step.url ? " → " + step.url : "") + (step.expected_selector ? " · expect " + step.expected_selector + " = " + step.expected_text : "") : ""}${step.text !== undefined ? " · " + step.text : ""}`;
     q("gui-plan").append(row); guiFeedback("Review the plan, then request approval.");
   });
   q("gui-refresh").addEventListener("click", async () => {
@@ -922,7 +938,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
           const line = document.createElement("p"); line.textContent = receipt.text || receipt.method; article.append(line);
           for (const control of receipt.controls || []) {
             const entry = document.createElement("p");
-            entry.textContent = `${control.name || "Control"} · ${control.control_type} · ${control.automation_id || "No identifier"}`;
+            entry.textContent = `${control.label || control.name || "Control"} · ${control.control_type || control.tag} · ${control.automation_id || (control.id ? "#"+control.id : control.name ? "[name="+JSON.stringify(control.name)+"]" : "No unique identifier")}`;
             article.append(entry);
           }
         }
@@ -931,12 +947,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       }
     } catch (error) { guiFeedback(readableError(error)); }
   });
-  q("gui-clear").addEventListener("click", () => { guiPlan = []; q("gui-plan").replaceChildren(); });
+  q("gui-clear").addEventListener("click", () => { guiPlan = []; guiPlanKey=crypto.randomUUID(); q("gui-plan").replaceChildren(); });
   q("gui-request").addEventListener("click", async () => {
     const button = q("gui-request"); button.disabled = true;
     try {
       if (!guiPlan.length) throw new Error("Add a workflow step first.");
-      const result = await window.akCompanion.guiWorkflowRequest({steps: guiPlan, idempotency_key: crypto.randomUUID()});
+      const result = await window.akCompanion.guiWorkflowRequest({steps: guiPlan, idempotency_key: guiPlanKey});
       if (!result?.id || !result?.approval_request_id) throw new Error("No governed approval receipt returned.");
       guiFeedback(`Workflow ${result.status} · ${result.id}. Approve request ${result.approval_request_id} in Business OS. Execution has not been confirmed.`);
     } catch (error) { guiFeedback(readableError(error)); }

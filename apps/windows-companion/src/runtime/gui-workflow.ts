@@ -1,8 +1,10 @@
+import { validateBrowserStep, type BrowserStep } from "./browser-workflow";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { ActionExecutionResult } from "./types";
 
-export interface GUIStep { app: "notepad" | "calculator" | "paint" | "explorer" | "word" | "excel" | "powerpoint" | "edge" | "chrome"; pid: number; process_start_ms: number; window_title: string;
+export type GUIStep = NativeGUIStep | BrowserStep;
+export interface NativeGUIStep { app: "notepad" | "calculator" | "paint" | "explorer" | "word" | "excel" | "powerpoint" | "edge" | "chrome"; pid: number; process_start_ms: number; window_title: string;
   operation: "inspect" | "focus" | "read" | "set_value" | "invoke";
   automation_id?: string; control_type?: "Edit" | "Document" | "Button" | "Text"; text?: string; }
 const CALCULATOR_BUTTONS = /^(num[0-9]Button|plusButton|minusButton|multiplyButton|divideButton|equalButton|clearButton|decimalSeparatorButton)$/;
@@ -11,7 +13,8 @@ export function validateGUIPlan(payload: Record<string, unknown>): GUIStep[] {
       !payload.steps.length || payload.steps.length > 20) throw new Error("GUI plan requires 1-20 scoped steps.");
   return payload.steps.map((raw) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid GUI step.");
-    const step = raw as GUIStep;
+    if ((raw as Record<string,unknown>).app === "browser") return validateBrowserStep(raw as Record<string,unknown>);
+    const step = raw as NativeGUIStep;
     if (Object.keys(step).some(key => !["app", "pid", "process_start_ms", "window_title", "operation", "automation_id", "control_type", "text"].includes(key)) ||
         !["notepad", "calculator", "paint", "explorer", "word", "excel", "powerpoint", "edge", "chrome"].includes(step.app) || !Number.isSafeInteger(step.pid) || step.pid < 1 || step.pid > 2147483647 ||
         !Number.isSafeInteger(step.process_start_ms) || step.process_start_ms < 1 ||
@@ -106,6 +109,7 @@ if ($s.operation -eq 'set_value') {
 `;
 
 export async function runUIAStep(step: GUIStep, allowed: () => boolean, deadline: number): Promise<Record<string, unknown>> {
+  if (step.app === "browser") throw new Error("Controlled browser runner required.");
   if (process.platform !== "win32") throw new Error("Windows UI Automation required.");
   return new Promise((resolve, reject) => {
     if (!allowed()) return reject(new Error("GUI execution revoked."));
@@ -150,7 +154,7 @@ export async function executeGUIWorkflow(payload: Record<string, unknown>, allow
         cancelled = true; throw new Error("GUI authorization/lease revoked before step.");
       }
       const receipt = await runner(step, allowed, deadline);
-      if (receipt.verified !== true || receipt.pid !== step.pid) throw new Error("GUI result failed verification.");
+      if (receipt.verified !== true || (step.app === "browser" ? receipt.session_id !== step.session_id : receipt.pid !== step.pid)) throw new Error("GUI result failed verification.");
       // Bound combined command evidence, not only each helper output.
       if (Buffer.byteLength(JSON.stringify([...receipts, receipt])) > 6500) throw new Error("GUI command evidence budget exceeded.");
       receipts.push(receipt);

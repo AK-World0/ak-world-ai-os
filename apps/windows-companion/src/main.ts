@@ -1,3 +1,4 @@
+import { runControlledBrowserSmoke, configureBrowserOwner, openControlledBrowser, controlledBrowserInventory, closeControlledBrowsers } from "./runtime/browser-runtime";
 import { CompanionWorkClient } from "./runtime/work-api";
 import { StreamingTTS } from "./runtime/streaming-tts";
 import { listGUIWindows } from "./runtime/gui-workflow";
@@ -96,6 +97,8 @@ let avatarWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let identityStore: IdentityStore;
 let identity: StoredIdentity;
+const browserOwnerKey=()=>identity?.deviceId&&identity?.tenantId?`${identity.apiBaseUrl}|${identity.tenantId}|${identity.deviceId}`:"";
+configureBrowserOwner(browserOwnerKey);
 let realtime: RealtimeClient | null = null;
 let connectionChangePending = false;
 const executionGate = new CommandExecutionGate();
@@ -668,6 +671,7 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 async function takeCompanionOffline(emergency = false): Promise<void> {
   // Revoke before disk I/O so Stop cannot wait on a settings read.
   if (emergency) executionGate.setStopped(true);
+  closeControlledBrowsers();
   void cancelCompanionWork();
   currentLocalSettings = {
     ...currentLocalSettings, agent_enabled: false,
@@ -841,6 +845,7 @@ async function runSmokeCheck(): Promise<void> {
     }
     console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);
   }
+  await runControlledBrowserSmoke();
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 
@@ -883,6 +888,7 @@ app.whenReady().then(async () => {
         await identityStore.saveIdentity(next);
         voiceRequests.cancelAll(); streamingVoice.cancelAll(); streamingTTS.cancelAll();
         realtime?.stop();
+        closeControlledBrowsers();
         identity = next;
         await startRealtime();
         publishSnapshot();
@@ -900,6 +906,7 @@ app.whenReady().then(async () => {
 
       const result = await claimPairing(identity, token);
       await identityStore.saveSecret(result.device_secret);
+      closeControlledBrowsers();
       identity = {
         ...identity,
         deviceId: result.device_id,
@@ -915,6 +922,7 @@ app.whenReady().then(async () => {
     ipcMain.handle("companion:disconnect", async () => {
       realtime?.stop();
       realtime = null;
+      closeControlledBrowsers();
       identity = await identityStore.clearPairing(identity);
       setStatus("unpaired");
       await destroyAvatarWindow();
@@ -956,7 +964,15 @@ app.whenReady().then(async () => {
       if (!secret || currentLocalSettings.emergency_stop) throw new Error("Paired owner permission required.");
       const permission = await deviceVoiceRequest(identity, secret, "gui/permissions", "GET");
       if (permission.window_discovery !== true || currentLocalSettings.emergency_stop) throw new Error("Window read permission required.");
-      return listGUIWindows();
+      return [...await listGUIWindows().catch(()=>[]),...controlledBrowserInventory()];
+    });
+    ipcMain.handle("companion:browser-open", async (event, url:unknown) => {
+      if(event.sender.id!==mainWindow?.webContents.id||currentLocalSettings.emergency_stop)throw Error("Owner dashboard browser permission required.");
+      const key=browserOwnerKey(),secret=await identityStore.loadSecret();
+      if(!key||!secret)throw Error("Pair the Companion first.");
+      const permission=await deviceVoiceRequest(identity,secret,"gui/permissions","GET");
+      if(permission.window_discovery!==true||key!==browserOwnerKey()||currentLocalSettings.emergency_stop)throw Error("Browser scope permission unavailable.");
+      return openControlledBrowser(url);
     });
     ipcMain.handle("companion:gui-workflow-request", async (_event, payload: unknown) => {
       if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
@@ -1168,7 +1184,7 @@ app.whenReady().then(async () => {
         schema_version: 1,
       };
 
-      if (next.emergency_stop) { executionGate.setStopped(true); void cancelCompanionWork(); }
+      if (next.emergency_stop) { closeControlledBrowsers(); executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1185,11 +1201,11 @@ app.whenReady().then(async () => {
     });
 
     ipcMain.handle("companion:set-agent-live", async (_event, enabled: unknown) => {
-      if (enabled===false) void cancelCompanionWork();
+      if (enabled===false) {closeControlledBrowsers();void cancelCompanionWork();}
       if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
       const current = await loadLocalSettings();
       const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
-      if (next.emergency_stop) { executionGate.setStopped(true); void cancelCompanionWork(); }
+      if (next.emergency_stop) { closeControlledBrowsers(); executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1308,6 +1324,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+  closeControlledBrowsers();
   voiceRequests.cancelAll();
   streamingVoice.cancelAll();
   streamingTTS.cancelAll();

@@ -7,7 +7,7 @@ const steps = [
   {app:"notepad", pid:55, process_start_ms:1800000000000, window_title:"Untitled - Notepad", operation:"set_value", control_type:"Edit", text:"approved owner note"},
 ];
 test("GUI rejects outside apps, arbitrary controls, ambiguous types and overlong plans", () => {
-  for (const step of [{...steps[0],app:"browser"}, {...steps[0],automation_id:"sendButton"},
+  for (const step of [{...steps[0],app:"terminal"}, {...steps[0],automation_id:"sendButton"},
     {...steps[1],control_type:undefined}, {...steps[1],pid:true}, {...steps[1],command:"whoami"}]) {
     assert.throws(() => validateGUIPlan({steps:[step]}));
   }

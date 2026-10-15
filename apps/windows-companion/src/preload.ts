@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voiceProfileUpdate: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-profile-update", payload),
   guiWorkflowHistory: () => ipcRenderer.invoke("companion:gui-workflow-history"),
+  browserOpen: (url: string) => ipcRenderer.invoke("companion:browser-open", url),
   guiWindows: () => ipcRenderer.invoke("companion:gui-windows"),
   guiWorkflowRequest: (payload: unknown) => ipcRenderer.invoke("companion:gui-workflow-request", payload),
   voiceTTSStart: (payload: unknown, token: string) => ipcRenderer.invoke("companion:voice-tts-start", payload, token),

@@ -25,6 +25,8 @@ on:
       - "infra/companion-speech-relay/**"
       - "apps/api/app/services/speech_alignment.py"
       - "apps/api/app/services/gui_workflow.py"
+      - "apps/api/app/services/browser_workflow.py"
+      - "apps/api/tests/test_browser_workflow.py"
       - "apps/api/tests/test_companion_streaming.py"
       - "apps/api/tests/test_companion_gui_contract.py"
       - "apps/windows-companion/**"

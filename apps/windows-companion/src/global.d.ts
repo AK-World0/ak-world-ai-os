@@ -19,7 +19,8 @@ declare global {
       voiceProfile(): Promise<any>;
       voiceProfileUpdate(payload: unknown): Promise<any>;
       guiWorkflowHistory(): Promise<any>;
-      guiWindows(): Promise<Array<{pid: number; app: string; title: string; process_start_ms: number}>>;
+      browserOpen(url: string): Promise<any>;
+      guiWindows(): Promise<Array<{pid?: number; app: string; title: string; process_start_ms?: number; session_id?: string; page_url?: string}>>;
       guiWorkflowRequest(payload: unknown): Promise<any>;
       voiceTTSStart(payload: unknown, token: string): Promise<string>;
       voiceTTSNext(token: string): Promise<any>;

@@ -1,4 +1,5 @@
-import { executeGUIWorkflow } from "./gui-workflow";
+import { runBrowserStep } from "./browser-runtime";
+import { executeGUIWorkflow, runUIAStep } from "./gui-workflow";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, stat, open, access } from "node:fs/promises";
 import os from "node:os";
@@ -252,7 +253,7 @@ export async function executeDeviceAction(event: DeviceCommandEvent, allowed: ()
         if (event.payload.capability !== "device.commands.execute" || event.payload.risk_level !== "P3") {
           throw new Error("GUI workflow requires the approved governed command capability.");
         }
-        return await executeGUIWorkflow(event.payload.payload, allowed, undefined, Date.now,
+        return await executeGUIWorkflow(event.payload.payload, allowed, (step,active,deadline)=>step.app==="browser"?runBrowserStep(step,active,deadline):runUIAStep(step,active,deadline), Date.now,
           Math.max(0, new Date(event.payload.expires_at).getTime() - Date.now()), authorizeGUI);
       case "app.launch":
         return await executeAppLaunch(event.payload.payload);
@@ -281,4 +282,5 @@ export async function executeDeviceAction(event: DeviceCommandEvent, allowed: ()
     };
   }
 }
+
 

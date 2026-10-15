@@ -12,6 +12,10 @@ def validate_gui_plan(payload: dict) -> set[str]:
         raise ValueError("GUI plan requires 1-20 scoped steps")
     capabilities = {"device.commands.execute"}
     for step in steps:
+        if isinstance(step, dict) and step.get("app") == "browser":
+            from app.services.browser_workflow import validate_browser_step
+            capabilities.update(validate_browser_step(step))
+            continue
         if not isinstance(step, dict) or set(step) - {"app", "pid", "process_start_ms", "window_title", "operation", "automation_id", "control_type", "text"}:
             raise ValueError("Invalid GUI step")
         if (step.get("app") not in {"notepad", "calculator", "paint", "explorer", "word", "excel", "powerpoint", "edge", "chrome"} or
