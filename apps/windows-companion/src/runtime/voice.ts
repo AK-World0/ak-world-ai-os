@@ -47,7 +47,7 @@ export async function deviceVoiceRequest(
       message = raw;
     }
 
-    throw new Error(`Voice request ${response.status}: ${message}`);
+    throw Object.assign(new Error(`Voice request ${response.status}: ${message}`), { status: response.status });
   }
   return data;
 }

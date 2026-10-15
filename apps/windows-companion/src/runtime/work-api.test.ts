@@ -35,3 +35,17 @@ test('record-only requests never start a worker lease',async()=>{
   const calls:string[]=[];const client=new CompanionWorkClient(async()=>({key:'owner',send:async req=>{calls.push(req.route);return {plans:[]};}}));
   await client.request('list-plans');await client.heartbeat();await client.stop();assert.deepEqual(calls,['workforce/plans']);
 });
+
+test('expired lease is discarded without retrying old work; next explicit request starts fresh',async()=>{
+  const ids:string[]=[];let renewals=0;
+  const client=new CompanionWorkClient(async()=>({key:'owner',send:async req=>{
+    if(req.route.endsWith('/start'))ids.push((req.body as {session_id:string}).session_id);
+    if(req.route.endsWith('/renew')){renewals++;throw Object.assign(Error('expired'),{status:409});}
+    return {active:true};
+  }}));
+  await client.request('submit-plan',{objective:'First owner request'});
+  await client.heartbeat();await client.heartbeat();
+  assert.equal(renewals,1);assert.equal(ids.length,1);assert.equal(client.status.status,'revoked');
+  await client.request('submit-plan',{objective:'New explicit request'});
+  assert.equal(ids.length,2);assert.notEqual(ids[0],ids[1]);
+});

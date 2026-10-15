@@ -66,8 +66,15 @@ export class CompanionWorkClient {
     try{
       await active.started;if(this.active!==active)return;
       await active.context.send({route:'workforce/session/renew',method:'POST',body:{session_id:active.id}});
-    }catch{
-      if(this.active===active)this.update({status:'unconfirmed',message:'Backend work lease could not renew; new worker phases will expire.'});
+    }catch(error){
+      if(this.active!==active)return;
+      const status=(error as {status?:number})?.status;
+      if(status===409||status===401||status===403){
+        this.active=null;this.epoch++;
+        this.update({status:'revoked',message:'Backend work session expired or authorization was revoked. Previous work will not resume automatically.'});
+      }else{
+        this.update({status:'unconfirmed',message:'Backend work lease could not renew; new worker phases will expire.'});
+      }
     }
   }
 }
