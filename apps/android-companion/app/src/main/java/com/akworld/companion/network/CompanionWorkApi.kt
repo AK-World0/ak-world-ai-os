@@ -57,7 +57,23 @@ class CompanionWorkApi {
     fun voiceTransport(identity: StoredIdentity, secret: String): VoiceWorkTransport = object : VoiceWorkTransport {
         private fun payload(value: VoicePlanRequest) = JSONObject().put("objective", value.objective)
             .put("reviews", JSONArray(value.reviews)).put("idempotency_key", value.key)
-        private fun receipt(value: JSONObject) = VoicePlanReceipt(value.getString("id"), value.getString("status"), value.optString("source") == "verified_tenant_database")
+        private fun receipt(value: JSONObject): VoicePlanReceipt {
+            val parts = mutableListOf<String>()
+            val steps = value.optJSONArray("steps")
+            val counters = setOf("projects", "tasks", "pending_approvals", "active_jobs", "leads", "accounts", "opportunities", "followups", "conversations", "brain_sources")
+            if (steps != null) for (i in 0 until minOf(steps.length(), 5)) {
+                val step = steps.optJSONObject(i) ?: continue
+                if (step.optString("status") != "completed") continue
+                val evidence = step.optJSONObject("evidence")
+                val counts = counters.mapNotNull { name ->
+                    val n = evidence?.opt(name)
+                    if ((n is Int || n is Long) && (n as Number).toLong() >= 0) "${(n as Number).toLong()} $name" else null
+                }.take(3)
+                val mode = if (step.optString("execution_mode") == "provider_analysis" && step.optBoolean("provider_execution") && step.optBoolean("quality_passed")) "Provider analysis" else "Database evidence"
+                parts.add(mode + if (counts.isNotEmpty()) ": " + counts.joinToString(", ") else " verified")
+            }
+            return VoicePlanReceipt(value.getString("id"), value.getString("status"), value.optString("source") == "verified_tenant_database", parts.joinToString("; ").take(1000))
+        }
         private fun control(action: String, session: String, active: Boolean) {
             val data = request(identity, secret, "workforce/session/$action", JSONObject().put("session_id", id(session)))
             check(data.optString("session_id") == session && data.optBoolean("active") == active) { "Work session response unconfirmed" }

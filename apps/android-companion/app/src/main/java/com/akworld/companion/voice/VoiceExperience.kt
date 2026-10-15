@@ -209,7 +209,7 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                 if (System.currentTimeMillis() >= conversationActiveUntil && !addressed) continue
                 conversationActiveUntil = System.currentTimeMillis() + 15000L
                 // Keep the previous language on short confirmations.
-                if (VoiceWorkCoordinator.normalize(text) !in setOf("haan", "han", "yes", "confirm", "cancel", "ہاں", "हाँ")) preferredLanguage = inferLanguage(text, preferredLanguage)
+                if (VoiceWorkCoordinator.commandWords(text, listOf(wakeName, assistantName)) !in setOf("haan", "han", "haan confirm karo", "yes", "confirm", "confirm karo", "cancel", "cancel karo", "ہاں", "हाँ")) preferredLanguage = inferLanguage(text, preferredLanguage)
                 val local = withContext(Dispatchers.IO) { coordinator.handle(text, listOf(wakeName, assistantName)) }
                 if (!valid()) break
                 if (local != null) {
@@ -344,7 +344,7 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { stopVoiceWork() }) { Text("Stop voice and work") }
-                Button(enabled = foreground, onClick = { voiceEpoch++; voiceEnabled = true; error = "" }) { Text("Resume voice") }
+                Button(enabled = foreground && (!voiceEnabled || state == VoiceVisualState.ERROR), onClick = { stopVoiceWork(); voiceEnabled = true; error = "" }) { Text("Resume voice · new session") }
             }
             Text(workStatus, color = Color(0xFF9BB0C8), modifier = Modifier.fillMaxWidth())
             Text("Project/sales review bolein, specialist preview sunein, phir haan confirm ya cancel kahein. Work status se actual result poochhein. Background mein voice work rukta hai; resume manual hai.", color = Color(0xFF9BB0C8), style = MaterialTheme.typography.bodySmall)

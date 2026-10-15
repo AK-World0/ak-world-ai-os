@@ -5,7 +5,7 @@ import java.util.UUID
 
 data class VoicePlanRequest(val objective: String, val reviews: List<String>, val key: String)
 data class VoicePlanPreview(val agents: List<String>, val verified: Boolean)
-data class VoicePlanReceipt(val id: String, val status: String, val verified: Boolean)
+data class VoicePlanReceipt(val id: String, val status: String, val verified: Boolean, val summary: String = "")
 data class WorkVoiceReply(val text: String, val stopVoice: Boolean = false)
 data class WorkStopTicket(val session: String, val epoch: Long)
 class VoiceWorkHttpError(val status: Int, message: String) : IllegalStateException(message)
@@ -30,7 +30,13 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
     private val tracked = linkedSetOf<String>()
     @Volatile var status: String = "No voice work requested."
         private set
-    fun resume() = synchronized(lock) { paused = false }
+    fun resume() = synchronized(lock) {
+        if (paused) {
+            epoch++; paused = false
+            val warning = if (status.contains("unconfirmed") || status.contains("pending")) status else "Earlier work will not resume automatically."
+            status = "Ready for a new owner request. $warning"
+        }
+    }
     private fun current(generation: Long) = synchronized(lock) { epoch == generation && !paused }
     fun revoke(): WorkStopTicket? = synchronized(lock) {
         if (paused && session == null) return@synchronized null
@@ -66,16 +72,20 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
         val generation: Long; val ids: List<String>
         synchronized(lock) { if (paused) return null; generation = epoch; ids = tracked.toList() }
         if (ids.isEmpty()) return null
-        val records = ids.map { id -> api.read(id).also { require(it.verified && it.id == id && it.status in PLAN_STATUSES) { "Unverified plan result" } } }
+        val records = try {
+            ids.map { id -> api.read(id).also { require(it.verified && it.id == id && it.status in PLAN_STATUSES) { "Unverified plan result" } } }
+        } catch (error: Exception) {
+            synchronized(lock) { if (epoch == generation && !paused) status = "Saved work status is currently unconfirmed. Refresh before assuming completion." }
+            throw error
+        }
         synchronized(lock) {
             if (epoch != generation || paused) return null
-            status = records.joinToString("\n") { "Plan ${it.id.take(8)}: ${it.status}." }
+            status = records.joinToString("\n") { "Plan ${it.id.take(8)}: ${it.status}." + if (it.status == "completed" && it.summary.isNotBlank()) " ${it.summary.take(1000)}" else "" }
             return status
         }
     }
     fun handle(text: String, wakeNames: List<String> = emptyList()): WorkVoiceReply? {
-        var words = normalize(text).removePrefix("hey ")
-        for (name in wakeNames.map(::normalize).filter { it.length >= 2 }) if (words.startsWith("$name ")) { words = words.removePrefix("$name "); break }
+        val words = commandWords(text, wakeNames)
         if (words in setOf("stop work", "stop all work", "emergency stop", "ruk jao", "kaam roko", "رک جاؤ", "کام روکو", "रुक जाओ")) {
             val ticket = revoke(); if (ticket != null) confirmStop(ticket)
             return WorkVoiceReply(status, stopVoice = true)
@@ -138,6 +148,11 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
     }
     companion object {
         val PLAN_STATUSES = setOf("queued", "running", "partial", "cancelling", "completed", "failed", "cancelled")
+        fun commandWords(text: String, wakeNames: List<String>): String {
+            var words = normalize(text).removePrefix("hey ")
+            for (name in wakeNames.map(::normalize).filter { it.length >= 2 }) if (words.startsWith("$name ")) { words = words.removePrefix("$name "); break }
+            return words
+        }
         fun normalize(value: String) = Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(java.util.Locale.ROOT)
             .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ").replace(Regex("\\s+"), " ").trim()
         fun reviewProfiles(words: String): List<String> {

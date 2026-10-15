@@ -90,4 +90,17 @@ class VoiceWorkCoordinatorTest {
         assertEquals(listOf("operations"), VoiceWorkCoordinator.reviewProfiles(VoiceWorkCoordinator.normalize("प्रोजेक्ट रिपोर्ट")))
         assertEquals(listOf("sales_crm"), VoiceWorkCoordinator.reviewProfiles(VoiceWorkCoordinator.normalize("سیلز رپورٹ")))
     }
+    @Test fun lateStopConfirmationCannotOverwriteNewSession() {
+        val api = Transport(); val work = VoiceWorkCoordinator(api)
+        work.handle("project review karo"); work.handle("haan"); val old = work.revoke()!!
+        work.resume(); work.handle("sales report do"); work.handle("haan")
+        val status = work.status; work.confirmStop(old); assertEquals(status, work.status)
+    }
+    @Test fun wrongOrMissingPlanEvidenceStaysUnconfirmed() {
+        val api = object : Transport() { override fun read(id: String) = VoicePlanReceipt("different-plan", "completed", true) }
+        val work = VoiceWorkCoordinator(api); work.handle("project review karo"); work.handle("haan")
+        try { work.poll(); fail("Wrong plan must be rejected") } catch (_: IllegalArgumentException) { }
+        assertTrue(work.status.contains("unconfirmed")); assertFalse(work.status.contains("confirmed complete"))
+    }
+
 }
