@@ -26,7 +26,10 @@ of silently substituting a 30-minute default for an unrecognized duration.
 - Unchanged backend at `0517a47c2f00ef5f98e3fd490d6b9903d401c520`: 670 tests passed; PostgreSQL migration/head check passed.
 - That commit's combined engineering run: https://github.com/AK-World0/ak-world-ai-os/actions/runs/38777919218 — SUCCESS.
 - Local updated renderer regression: 48 tests passed. Windows runtime: 21 passed, one Windows-only parser test skipped on Linux. TypeScript noEmit passed.
-- Fresh Windows Electron/VRM CI for this voice-wiring repair must be recorded separately after push.
+- Code commit `2078a9bffcd3c7745734af4f71f82d377e5ca906`: Windows job `116583255247` SUCCESS in run https://github.com/AK-World0/ak-world-ai-os/actions/runs/38781695836 .
+- Actual Windows runner: 22 runtime tests and 48 renderer tests passed with zero failures. Greeting, spoken reminder retry and specialist confirmation integration tests are included.
+- Real Electron checks: `AK_VOICE_WAKE_GATE_SMOKE=PASS`, `AK_PCM_WORKLET_CSP_SMOKE=PASS`, `AK_AVATAR_SMOKE=PASS`, `AK_RUNTIME_SMOKE=PASS`.
+- The backend and Android source trees are unchanged from the previously successful full 670-test combined baseline. The new redundant full combined run was still running when this Windows result was recorded; no new whole-run success is inferred.
 
 ## Deployment boundary
 No default/shared worker may execute the new jobs. Use the matching companion-only worker
