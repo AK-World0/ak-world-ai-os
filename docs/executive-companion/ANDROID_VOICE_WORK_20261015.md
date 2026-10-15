@@ -29,3 +29,21 @@ microphone/background/network acceptance remain distinct verification gates.
 
 No deployment, production data changes, specialist/provider activation or installer/APK
 publication was performed by this source change.
+
+## Verified engineering evidence (2026-10-15)
+
+Android source checkpoint: `0aab4fa30e30406e7472bce1c1c2669bb276be1b`.
+- Android quality run 38787642925: successful; actual JUnit evidence reports
+  12 coordinator tests, zero errors, failures or skips; debug build successful.
+- Combined run 38787642895, Android job 116604057182: successful unit tests,
+  debug APK and unsigned release APK compilation. This is not a signed update release.
+- Five local API plan tests passed, including paired Android preview, duplicate-safe
+  dispatch, actual status and Stop/worker cancellation.
+- The same combined run found a Windows browser Stop cleanup race. A separate
+  targeted fix and deterministic regression are committed in `55258ec15d0ced9af74d3ac0d31e8683d505ef93`;
+  its fresh combined run is 38789088066. Do not describe the earlier combined run
+  as successful.
+
+Remaining release gates: isolated matching API/worker staging deployment, existing-signer
+APK packaging, and real paired Android/Windows acceptance including microphone, background,
+network loss, spoken confirmations, actual result evidence and Stop. No physical PASS is claimed.
