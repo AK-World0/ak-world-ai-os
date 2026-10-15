@@ -31,3 +31,4 @@ Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedde
 2026-10-15: final office-renderer regression verifies the real saved agent-name field with a populated roster; rebuild the consolidated 0.5.14 candidate from this exact commit.
 
 2026-10-15: v0.5.15 adds references 20–21, private live voice/work events and bounded verified internal-report follow-up; queue/progress alone never signals completion, Stop/offline drops late watches. Single consolidated private engineering candidate; full specialist/broad GUI and physical acceptance remain open.
+2026-10-15: consolidated v0.5.15 final code also guards report synthesis against a newer owner turn; require the installer from this trigger commit, not an earlier same-version draft.
