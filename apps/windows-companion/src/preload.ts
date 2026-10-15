@@ -4,6 +4,7 @@ type Unsubscribe = () => void;
 
 contextBridge.exposeInMainWorld("akCompanion", {
   getSnapshot: () => ipcRenderer.invoke("companion:get-snapshot"),
+  setConnection: (target: string) => ipcRenderer.invoke("companion:set-connection", target),
   claimPairing: (pairingToken: string) =>
     ipcRenderer.invoke("companion:claim-pairing", pairingToken),
   disconnect: () => ipcRenderer.invoke("companion:disconnect"),
@@ -79,4 +80,5 @@ contextBridge.exposeInMainWorld("akCompanion", {
     return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });
+
 

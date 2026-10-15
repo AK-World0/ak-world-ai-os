@@ -22,6 +22,7 @@ import { claimPairing } from "./runtime/api";
 import { executeLocalOwnerAction } from "./runtime/actions";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
+import { identityForConnectionTarget, requireConnectionHealth } from "./runtime/connection-target";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
 import { CommandExecutionGate } from "./runtime/execution-gate";
@@ -93,6 +94,7 @@ let tray: Tray | null = null;
 let identityStore: IdentityStore;
 let identity: StoredIdentity;
 let realtime: RealtimeClient | null = null;
+let connectionChangePending = false;
 const executionGate = new CommandExecutionGate();
 let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
@@ -770,14 +772,14 @@ async function runSmokeCheck(): Promise<void> {
   const newDashboard = await mainWindow.webContents.executeJavaScript(
     'window.__akDashboardAgentSmoke("ak_bot_blue")', true,
   ) as Record<string, unknown>;
-  if (newDashboard?.designVisible !== true || newDashboard?.ownerPreviewIsIllustration !== true ||
+  if (newDashboard?.designVisible !== true || newDashboard?.previewLoaded !== true || newDashboard?.ownerPreviewIsIllustration !== true ||
       newDashboard?.rejectedMannequinBundled !== false) {
     throw new Error(`Enterprise dashboard visual smoke failed: ${JSON.stringify(newDashboard)}`);
   }
   const humanGate = await mainWindow.webContents.executeJavaScript(
     'window.__akDashboardAgentSmoke("human_female")', true,
   ) as Record<string, unknown>;
-  if (humanGate?.rejectedMannequinBundled !== false) throw new Error("Rejected starter human fallback is not gated.");
+  if (humanGate?.rejectedMannequinBundled !== false || humanGate?.previewLoaded !== true) throw new Error("Rejected starter human fallback is not gated.");
   console.log("AK_ENTERPRISE_DASHBOARD_REDESIGN=PASS");
   console.log("AK_REJECTED_MANNEQUIN_ASSET_REMOVED=PASS");
 
@@ -827,7 +829,7 @@ async function runSmokeCheck(): Promise<void> {
       `window.__akAvatarSmokeHuman("${gender}")`, true,
     ) as Record<string, unknown>;
     if (humanResult?.loaded !== true || humanResult?.vrm !== true ||
-        humanResult?.inView !== true || Number(humanResult?.bones || 0) < 10 ||
+        humanResult?.inView !== true || humanResult?.allScalesFullyVisible !== true || Number(humanResult?.bones || 0) < 10 ||
         Number(humanResult?.texturedMaterials || 0) < 1 ||
         Number(humanResult?.skinnedMeshes || 0) < 1 ||
         Number(humanResult?.phoneticMouthWeight || 0) < 0.8) {
@@ -852,6 +854,40 @@ app.whenReady().then(async () => {
     executionGate.setStopped(initialLocalSettings.emergency_stop);
 
     ipcMain.handle("companion:get-snapshot", () => snapshot());
+    ipcMain.handle("companion:set-connection", async (_event, target: unknown) => {
+      if (connectionChangePending) throw new Error("Connection check already running.");
+      if (!isPaired()) throw new Error("Keep the existing pairing before changing connection.");
+      if (currentLocalSettings.agent_enabled) throw new Error("Take the companion offline before changing connection.");
+      const previous = identity;
+      const next = identityForConnectionTarget(previous, target);
+      connectionChangePending = true;
+      try {
+        // This first request carries no device credentials and never follows redirects.
+        const response = await fetch(`${next.apiBaseUrl}/health/ready`, {
+          redirect: "error", signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error("Selected server is unavailable. Existing connection preserved.");
+        const health = await response.json() as { status?: string };
+        requireConnectionHealth(target, health.status, response.headers.get("x-ak-companion-candidate"));
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Existing secure credential is unavailable. Pairing preserved.");
+        await deviceVoiceRequest(next, secret, "profile", "GET");
+        if (identity !== previous || currentLocalSettings.agent_enabled) {
+          throw new Error("Device state changed during verification. Existing connection preserved.");
+        }
+        // Only the endpoint changes; never rewrite, clear or export the encrypted secret.
+        await identityStore.saveIdentity(next);
+        voiceRequests.cancelAll(); streamingVoice.cancelAll(); streamingTTS.cancelAll();
+        realtime?.stop();
+        identity = next;
+        await startRealtime();
+        publishSnapshot();
+        return snapshot();
+      } catch {
+        throw new Error("Connection could not be verified. Check server readiness and device permissions; pairing was retained.");
+      } finally { connectionChangePending = false; }
+    });
+
 
     ipcMain.handle("companion:claim-pairing", async (_event, token: unknown) => {
       if (typeof token !== "string" || token.trim().length < 20) {
@@ -1255,4 +1291,5 @@ app.on("will-quit", () => {
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 });
+
 

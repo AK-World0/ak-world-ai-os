@@ -54,6 +54,7 @@
       <div id="global-message" class="message hidden"></div>
 
       <section class="panel-page active" data-page="overview">
+        <p class="usage-guide">Yahan har card apni setting kholta hai: Natural voice → Voice, Specialist agents → Agents & Work, Privacy → mic aur Stop controls. Desktop companion sirf Make Live se aaye ga.</p>
         <section class="os-banner" aria-label="Executive Operating System">
           <div class="os-banner-copy">
             <span class="os-eyebrow"><span class="os-pulse"></span> AK WORLD / EXECUTIVE OS</span>
@@ -106,6 +107,8 @@
       </section>
 
       <section class="panel-page" data-page="avatars">
+        <article class="card avatar-preview-card"><div><p class="eyebrow">SELECTED CHARACTER · LIVE 3D PREVIEW</p><h3>Your desktop companion</h3><p>Select a character below to inspect its actual rigged model here. This preview does not activate the desktop companion.</p></div><canvas id="dashboard-agent-canvas" aria-label="Selected companion 3D preview"></canvas></article>
+
         <div class="section-intro"><div><p class="eyebrow">COMPANION SELECT</p><h2>Choose who works beside you</h2><p>Choose Female, Male or Robot. Licensed CC0 textured female/male VRoid models are bundled for a working animated visual. Imported high-fidelity models can replace them.</p></div><div class="purpose-card"><strong>Single presence</strong><p>The selected companion previews inside the dashboard. When the dashboard is minimized or hidden, that same identity moves to the desktop.</p></div></div>
         <article class="card">
           <div class="card-head"><div><h3>Character selection</h3><p>Female and Male include licensed CC0 animated VRoid 3D presets. You can still import a higher-fidelity approved VRM/GLB. No mannequin is used.</p></div><button id="import-avatar" class="button ghost">Import custom robot</button></div>
@@ -121,6 +124,7 @@
       </section>
 
       <section class="panel-page" data-page="voice">
+        <p class="usage-guide">Pehle Check voice connection karein, phir Test speaking voice. Male/female aur speaking pace save hotay hain. Make Live ke baad wake name keh kar baat karein; button test pass hona hands-free test ka badal nahi.</p>
         <div class="section-intro"><div><p class="eyebrow">VOICE & LANGUAGE</p><h2>Control how the companion listens and speaks</h2><p>Speech capture starts only while the agent is live. The wake name gates normal conversation before a command is sent for processing.</p></div><div class="purpose-card"><strong>Voice path</strong><p>Microphone → Google Cloud speech-to-text → wake check → Executive Brain → Google Cloud speech reply. Low-quality Windows/browser speech is not used as the normal fallback.</p></div></div>
         <article class="card form-card">
           <div class="form-grid three-even">
@@ -135,6 +139,7 @@
       </section>
 
       <section class="panel-page" data-page="role">
+        <p class="usage-guide">Role jawab aur work routing ka focus tay karta hai: AI CEO company planning ke liye, Work rozmarra kaam ke liye. Role dene se nayi permission ya specialist khud nahi banta.</p>
         <div class="section-intro"><div><p class="eyebrow">ROLE & PERSONALITY</p><h2>Define how the agent should behave</h2><p>The role tells the Executive Brain what kind of help to prioritize. Personality controls communication style, not permissions.</p></div><div class="purpose-card"><strong>Recommended</strong><p>AI CEO + Adaptive works well for owner-side business coordination. Sensitive actions still require governance.</p></div></div>
         <article class="card form-card"><div class="form-grid three-even">
           <label>Primary role<select id="agent-role"><option value="ai_ceo">AI CEO</option><option value="executive_pa">Executive PA</option><option value="work_assistant">Work Assistant</option><option value="sales">Sales Agent</option><option value="customer_service">Customer Service</option><option value="research">Research</option><option value="entertainment">Entertainment</option><option value="custom">Custom</option></select></label>
@@ -145,7 +150,7 @@
       </section>
 
       <section class="panel-page" data-page="proactive">
-        <div class="section-intro"><div><p class="eyebrow">PROACTIVE ASSISTANCE</p><h2>Decide when the companion may speak first</h2><p>Unsolicited speaking is disabled while wake-first behavior is under physical acceptance. Important notifications remain visible.</p></div><div class="purpose-card"><strong>Useful, not noisy</strong><p>The agent should surface meaningful meetings, messages, jobs and approvals—not random chatter.</p></div></div>
+        <div class="section-intro"><div><p class="eyebrow">PROACTIVE ASSISTANCE</p><h2>Decide when the companion may speak first</h2><p>Choose optional startup briefings and important notification speech below. Quiet hours and privacy settings always apply.</p></div><div class="purpose-card"><strong>Useful, not noisy</strong><p>The agent should surface meaningful meetings, messages, jobs and approvals—not random chatter.</p></div></div>
         <article class="card"><div class="toggle-grid">
           <label class="toggle-row"><span><strong>Startup briefing</strong><small>Greet the owner and summarize useful work context once per day.</small></span><input id="startup-briefing" type="checkbox" /></label>
           <label class="toggle-row"><span><strong>Speak important notifications</strong><small>Opt in to speak important notification titles while idle. Quiet hours and microphone mute suppress speech.</small></span><input id="proactive-speech" type="checkbox" /></label>
@@ -154,21 +159,32 @@
       </section>
 
       <section class="panel-page" data-page="brain">
+        <p class="usage-guide">Company Brain on karne se permitted company sources reply mein use ho sakte hain. Documents Business OS mein add/manage hotay hain; yeh switch nayi company memory khud upload nahi karta.</p>
         <div class="section-intro"><div><p class="eyebrow">BRAIN & MEMORY</p><h2>Connect business context without rebuilding it</h2><p>The companion uses the existing Company Brain for approved business context and continuity.</p></div><div class="purpose-card"><strong>Memory rule</strong><p>Remember useful owner and company context; never invent facts when memory is missing.</p></div></div>
         <article class="card"><label class="toggle-row"><span><strong>Use Company Brain</strong><small>Allow the agent to use existing company knowledge when answering and briefing.</small></span><input id="company-brain" type="checkbox" /></label><div class="info-grid"><div><span>Context</span><strong>Company Brain</strong></div><div><span>Continuity</span><strong>Conversation memory</strong></div><div><span>Safety</span><strong>Tenant scoped</strong></div></div></article>
       </section>
 
       <section class="panel-page" data-page="workforce">
+        <p class="usage-guide">Yahan registered specialists aur asli jobs dikhte hain. Run system snapshot ek internal read-only report job hai; external app action nahi. Working animation sirf matching running job par chalegi.</p>
         <div class="section-intro"><div><p class="eyebrow">AGENTS & WORK</p><h2>One owner-facing companion, many specialist workers</h2><p>This is the control layer for future Facebook, Instagram, traffic, research, sales and operations agents.</p></div><div class="purpose-card"><strong>Owner experience</strong><p>You ask one companion for a result. It routes work to the correct specialist and reports back.</p></div></div>
         <article class="card"><div class="card-head"><div><h3>Verified work activity</h3><p>Live jobs from the paired AK World Business OS. A specialist is not called active without a real assigned job.</p></div><button type="button" id="refresh-workforce" class="button ghost">Refresh work</button></div><div class="test-row"><button type="button" id="run-system-snapshot" class="button primary">Run system snapshot</button><button type="button" id="run-evidence-review" class="button ghost">Review operations evidence</button></div><p id="workforce-request-feedback" class="hint" role="status" aria-live="polite">These are real internal Business OS jobs. No external actions.</p><h3>Agent Town <small class="town-source">Live database view · no simulated assignments</small></h3><div id="agent-town" class="agent-town" aria-label="Verified specialists at their desks"></div><h3>Verified specialists</h3><p id="verified-agent-status" aria-live="polite" class="hint">Agent roster is not loaded yet.</p><div id="verified-agent-list" class="agent-list" aria-label="Verified AI specialists"></div><h3>Reported jobs</h3><p id="workforce-status" role="status" aria-live="polite" class="hint">Pair this device to load real job status.</p><div id="workforce-jobs" class="agent-list" aria-label="Verified job activity"></div><p class="hint">Only authenticated Business OS records are displayed. Desk activity follows reported statuses; task assignments are never invented.</p></article>
       </section>
 
       <section class="panel-page" data-page="devices">
+        <article class="card connection-card"><h3>Backend connection</h3>
+          <p>Keep your existing paired identity while testing the new voice backend. Take the companion offline first.</p>
+          <p class="hint">Current server: <strong id="connection-address">Checking…</strong></p>
+          <div class="test-row"><label>Server<select id="connection-target"><option value="staging">Existing staging</option><option value="candidate">Voice acceptance candidate · port 8443</option></select></label>
+          <button id="apply-connection" type="button" class="button primary">Verify &amp; use connection</button></div>
+          <p id="connection-feedback" class="hint" role="status" aria-live="polite">Connection is checked before saving. Pairing and credentials are retained.</p>
+        </article>
+
         <div class="section-intro"><div><p class="eyebrow">DEVICES & CONTROLS</p><h2>Manage this Windows companion securely</h2><p>Pairing connects the desktop runtime to your tenant. Voice actions use a fixed safe allowlist for apps, folders and owner-requested clipboard actions.</p></div><div class="purpose-card"><strong>Pair once</strong><p>Do not reset pairing during normal updates. Existing secure device identity should survive app upgrades.</p></div></div>
         <article class="card"><div id="pairing-zone"><label>One-time pairing token<input id="pairing-token" type="password" autocomplete="off" /></label><button id="pair-button" class="button primary">Pair device</button></div><div class="toggle-grid"><label class="toggle-row"><span><strong>Start with Windows</strong><small>Launch the companion runtime when Windows starts.</small></span><input id="autostart" type="checkbox" /></label></div><button id="disconnect-button" class="button danger">Reset secure pairing</button></article>
       </section>
 
       <section class="panel-page" data-page="governance">
+        <p class="usage-guide">Permissions ka matlab hai kis kaam ki ijazat hai. GUI workflow ke liye pehle window inspect karein, steps banayein, phir approval request karein. Approval ke baghair sensitive action execute nahi hota.</p>
         <div class="section-intro"><div><p class="eyebrow">PERMISSIONS & APPROVALS</p><h2>Give the agent useful authority without losing control</h2><p>Read/write/execute actions remain scoped and auditable. High-risk business actions remain approval-gated.</p></div><div class="purpose-card"><strong>Local safe actions</strong><p>App/folder launch and owner-requested clipboard actions use fixed local policy. Arbitrary shell execution is not enabled.</p></div></div>
         <article class="card"><div class="card-head"><div><h3>Approved desktop workflow</h3><p>Build a scoped workflow across your open Notepad, Calculator and Paint windows. Review the steps before requesting approval.</p></div><button id="gui-find-windows" type="button" class="button ghost">Find open windows</button></div>
           <div class="form-grid"><label>Target window<select id="gui-window"><option value="">Find open windows first</option></select></label>
@@ -193,4 +209,5 @@
   <script type="module" src="./dashboard.js"></script>
 </body>
 </html>
+
 

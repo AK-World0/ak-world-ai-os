@@ -1193,12 +1193,18 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     const gender = presentation === "male" ? "male" : "female";
     await human.loadBundledHuman(gender);
     human.setMovement("normal");
+    let allScalesFullyVisible = true;
+    for (const scale of [20, 45, 100, 180]) {
+      human.setScale(scale);
+      await new Promise(resolve => setTimeout(resolve, 80));
+      allScalesFullyVisible = allScalesFullyVisible && human.diagnostics().fullyInView === true;
+    }
     human.setScale(65);
     setState("speaking");
     human.setSpeechLevel(0.63);
     human.setSpeechViseme({aa:0.95});
     await new Promise((resolve) => setTimeout(resolve, 650));
-    const result = human.diagnostics();
+    const result = {...human.diagnostics(), allScalesFullyVisible};
     human.setSpeechLevel(0);
     human.setSpeechViseme(null);
     return result;

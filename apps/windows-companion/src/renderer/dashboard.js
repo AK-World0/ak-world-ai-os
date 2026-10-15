@@ -1,3 +1,4 @@
+import { officeState } from "./office-state.mjs";
 import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
 import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
@@ -18,6 +19,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     : null;
   if (dashboardAgent) dashboardAgent.setPresentationMode("dashboard");
   let dashboardAgentKey = "";
+  let dashboardPreviewQueue = Promise.resolve();
 
   function selectedAvatarItem() {
     return avatarById(selectedAvatar);
@@ -37,7 +39,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
   async function selectedModelReady() { return selectedModelReadyFor(selectedAvatarItem()); }
 
-  async function refreshDashboardAgent() {
+  function refreshDashboardAgent() {
+    dashboardPreviewQueue = dashboardPreviewQueue.catch(() => {}).then(refreshDashboardAgentNow);
+    return dashboardPreviewQueue;
+  }
+
+  async function refreshDashboardAgentNow() {
     if (!dashboardAgent) return;
     const item = selectedAvatarItem();
 
@@ -157,6 +164,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     }
     pages.forEach((page) => page.classList.toggle("active", page.dataset.page === target));
     q("page-title").textContent = pageTitles[target] || "Executive Companion";
+    if (target === "avatars" && dashboardAgent) {
+      dashboardAgent.resize();
+      void refreshDashboardAgent();
+    }
   }
 
   navButtons.forEach((button) => button.addEventListener("click", () => nav(button.dataset.target)));
@@ -275,7 +286,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     button.className = "avatar-card character-select";
     button.dataset.avatarId = item.id;
     button.innerHTML = `
-      <span class="${robotClass(item)}"><i></i></span>
+      <span class="character-preview-label">${item.kind === "human" ? (item.presentation === "female" ? "Female · 3D" : "Male · 3D") : "Robot · 3D"}</span>
       <strong>${item.name}</strong>
       <small>${item.category} · ${item.outfit}</small>
       <em>${item.description || ""}</em>
@@ -436,6 +447,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function applySnapshot(value) {
     snapshot = value || {};
+    q("connection-address").textContent = snapshot.apiBaseUrl || "Not configured";
+    q("connection-target").value = String(snapshot.apiBaseUrl || "").includes(":8443/") ? "candidate" : "staging";
     const online = snapshot.status === "online";
     q("connection-dot").className = `status-dot ${online ? "online" : snapshot.status === "error" ? "error" : ""}`;
     q("connection-text").textContent = snapshot.paired ? `Device ${snapshot.status || "offline"}` : "Device not paired";
@@ -448,7 +461,20 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("make-live").disabled = snapshot.paired !== true;
   }
 
-  function renderAgentTown(agents) {
+  q("apply-connection").addEventListener("click", async () => {
+    const button = q("apply-connection"); button.disabled = true;
+    q("connection-feedback").textContent = "Checking selected server and existing device access…";
+    try {
+      applySnapshot(await window.akCompanion.setConnection(q("connection-target").value));
+      applyProfile(await window.akCompanion.voiceProfile());
+      await refreshVerifiedWorkforce();
+      q("connection-feedback").textContent = "Connection verified and saved. Existing pairing retained. Use Make Live when ready.";
+    } catch (error) {
+      q("connection-feedback").textContent = readableError(error);
+    } finally { button.disabled = false; }
+  });
+
+  function renderAgentTown(agents, jobs = []) {
     const room = q("agent-town");
     if (!room) return;
     room.replaceChildren();
@@ -459,24 +485,29 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       room.append(note);
       return;
     }
+    const lead = document.createElement("div"); lead.className = "town-lead";
+    lead.textContent = `${q("assistant-name").value || "Executive Companion"} · Owner-facing companion`;
+    room.append(lead);
     for (const agent of agents.slice(0, 24)) {
       const desk = document.createElement("div");
       desk.className = "town-desk";
-      const active = agent.active === true;
-      const reported = String(agent.status || "unknown").toLowerCase();
-      const working = active && ["working", "busy", "running", "executing"].includes(reported);
-      if (working) desk.classList.add("town-desk-working");
+      const state = officeState(agent, jobs);
+      desk.classList.add(`town-desk-${state.mode}`);
+      if (state.jobId) desk.dataset.jobId = state.jobId;
+      const furniture = document.createElement("span"); furniture.className = "town-furniture";
+      furniture.setAttribute("aria-hidden", "true"); desk.append(furniture);
       const person = document.createElement("div");
       person.className = "town-character";
       person.setAttribute("aria-hidden", "true");
       const initials = String(agent.name || "?").trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("").toUpperCase();
-      person.textContent = initials.slice(0, 2);
+      person.innerHTML = '<i class="office-head"></i><i class="office-body"></i><i class="office-arm left"></i><i class="office-arm right"></i><i class="office-leg left"></i><i class="office-leg right"></i>';
+      person.title = initials.slice(0, 2);
       const info = document.createElement("div");
       info.className = "town-desk-label";
       const name = document.createElement("strong");
       name.textContent = String(agent.name || "Unnamed specialist");
       const status = document.createElement("small");
-      status.textContent = active ? `Reported: ${reported.replaceAll("_", " ")}` : "Inactive";
+      status.textContent = state.label;
       info.append(name, status);
       desk.append(person, info);
       room.append(desk);
@@ -492,7 +523,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (description) description.textContent = data?.source === "verified_tenant_database"
       ? `${agents.length} agent record(s) verified in your workspace.`
       : "Live agent roster not available.";
-    renderAgentTown(agents);
+    renderAgentTown(agents, Array.isArray(data?.jobs) ? data.jobs : []);
     for (const agent of agents) {
       const row = document.createElement("div");
       row.className = "workforce-job";
@@ -523,7 +554,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     } catch (error) {
       if (label) label.textContent = "Verified agent roster unavailable: " + readableError(error);
       q("verified-agent-list")?.replaceChildren();
-      q("agent-town")?.replaceChildren();
+      const room = q("agent-town");
+      if (room) {
+        room.replaceChildren();
+        const note = document.createElement("p"); note.className = "town-unavailable";
+        note.textContent = "Office connection unavailable. Open Devices → Backend connection to verify the server, then Refresh work. No activity is being claimed.";
+        room.append(note);
+      }
       q("workforce-jobs")?.replaceChildren();
       if (q("workforce-status")) q("workforce-status").textContent = "Recent jobs could not be verified.";
     }
@@ -1063,7 +1100,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const isHuman = avatarId === "human_female" || avatarId === "human_male";
     const item = avatarById(avatarId);
     const approved = isHuman ? await selectedModelReadyFor(item) : true;
-    return { designVisible: visible, ownerPreviewIsIllustration: true, rejectedMannequinBundled: false,
+    selectedAvatar = item.id;
+    nav("avatars");
+    renderAvatarSelection();
+    await refreshDashboardAgent();
+    const preview = dashboardAgent?.diagnostics();
+
+    return { designVisible: visible, ownerPreviewIsIllustration: true, previewLoaded: preview?.loaded === true, rejectedMannequinBundled: false,
       approvedModelRequired: isHuman && !approved, transparentRobotVisualFallback: isHuman && !approved,
       voiceGender: item.voice_gender };
   };
@@ -1081,4 +1124,5 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     })
     .catch((error) => message(readableError(error), "error"));
 })();
+
 

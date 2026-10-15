@@ -1,3 +1,4 @@
+import { cameraDistanceForBounds } from "./avatar-framing.mjs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
@@ -44,8 +45,8 @@ const THEMES = {
 const REST_POSE = Object.freeze({
   leftShoulder: [0.0, 0.0, 0.05],
   rightShoulder: [0.0, 0.0, -0.05],
-  leftUpperArm: [0.06, 0.0, 1.12],
-  rightUpperArm: [0.06, 0.0, -1.12],
+  leftUpperArm: [0.06, 0.0, 1.35],
+  rightUpperArm: [0.06, 0.0, -1.35],
   leftLowerArm: [-0.10, 0.0, -0.10],
   rightLowerArm: [-0.10, 0.0, 0.10],
   leftHand: [0.0, 0.0, -0.03],
@@ -726,7 +727,8 @@ export class HumanAvatarRuntime {
       for (const material of list) {
         if (!material) continue;
         materials += 1;
-        material.side = THREE.DoubleSide;
+        // Keep authored face culling, including VRM outline materials.
+        // Forcing both sides can expose coincident interior/outline surfaces.
         if (material.map) {
           material.map.colorSpace = THREE.SRGBColorSpace;
           material.map.needsUpdate = true;
@@ -852,6 +854,12 @@ export class HumanAvatarRuntime {
     this.modelRoot.position.set(-center.x, targetY - center.y, -center.z);
     this.modelRoot.updateMatrixWorld(true);
     if (this.expressive) this.modelRoot.userData.akGroundY = this.modelRoot.position.y;
+    const framed = new THREE.Box3().setFromObject(this.modelRoot);
+    const extent = framed.getSize(new THREE.Vector3());
+    const distance = cameraDistanceForBounds(extent.x, extent.y, extent.z, this.camera.fov, this.camera.aspect);
+    this.camera.position.set(0, targetY, distance);
+    this.camera.lookAt(0, targetY, 0);
+    this.camera.updateMatrixWorld(true);
   }
 
   setPresentationMode(mode) {
@@ -941,6 +949,14 @@ export class HumanAvatarRuntime {
     set("spine", breathe, 0, sway * 0.18);
     set("chest", breathe * 0.8, sway * 0.15, -sway * 0.22);
     set("head", -this.lookY * 0.025, this.lookX * 0.035 + sway * 0.18, sway * 0.08);
+    if (this.state === "idle" || this.state === "attentive" || this.state === "listening") {
+      const shift = Math.sin(t * 0.65) * 0.035;
+      set("leftUpperArm", 0, shift * 0.3, shift);
+      set("rightUpperArm", 0, -shift * 0.3, -shift);
+      set("leftLowerArm", shift * 0.5, 0, 0);
+      set("rightLowerArm", -shift * 0.5, 0, 0);
+      set("head", -this.lookY * 0.025 + Math.sin(t * 0.9) * 0.012, this.lookX * 0.035 + sway * 0.3, sway * 0.12);
+    }
     if (this.state === "speaking") {
       const beat = 0.12 + gesture * 0.06;
       set("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
@@ -1128,6 +1144,7 @@ export class HumanAvatarRuntime {
 
   diagnostics() {
     let inView = false;
+    let fullyInView = false;
     let boundsHeight = 0;
     let boundsWidth = 0;
     if (this.modelRoot) {
@@ -1144,6 +1161,9 @@ export class HumanAvatarRuntime {
       );
       const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix);
       inView = frustum.intersectsBox(box);
+      fullyInView = [box.min.x, box.max.x].every(x =>
+        [box.min.y, box.max.y].every(y => [box.min.z, box.max.z].every(z =>
+          frustum.containsPoint(new THREE.Vector3(x, y, z)))));
     }
 
     return {
@@ -1157,6 +1177,7 @@ export class HumanAvatarRuntime {
       relaxedPose: this.robot || this.expressive ? true : Boolean(this.modelRoot),
       presentationMode: this.presentationMode,
       inView,
+      fullyInView,
       boundsHeight,
       boundsWidth,
     };
@@ -1168,6 +1189,7 @@ export class HumanAvatarRuntime {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.applyScale();
   }
 
   animate() {
@@ -1195,4 +1217,5 @@ export class HumanAvatarRuntime {
     });
   }
 }
+
 

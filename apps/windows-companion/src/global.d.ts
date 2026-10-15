@@ -4,6 +4,7 @@ declare global {
   interface Window {
     akCompanion: {
       getSnapshot(): Promise<unknown>;
+      setConnection(target: "staging" | "candidate"): Promise<any>;
       claimPairing(pairingToken: string): Promise<unknown>;
       disconnect(): Promise<unknown>;
       setAutostart(enabled: boolean): Promise<unknown>;
@@ -47,4 +48,5 @@ declare global {
     };
   }
 }
+
 

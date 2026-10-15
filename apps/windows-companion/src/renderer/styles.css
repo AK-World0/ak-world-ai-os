@@ -41,3 +41,39 @@
 .town-desk-label small{font-size:9px;color:#b4c7dd;overflow-wrap:anywhere}
 .workforce-result{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:9px;border-top:1px solid #dce6f6}
 .workforce-result span{border-radius:8px;padding:5px 7px;color:#1d527d;background:#eaf4ff;font-size:10px;text-transform:capitalize}
+
+
+/* Owner physical review: coordinated surfaces and a readable live office. */
+.workspace{background:linear-gradient(155deg,#eaf3ff 0%,#f0edfc 55%,#e6f3f6 100%)}
+.card,.os-network,.os-health-card,.os-agent-card,.os-metrics-card,.os-brief{background:linear-gradient(135deg,#f8fbff,#e3edff);border-color:#bed1ef;box-shadow:0 8px 25px #21458312}
+.purpose-card,.os-feature{background:linear-gradient(145deg,#dbeafe,#edf4ff);border-color:#b8cfee}
+.purpose-card:nth-child(2),.os-feature:nth-child(2){background:linear-gradient(145deg,#e4dcfa,#f0eafb);border-color:#cdbcea}
+.purpose-card:nth-child(3),.os-feature:nth-child(3){background:linear-gradient(145deg,#d4eef0,#eaf7f7);border-color:#acd4d8}
+.os-feature-grid{background:#d7e5fa;border-color:#b9ceed;padding:14px;gap:12px}
+.usage-guide{padding:13px 16px;background:#dceafa;border-left:4px solid #3b6ed0;border-radius:5px 13px 13px 5px;color:#29466f;font-size:12px;line-height:1.7;max-width:100%}
+.connection-card{border-top:3px solid #576cdc}.connection-card strong{overflow-wrap:anywhere}
+.avatar-preview-card{display:grid;grid-template-columns:minmax(180px,1fr) minmax(180px,260px);gap:16px;align-items:center;min-height:300px}
+#dashboard-agent-canvas{display:block;width:100%;height:300px;background:radial-gradient(ellipse at 50% 70%,#b4c9e9,#edf4ff 70%);border-radius:18px}
+.character-preview-label{display:grid;place-items:center;min-height:70px;border-radius:12px;background:linear-gradient(130deg,#bed7f4,#dcd1f4);color:#294a7b;font-size:17px;letter-spacing:.02em;font-weight:850}
+.character-select{background:linear-gradient(150deg,#edf5ff,#dfe9fc)}.character-select.selected{border-color:#527cda;box-shadow:0 0 0 2px #527cda33}
+.agent-town{min-height:270px;gap:18px;padding:24px;background:linear-gradient(165deg,#243b61,#142a48);border:5px solid #7591b4;border-bottom-width:12px;overflow:hidden}
+.town-lead{grid-column:1/-1;z-index:1;background:#d1e4fa;color:#173d68;border:2px solid #7da7d8;border-radius:12px;padding:12px 18px;text-align:center;font-size:13px;font-weight:800;box-shadow:0 7px 0 #0e1e3466}
+.town-desk{position:relative;min-height:180px;display:flex;flex-direction:column;justify-content:flex-end;padding:14px 10px;background:linear-gradient(#aec4dd22,#849dba33);border:1px solid #8ea8c566}
+.town-furniture{position:absolute;top:68px;left:50%;transform:translateX(-50%);width:100px;height:12px;background:#c59f77;border-radius:3px;box-shadow:-35px 25px 0 -3px #ae845f,35px 25px 0 -3px #ae845f}
+.town-furniture:before{content:"";position:absolute;bottom:12px;left:30px;width:36px;height:25px;background:#142740;border:3px solid #7d98ba;border-radius:3px}
+.town-furniture:after{content:"";position:absolute;left:45px;bottom:3px;width:10px;height:9px;background:#7d98ba}
+.town-character{position:absolute;top:25px;left:calc(50% - 15px);width:30px;height:48px;border:0;border-radius:0;background:none;box-shadow:none;display:block;z-index:2}
+.office-head{position:absolute;top:0;left:8px;width:15px;height:15px;background:#e2b492;border-radius:6px;border-top:4px solid #283448}
+.office-body{position:absolute;top:14px;left:6px;width:19px;height:22px;background:#79a9df;border-radius:5px 5px 2px 2px}
+.office-arm{position:absolute;top:17px;width:5px;height:21px;background:#79a9df;border-radius:3px;transform-origin:top}.office-arm.left{left:1px}.office-arm.right{right:-1px}
+.office-leg{position:absolute;top:34px;width:6px;height:16px;background:#182c48;border-radius:2px;transform-origin:top}.office-leg.left{left:7px}.office-leg.right{left:19px}
+.town-desk-label{position:relative;z-index:3;align-self:stretch;min-height:45px;background:#142943de;padding:7px;border-radius:7px;text-align:center}
+.town-desk-working .town-character{top:35px;box-shadow:none}.town-desk-working .office-leg{height:9px}.town-desk-working .office-arm{animation:office-type .7s ease-in-out infinite alternate}.town-desk-working .town-furniture:before{background:#79d9cf;box-shadow:0 0 12px #65d9c777}
+.town-desk-available .town-character{animation:office-stroll 9s ease-in-out infinite alternate}.town-desk-available .office-leg.left{animation:office-step .75s ease-in-out infinite alternate}.town-desk-available .office-leg.right{animation:office-step .75s ease-in-out infinite alternate-reverse}
+.town-desk-resting .town-character,.town-desk-inactive .town-character{opacity:.55}.town-desk-inactive .town-furniture:before{background:#243347}
+.town-unavailable{grid-column:1/-1;align-self:center;text-align:center;z-index:1;color:#e4edfb;font-size:13px;padding:20px;line-height:1.7}
+@keyframes office-type{from{transform:rotate(-30deg)}to{transform:rotate(-60deg)}}
+@keyframes office-stroll{0%,15%{transform:translateX(-34px)}85%,100%{transform:translateX(34px)}}
+@keyframes office-step{from{transform:rotate(-18deg)}to{transform:rotate(18deg)}}
+@media(prefers-reduced-motion:reduce){.town-character,.office-leg,.office-arm{animation:none!important}}
+@media(max-width:800px){.avatar-preview-card{grid-template-columns:1fr}.agent-town{grid-template-columns:repeat(2,minmax(0,1fr))}}
