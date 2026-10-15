@@ -64,3 +64,7 @@ Do not point a candidate worker at the shared production/staging database or sil
 Android build `38776481122` completed successfully (debug compile/unit tests only).
 At commit 3f04a30, combined run `38776846060` passed real Windows Electron/VRM smoke, speech tools and relay compatibility;
 full API regression and Android unsigned release were still running at this checkpoint. Those results do not cover later worker changes.
+
+The worker implementation ships inside the existing candidate API image as `app.companion_worker`;
+`apps/worker/companion.py` is only the repository entry-point wrapper. No Docker build-context change is required.
+Latest full local selected API regression: 28 passed, including provider/voice contracts and companion-only worker delivery.
