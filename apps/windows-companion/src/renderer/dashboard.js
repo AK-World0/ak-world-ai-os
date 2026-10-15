@@ -970,15 +970,22 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     "transcript-empty": "Google speech returned no phrase",
     "wake-matched": "Chosen wake name recognized",
     "wake-missed": "Speech ignored: wake name was not recognized",
-    "action-confirmed": "Windows action acknowledged successful spawn/result",
+    "action-confirmed": "Owner-requested local control acknowledged; full workflow completion is separate",
     "brain-request": "Executive Brain request sent",
     "response-filtered": "Internal-style response blocked before speaking",
     "request-failed": "Voice or reasoning request did not complete",
     "playback-failed": "Google speech playback did not complete",
+    "reply-ready": "Executive Brain response passed the output check",
+    "playback-started": "Speech audio playback started",
+    "job-queued": "Requested internal job receipt received; completion pending",
+    "job-completed": "Requested job completion verified from Business OS",
+    "job-unconfirmed": "Requested job failed, stopped or completion was not verified",
   });
+  let voiceDiagnosticsReading = false;
   async function refreshVoiceDiagnostics() {
     const output = q("voice-diagnostic-list");
-    if (!output) return;
+    if (!output || voiceDiagnosticsReading) return;
+    voiceDiagnosticsReading = true;
     try {
       const events = await window.akCompanion.voiceDiagnostics();
       output.replaceChildren();
@@ -993,7 +1000,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         output.appendChild(el);
       }
     } catch (error) { output.textContent = readableError(error); }
+    finally { voiceDiagnosticsReading = false; }
   }
+  setInterval(() => {
+    if (!document.hidden && document.querySelector('.panel-page[data-page="voice"]')?.classList.contains("active")) void refreshVoiceDiagnostics();
+  }, 2000);
   q("voice-diagnostic-refresh")?.addEventListener("click", () => void refreshVoiceDiagnostics());
 
   q("test-voice-api").addEventListener("click", async () => {

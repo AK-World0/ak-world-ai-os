@@ -1056,6 +1056,7 @@ app.whenReady().then(async () => {
       "mic-ready", "mic-failed", "speech-captured", "transcript-received",
       "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
       "brain-request", "response-filtered", "request-failed", "playback-failed",
+      "reply-ready", "playback-started", "job-queued", "job-completed", "job-unconfirmed",
     ]);
     const voiceDiagnosticHistory: { code: string; at: string }[] = [];
     ipcMain.handle("companion:voice-diagnostic-event", (event, code: unknown) => {

@@ -1,6 +1,6 @@
 # AK World Executive Companion — Reference Lock & Continuation Handoff
 **Locked:** 2026-10-09 | **Owner language:** Roman Urdu | **Status:** PRODUCT NOT YET ACCEPTED
-**Source of truth:** original `AK_WORLD_EXECUTIVE_COMPANION_MASTER_SPEC_20260925.md` plus these 19 user video references. This document ADDS the video benchmarks; it does not overwrite previously locked requirements.
+**Source of truth:** original `AK_WORLD_EXECUTIVE_COMPANION_MASTER_SPEC_20260925.md` plus the original 19 and two additional user video references (21 total). This document ADDS the video benchmarks; it does not overwrite previously locked requirements.
 
 ## Non-negotiable continuity
 - Any new ChatGPT session must read THIS document, the original locked master spec, and exact latest commit/CI status first. NEVER ask the owner to explain the 19 videos again. Never rebuild the architecture from zero just because the chat changed.
@@ -61,3 +61,10 @@ Quality gate: unit/integration/electron/smoke + real PC mic, live approved task 
 
 ## Scope/owner preferences
 Avoid repetitive one-by-one small audits and owner retests. Work in coherent engineering batches and only deliver a consolidated owner acceptance candidate after internal testing. Communicate plainly in Roman Urdu, report failures. Customer expectation is stronger than demo videos but quality needs evidence, licensing and hardware fit; never guarantee zero bugs or fake a finished installer.
+
+
+## Addendum — 21-reference set, 2026-10-15
+References 20 and 21 are now included. Read `REFERENCE_REVIEW_21_20261015.md` for media hashes, timestamped observations, review limitations and the consolidated gap matrix. Original semantic references 1–19 above stay unchanged.
+- #20: `Autonomous mode on 💀#viral #reels #aiassistant #eraaiagent #fyp.mp4` (79.36 s): real-time activity/transcription, team/automation/mobile controls, owner-requested project-check banter. “Already checked” is not execution evidence; autonomy stays permissioned and receipt-bound.
+- #21: `DecfTS1o3Ig.mp4` (72.23 s): milestone/birthday familiarity, digital cake and dramatic uninstall/memory deletion. Require considerate contextual personality and owner-approved memory/reminders; do not copy coercive behavior or autonomous deletion.
+All 21 media files are available for continuation. Do not request the original nineteen again. Earlier visual-only review limitations remain historical; newer local audio review has ASR uncertainty and must not be represented as a perfect spoken transcript.

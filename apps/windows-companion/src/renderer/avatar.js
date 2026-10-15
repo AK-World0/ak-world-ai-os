@@ -1,3 +1,4 @@
+import { WorkFollowupTracker, workFollowupText } from "./work-followup.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { streamPlayback } from "./streaming-playback.mjs";
 import { mouthTrack } from "./viseme-track.mjs";
@@ -18,6 +19,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   const human = new HumanAvatarRuntime(canvas, engineStatus);
   human.setPresentationMode("desktop");
 
+  const workFollowups = new WorkFollowupTracker();
   let snapshot = null;
   let profile = {
     assistant_name: "Executive Companion",
@@ -288,6 +290,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     }
     const isLive = localSettings.agent_enabled === true && localSettings.emergency_stop !== true;
     human.setScale(localSettings.avatar_scale || profile.avatar_scale || 70);
+    if (!isLive || localSettings.mic_muted) workFollowups.clear();
     if (!isLive) {
       greetedThisPresence = false;
       conversationActiveUntil = 0;
@@ -468,6 +471,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         playbackFrame = requestAnimationFrame(lipLoop);
       };
 
+      voiceDiagnostic("playback-started");
       speaking = true;
       currentAudio = audio;
       currentAudioFinish = finish;
@@ -748,7 +752,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
           idempotency_key: key,
         });
         if (!receipt?.id || !receipt?.status) throw new Error("No verified job receipt");
-        await confirm(`${owner}, aapki internal report ${receipt.status} hai. Result complete hone ke baad Agents aur Work dashboard mein nazar aayega.`);
+        if (!conversation.current(ticket) || !snapshot?.paired || !localSettings.agent_enabled || localSettings.emergency_stop || localSettings.mic_muted) return true;
+        const tracked = workFollowups.watch(receipt);
+        voiceDiagnostic("job-queued");
+        await confirm(`${owner}, aapki internal report ${receipt.status} hai. ${tracked ? "Is session mein verified result milne par bataunga; Stop ya offline se follow-up band ho jayega, worker cancel hona assume nahi hoga." : "Result Agents aur Work mein dekhein; session ki follow-up limit poori hai."}`);
       } catch {
         await confirm(`${owner}, report queue hona confirm nahi hua. Main ise complete nahi kahunga.`);
       }
@@ -879,6 +886,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
       busyGenerating = false;
 
+      voiceDiagnostic("reply-ready");
       await speakText(answer);
 
       if (!conversation.current(ticket) || !sessionValid()) return;
@@ -1157,6 +1165,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   }
 
   async function applySnapshot(next) {
+    if (snapshot && (snapshot.deviceId !== next?.deviceId || snapshot.tenantId !== next?.tenantId || snapshot.apiBaseUrl !== next?.apiBaseUrl)) workFollowups.clear();
     snapshot = next || {};
     if (snapshot.paired && localSettings.agent_enabled && !localSettings.emergency_stop) {
       await refreshProfile();
@@ -1165,6 +1174,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       if (!greetedThisPresence) void greetOnActivation();
 
     } else {
+      workFollowups.clear();
       stopMicrophone();
       stopCurrentAudio();
       busyGenerating = false;
@@ -1234,6 +1244,19 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     human.setSpeechViseme(null);
     return result;
   };
+
+  setInterval(async () => {
+    if (!snapshot?.paired || !localSettings.agent_enabled || localSettings.emergency_stop || localSettings.mic_muted) return;
+    try { await workFollowups.poll(() => window.akCompanion.verifiedWorkforce()); }
+    catch { return; } // Failed authorization/read is never reported as a completed task.
+    if (!snapshot?.paired || !localSettings.agent_enabled || localSettings.emergency_stop ||
+        localSettings.mic_muted || quietNow() || speaking || busyGenerating || transcribing ||
+        utteranceActive || conversationIsActive()) return;
+    const result = workFollowups.takeReady();
+    if (!result) return;
+    voiceDiagnostic(result.status === "completed" ? "job-completed" : "job-unconfirmed");
+    await speakText(workFollowupText(result, preferredLanguage));
+  }, 5000);
 
   window.akCompanion.onSnapshot((next) => void applySnapshot(next));
   window.akCompanion.onAvatarMotion((motion) => setState(motion));
