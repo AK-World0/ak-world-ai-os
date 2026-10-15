@@ -1,0 +1,25 @@
+# Build only on the owner staging VPS against its verified running API image.
+# Preserve existing provider CLIs and runtime user; never replace live Dockerfiles.
+ARG AK_COMPANION_BASE_IMAGE
+FROM ${AK_COMPANION_BASE_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl unzip libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl --fail --location --retry 3 \
+    https://github.com/DanielSWolf/rhubarb-lip-sync/releases/download/v1.14.0/Rhubarb-Lip-Sync-1.14.0-Linux.zip \
+    -o /tmp/rhubarb.zip \
+    && echo "a9a9074862cff47b2d59b8bf399a678a3b0b74f9452ad6ad94cb292913dd8667  /tmp/rhubarb.zip" | sha256sum -c - \
+    && unzip -q /tmp/rhubarb.zip -d /opt/rhubarb \
+    && chmod -R a+rX /opt/rhubarb \
+    && rm /tmp/rhubarb.zip
+WORKDIR /app/apps/api
+COPY --chown=akworld:akworld apps/api/ /app/apps/api/
+# Normalize private source permissions, including all parents, before dropping root.
+RUN chmod -R a+rX /app/apps/api \
+    && python -m pip install --no-cache-dir --no-deps . "websockets>=15,<17"
+ENV SPEECH_RHUBARB_BIN=/opt/rhubarb/Rhubarb-Lip-Sync-1.14.0-Linux/rhubarb \
+    SPEECH_FFMPEG_BIN=/usr/bin/ffmpeg \
+    SPEECH_STREAMING_ENABLED=false \
+    SPEECH_STREAMING_TRANSPORT=relay
+USER akworld
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=*"]

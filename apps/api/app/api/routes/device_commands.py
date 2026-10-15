@@ -16,6 +16,7 @@ from app.schemas.devices import (
     DeviceCommandRead,
 )
 from app.services.audit import record_audit_event
+from app.services.gui_workflow import validate_gui_plan
 from app.services.device_commands import (
     DEVICE_ACTIONS,
     attempt_dispatch_device_command,
@@ -192,6 +193,19 @@ def create_device_command(
 
     try:
         validate_device_command_payload(payload.payload)
+        if payload.action_type == "gui.workflow":
+            required = validate_gui_plan(payload.payload)
+            for capability in required:
+                allowed = db.scalar(select(DeviceCapabilityGrant).where(
+                    DeviceCapabilityGrant.tenant_id == device.tenant_id,
+                    DeviceCapabilityGrant.device_id == device.id,
+                    DeviceCapabilityGrant.capability == capability,
+                    DeviceCapabilityGrant.allowed.is_(True),
+                ))
+                if allowed is None:
+                    raise HTTPException(status_code=403, detail="Required GUI capability is not granted")
+            if device.platform != "windows":
+                raise ValueError("Windows GUI target required")
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -292,6 +306,7 @@ def create_device_command(
                 "capability": item.capability,
                 "risk_level": item.risk_level,
                 "payload_keys": sorted(item.command_payload),
+                **({"gui_plan": item.command_payload} if item.action_type == "gui.workflow" else {}),
             },
             required_permission="devices.commands.manage",
         )
@@ -357,3 +372,4 @@ def cancel_command(
     db.commit()
     db.refresh(item)
     return _command_read(item)
+

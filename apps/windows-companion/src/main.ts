@@ -1,3 +1,6 @@
+import { StreamingTTS } from "./runtime/streaming-tts";
+import { listGUIWindows } from "./runtime/gui-workflow";
+import { StreamingVoice } from "./runtime/streaming-voice";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -6,6 +9,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -18,9 +22,15 @@ import { claimPairing } from "./runtime/api";
 import { executeLocalOwnerAction } from "./runtime/actions";
 import { APP_NAME } from "./runtime/config";
 import { IdentityStore } from "./runtime/identity";
+import { identityForConnectionTarget, requireConnectionHealth } from "./runtime/connection-target";
 import { notificationDisplayText } from "./runtime/notifications";
 import { RealtimeClient } from "./runtime/realtime";
+import { CommandExecutionGate } from "./runtime/execution-gate";
 import { deviceVoiceRequest } from "./runtime/voice";
+import { VoiceRequestScope } from "./runtime/voice-request-scope";
+const streamingVoice = new StreamingVoice();
+const streamingTTS = new StreamingTTS();
+const voiceRequests = new VoiceRequestScope();
 import { knownWindowsApp } from "./runtime/policy";
 import type {
   CompanionSnapshot,
@@ -43,6 +53,10 @@ type LocalAgentSettings = {
   avatar_scale: number;
   avatar_position: AvatarPosition;
   active_avatar_id: string;
+  assistant_name?: string;
+  wake_name?: string;
+  preferred_language?: string;
+  last_startup_briefing?: string;
   custom_model?: {
     original_name: string;
     stored_file: string;
@@ -65,6 +79,9 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
   avatar_scale: 45,
   avatar_position: "right",
   active_avatar_id: "ak_bot_blue",
+  assistant_name: "Executive Companion",
+  wake_name: "Astra",
+  preferred_language: "roman_ur",
   custom_model: null,
 };
 
@@ -77,6 +94,8 @@ let tray: Tray | null = null;
 let identityStore: IdentityStore;
 let identity: StoredIdentity;
 let realtime: RealtimeClient | null = null;
+let connectionChangePending = false;
+const executionGate = new CommandExecutionGate();
 let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
@@ -116,6 +135,9 @@ async function loadLocalSettings(): Promise<LocalAgentSettings> {
         return robotId.startsWith("ak_bot_") && rawScale === 70 ? 45 : rawScale;
       })(),
       avatar_position: parsed.avatar_position === "left" ? "left" : "right",
+      assistant_name: typeof parsed.assistant_name === "string" && parsed.assistant_name.trim() ? parsed.assistant_name.trim().slice(0, 60) : "Executive Companion",
+      wake_name: typeof parsed.wake_name === "string" && parsed.wake_name.trim() ? parsed.wake_name.trim().slice(0, 40) : "Astra",
+      preferred_language: ["en","roman_ur","ur","hi","zh"].includes(String(parsed.preferred_language)) ? parsed.preferred_language : "roman_ur",
       custom_model: parsed.custom_model ?? null,
     };
   } catch {
@@ -165,6 +187,9 @@ function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettin
 }
 
 async function destroyAvatarWindow(): Promise<void> {
+  voiceRequests.cancelAll();
+  streamingVoice.cancelAll();
+  streamingTTS.cancelAll();
   avatarPresenceEpoch += 1;
 
   if (avatarMoveTimer) {
@@ -252,7 +277,7 @@ async function showExecutiveNotification(event: DeviceNotificationEvent): Promis
     try {
       notification.show();
       if (avatarWindow && !avatarWindow.isDestroyed() && avatarShouldBeVisible()) {
-        avatarWindow.webContents.send("companion:executive-notification", content);
+        avatarWindow.webContents.send("companion:executive-notification", { ...content, id: event.payload.notification_id, priority: event.payload.priority });
       }
     } catch {
       finish(false);
@@ -274,7 +299,7 @@ async function startRealtime(): Promise<void> {
     return;
   }
 
-  realtime = new RealtimeClient(identity, secret, setStatus, showExecutiveNotification);
+  realtime = new RealtimeClient(identity, secret, setStatus, showExecutiveNotification, executionGate);
   realtime.start();
 }
 
@@ -358,6 +383,8 @@ async function loadAvatarWindow(
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Non-focusable desktop presence must keep VAD and speech animation clocks running.
+      backgroundThrottling: false,
     },
   });
 
@@ -635,6 +662,33 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 }
 
 
+async function takeCompanionOffline(emergency = false): Promise<void> {
+  // Revoke before disk I/O so Stop cannot wait on a settings read.
+  if (emergency) executionGate.setStopped(true);
+  currentLocalSettings = {
+    ...currentLocalSettings, agent_enabled: false,
+    emergency_stop: emergency || currentLocalSettings.emergency_stop,
+    mic_muted: emergency || currentLocalSettings.mic_muted,
+  };
+  await destroyAvatarWindow();
+  const stored = await loadLocalSettings();
+  const next: LocalAgentSettings = {
+    ...stored,
+    agent_enabled: false,
+    mic_muted: emergency ? true : stored.mic_muted,
+    emergency_stop: emergency ? true : stored.emergency_stop,
+  };
+  // Immediately revoke presence first. Persistence failures must never
+  // leave an apparently stopped companion active in this session.
+  currentLocalSettings = next;
+  await destroyAvatarWindow();
+  try { await saveLocalSettings(next); }
+  finally {
+    mainWindow?.webContents.send("companion:local-settings", next);
+    rebuildTrayMenu();
+  }
+}
+
 function rebuildTrayMenu(): void {
   if (!tray) return;
   const live =
@@ -650,15 +704,23 @@ function rebuildTrayMenu(): void {
       },
     },
     {
-      label: live ? "Take Executive Agent Offline" : "Make Executive Agent Live",
-      click: async () => {
-        const current = await loadLocalSettings();
-        const next = { ...current, agent_enabled: !live, emergency_stop: live ? current.emergency_stop : false };
-        await saveLocalSettings(next);
-        currentLocalSettings = next;
-        mainWindow?.webContents.send("companion:local-settings", next);
-        await syncAvatarPresence(next);
-        rebuildTrayMenu();
+      label: live ? "Take Executive Agent Offline" : "Configure Agent & Make Live in Dashboard",
+      click: () => {
+        if (live) {
+          void takeCompanionOffline(false).catch((error) =>
+            console.error("AK_COMPANION_OFFLINE_FAILED", String(error)));
+        } else {
+          // No shortcut may silently bypass dashboard owner configuration.
+          mainWindow?.show();
+          mainWindow?.focus();
+        }
+      },
+    },
+    {
+      label: "EMERGENCY STOP — mute and hide companion",
+      click: () => {
+        void takeCompanionOffline(true).catch((error) =>
+          console.error("AK_COMPANION_EMERGENCY_STOP_FAILED", String(error)));
       },
     },
     { type: "separator" },
@@ -710,14 +772,14 @@ async function runSmokeCheck(): Promise<void> {
   const newDashboard = await mainWindow.webContents.executeJavaScript(
     'window.__akDashboardAgentSmoke("ak_bot_blue")', true,
   ) as Record<string, unknown>;
-  if (newDashboard?.designVisible !== true || newDashboard?.ownerPreviewIsIllustration !== true ||
+  if (newDashboard?.designVisible !== true || newDashboard?.previewLoaded !== true || newDashboard?.ownerPreviewIsIllustration !== true ||
       newDashboard?.rejectedMannequinBundled !== false) {
     throw new Error(`Enterprise dashboard visual smoke failed: ${JSON.stringify(newDashboard)}`);
   }
   const humanGate = await mainWindow.webContents.executeJavaScript(
     'window.__akDashboardAgentSmoke("human_female")', true,
   ) as Record<string, unknown>;
-  if (humanGate?.rejectedMannequinBundled !== false) throw new Error("Rejected starter human fallback is not gated.");
+  if (humanGate?.rejectedMannequinBundled !== false || humanGate?.previewLoaded !== true) throw new Error("Rejected starter human fallback is not gated.");
   console.log("AK_ENTERPRISE_DASHBOARD_REDESIGN=PASS");
   console.log("AK_REJECTED_MANNEQUIN_ASSET_REMOVED=PASS");
 
@@ -728,6 +790,9 @@ async function runSmokeCheck(): Promise<void> {
     throw new Error(`Wake-first routing smoke failed: ${JSON.stringify(voiceGate)}`);
   }
   console.log("AK_VOICE_WAKE_GATE_SMOKE=PASS");
+  const pcmWorklet = await avatarWindow.webContents.executeJavaScript("window.__akPCMWorkletSmoke()", true);
+  if (pcmWorklet !== true) throw new Error("Packaged PCM worklet failed CSP/audio frame smoke.");
+  console.log("AK_PCM_WORKLET_CSP_SMOKE=PASS");
 
   const diagnostics = await avatarWindow.webContents.executeJavaScript(
     "window.__akAvatarSmokeLoad()",
@@ -759,6 +824,19 @@ async function runSmokeCheck(): Promise<void> {
   console.log(
     `AK_AVATAR_SMOKE=PASS expressive=${expressive} animations=${animations} procedural=${procedural} parts=${parts} skinned=${skinnedMeshes} textures=${texturedMaterials} bones=${bones}`,
   );
+  for (const gender of ["female", "male"]) {
+    const humanResult = await avatarWindow.webContents.executeJavaScript(
+      `window.__akAvatarSmokeHuman("${gender}")`, true,
+    ) as Record<string, unknown>;
+    if (humanResult?.loaded !== true || humanResult?.vrm !== true ||
+        humanResult?.inView !== true || humanResult?.allScalesFullyVisible !== true || Number(humanResult?.bones || 0) < 10 ||
+        Number(humanResult?.texturedMaterials || 0) < 1 ||
+        Number(humanResult?.skinnedMeshes || 0) < 1 ||
+        Number(humanResult?.phoneticMouthWeight || 0) < 0.8) {
+      throw new Error(`Bundled ${gender} CC0 VRM smoke failed: ${JSON.stringify(humanResult)}`);
+    }
+    console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);
+  }
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 
@@ -771,10 +849,45 @@ app.whenReady().then(async () => {
 
     identityStore = new IdentityStore(app.getPath("userData"));
     identity = await identityStore.loadIdentity();
-    const initialLocalSettings = await loadLocalSettings();
+    let initialLocalSettings = await loadLocalSettings();
     currentLocalSettings = initialLocalSettings;
+    executionGate.setStopped(initialLocalSettings.emergency_stop);
 
     ipcMain.handle("companion:get-snapshot", () => snapshot());
+    ipcMain.handle("companion:set-connection", async (_event, target: unknown) => {
+      if (connectionChangePending) throw new Error("Connection check already running.");
+      if (!isPaired()) throw new Error("Keep the existing pairing before changing connection.");
+      if (currentLocalSettings.agent_enabled) throw new Error("Take the companion offline before changing connection.");
+      const previous = identity;
+      const next = identityForConnectionTarget(previous, target);
+      connectionChangePending = true;
+      try {
+        // This first request carries no device credentials and never follows redirects.
+        const response = await fetch(`${next.apiBaseUrl}/health/ready`, {
+          redirect: "error", signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error("Selected server is unavailable. Existing connection preserved.");
+        const health = await response.json() as { status?: string };
+        requireConnectionHealth(target, health.status, response.headers.get("x-ak-companion-candidate"));
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Existing secure credential is unavailable. Pairing preserved.");
+        await deviceVoiceRequest(next, secret, "profile", "GET");
+        if (identity !== previous || currentLocalSettings.agent_enabled) {
+          throw new Error("Device state changed during verification. Existing connection preserved.");
+        }
+        // Only the endpoint changes; never rewrite, clear or export the encrypted secret.
+        await identityStore.saveIdentity(next);
+        voiceRequests.cancelAll(); streamingVoice.cancelAll(); streamingTTS.cancelAll();
+        realtime?.stop();
+        identity = next;
+        await startRealtime();
+        publishSnapshot();
+        return snapshot();
+      } catch {
+        throw new Error("Connection could not be verified. Check server readiness and device permissions; pairing was retained.");
+      } finally { connectionChangePending = false; }
+    });
+
 
     ipcMain.handle("companion:claim-pairing", async (_event, token: unknown) => {
       if (typeof token !== "string" || token.trim().length < 20) {
@@ -823,28 +936,127 @@ app.whenReady().then(async () => {
       return deviceVoiceRequest(identity, secret, "profile", "PUT", payload);
     });
 
-    ipcMain.handle("companion:voice-transcribe", async (_event, payload: unknown) => {
+    const requireStreamingOwner = (senderId: number) => {
+      if (senderId !== avatarWindow?.webContents.id || !currentLocalSettings?.agent_enabled ||
+          currentLocalSettings?.emergency_stop || currentLocalSettings?.mic_muted) {
+        throw new Error("Live companion microphone permission required.");
+      }
+    };
+    ipcMain.handle("companion:gui-workflow-history", async () => {
       const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "transcribe", "POST", payload);
+      if (!secret) throw new Error("Pair the Companion first.");
+      return deviceVoiceRequest(identity, secret, "gui/workflows", "GET");
+    });
+    ipcMain.handle("companion:gui-windows", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret || currentLocalSettings.emergency_stop) throw new Error("Paired owner permission required.");
+      const permission = await deviceVoiceRequest(identity, secret, "gui/permissions", "GET");
+      if (permission.window_discovery !== true || currentLocalSettings.emergency_stop) throw new Error("Window read permission required.");
+      return listGUIWindows();
+    });
+    ipcMain.handle("companion:gui-workflow-request", async (_event, payload: unknown) => {
+      if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Pair the Companion first.");
+      if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
+      return deviceVoiceRequest(identity, secret, "gui/workflows", "POST", payload);
+    });
+    ipcMain.handle("companion:voice-capabilities", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Device credential unavailable.");
+      return deviceVoiceRequest(identity, secret, "capabilities", "GET");
+    });
+    ipcMain.handle("companion:voice-tts-start", async (event, payload: unknown, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      if (typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid synthesis token.");
+      const request = voiceRequests.begin(event.sender.id, "synthesize");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret || request.signal.aborted) throw new Error("Synthesis request cancelled or credential unavailable.");
+        requireStreamingOwner(event.sender.id);
+        return await streamingTTS.start(event.sender.id, identity, secret, payload, token);
+      } finally { request.finish(); }
+    });
+    ipcMain.handle("companion:voice-tts-next", (event, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      return streamingTTS.next(event.sender.id, token);
+    });
+    ipcMain.handle("companion:voice-tts-cancel", (event, token: unknown) => {
+      if (typeof token === "string") streamingTTS.cancel(event.sender.id, token);
+    });
+    ipcMain.handle("companion:voice-stream-start", async (event, language: unknown, token: unknown) => {
+      if (typeof token !== "string" || !/^[a-f0-9-]{36}$/.test(token)) throw new Error("Invalid stream token.");
+      requireStreamingOwner(event.sender.id);
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Device credential unavailable.");
+      requireStreamingOwner(event.sender.id);
+      return streamingVoice.start(event.sender.id, identity, secret, language, token);
+    });
+    ipcMain.handle("companion:voice-stream-push", (event, token: unknown, frame: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      streamingVoice.push(event.sender.id, token, frame);
+    });
+    ipcMain.handle("companion:voice-stream-finish", (event, token: unknown) => {
+      requireStreamingOwner(event.sender.id);
+      return streamingVoice.finish(event.sender.id, token);
+    });
+    ipcMain.handle("companion:voice-stream-cancel", (event, token: unknown) => {
+      if (typeof token === "string") streamingVoice.cancel(event.sender.id, token);
+      else streamingVoice.cancel(event.sender.id);
     });
 
-    ipcMain.handle("companion:voice-synthesize", async (_event, payload: unknown) => {
-      const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "synthesize", "POST", payload);
+    ipcMain.handle("companion:voice-transcribe", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "transcribe");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "transcribe", "POST", payload, request.signal);
+      } finally { request.finish(); }
     });
 
-    ipcMain.handle("companion:voice-turn", async (_event, payload: unknown) => {
-      const secret = await identityStore.loadSecret();
-      if (!secret) throw new Error("Secure device credential is unavailable.");
-      return deviceVoiceRequest(identity, secret, "turn", "POST", payload);
+    ipcMain.handle("companion:voice-synthesize", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "synthesize");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "synthesize", "POST", payload, request.signal);
+      } finally { request.finish(); }
+    });
+
+    ipcMain.handle("companion:voice-turn", async (event, payload: unknown) => {
+      const request = voiceRequests.begin(event.sender.id, "turn");
+      try {
+        const secret = await identityStore.loadSecret();
+        if (!secret) throw new Error("Secure device credential is unavailable.");
+        return await deviceVoiceRequest(identity, secret, "turn", "POST", payload, request.signal);
+      } finally { request.finish(); }
+    });
+
+    ipcMain.handle("companion:voice-cancel-reply", (event) => {
+      voiceRequests.cancelReply(event.sender.id);
+      streamingTTS.cancel(event.sender.id);
+      return true;
+    });
+    // Renderer sends no timestamp: main owns the local calendar day and pairing scope.
+    ipcMain.handle("companion:claim-startup-briefing", async (event) => {
+      if (!avatarWindow || event.sender.id !== avatarWindow.webContents.id ||
+          !avatarShouldBeVisible() || currentLocalSettings.emergency_stop) return false;
+      const now = new Date();
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const key = `${identity.tenantId}:${identity.deviceId}:${day}`;
+      const settings = await loadLocalSettings();
+      if (!avatarShouldBeVisible() || settings.last_startup_briefing === key) return false;
+      const next = { ...settings, last_startup_briefing: key };
+      await saveLocalSettings(next);
+      currentLocalSettings = next;
+      return true;
     });
 
     const voiceDiagnosticCodes = new Set([
       "mic-ready", "mic-failed", "speech-captured", "transcript-received",
       "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
       "brain-request", "response-filtered", "request-failed", "playback-failed",
+      "reply-ready", "playback-started", "job-queued", "job-completed", "job-unconfirmed",
     ]);
     const voiceDiagnosticHistory: { code: string; at: string }[] = [];
     ipcMain.handle("companion:voice-diagnostic-event", (event, code: unknown) => {
@@ -855,6 +1067,18 @@ app.whenReady().then(async () => {
       return true;
     });
     ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
+
+    ipcMain.handle("companion:internal-work-request", async (_event, payload: unknown) => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "workforce/jobs", "POST", payload);
+    });
+
+    ipcMain.handle("companion:verified-workforce", async () => {
+      const secret = await identityStore.loadSecret();
+      if (!secret) throw new Error("Secure device credential is unavailable.");
+      return deviceVoiceRequest(identity, secret, "workforce", "GET");
+    });
 
     ipcMain.handle("companion:voice-briefing", async () => {
       const secret = await identityStore.loadSecret();
@@ -911,12 +1135,21 @@ app.whenReady().then(async () => {
           typeof raw.active_avatar_id === "string"
             ? raw.active_avatar_id.slice(0, 80)
             : current.active_avatar_id,
+        assistant_name: typeof raw.assistant_name === "string" && raw.assistant_name.trim()
+          ? raw.assistant_name.trim().slice(0, 60) : current.assistant_name,
+        wake_name: typeof raw.wake_name === "string" && raw.wake_name.trim()
+          ? raw.wake_name.trim().slice(0, 40) : current.wake_name,
+        preferred_language: typeof raw.preferred_language === "string"
+          && ["en","roman_ur","ur","hi","zh"].includes(raw.preferred_language)
+          ? raw.preferred_language : current.preferred_language,
         custom_model: current.custom_model,
         schema_version: 1,
       };
 
+      if (next.emergency_stop) executionGate.setStopped(true);
       await saveLocalSettings(next);
       currentLocalSettings = next;
+      executionGate.setStopped(next.emergency_stop);
       mainWindow?.webContents.send("companion:local-settings", next);
       avatarWindow?.webContents.send("companion:local-settings", next);
 
@@ -933,8 +1166,10 @@ app.whenReady().then(async () => {
       if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
       const current = await loadLocalSettings();
       const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
+      if (next.emergency_stop) executionGate.setStopped(true);
       await saveLocalSettings(next);
       currentLocalSettings = next;
+      executionGate.setStopped(next.emergency_stop);
       mainWindow?.webContents.send("companion:local-settings", next);
       await syncAvatarPresence(next);
       rebuildTrayMenu();
@@ -1000,9 +1235,14 @@ app.whenReady().then(async () => {
       return true;
     });
 
-    const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true;
-    const showDashboard = !openedAtLogin || !initialLocalSettings.agent_enabled;
-    await loadDashboardWindow(showDashboard);
+    // Explicit owner activation per app session: never resurrect a floating
+    // companion or microphone merely because it was live before shutdown.
+    if (!SMOKE_MODE && initialLocalSettings.agent_enabled) {
+      initialLocalSettings = { ...initialLocalSettings, agent_enabled: false };
+      await saveLocalSettings(initialLocalSettings);
+      currentLocalSettings = initialLocalSettings;
+    }
+    await loadDashboardWindow(true);
     configureAvatarMicrophonePermission();
 
     if (SMOKE_MODE) {
@@ -1014,6 +1254,12 @@ app.whenReady().then(async () => {
     }
 
     createTray();
+    if (!globalShortcut.register("CommandOrControl+Alt+Escape", () => {
+      void takeCompanionOffline(true).catch(() => {
+        // Presence/tickets are revoked before persistence. Keep Stop active.
+        executionGate.setStopped(true);
+      });
+    })) console.warn("Emergency Stop shortcut unavailable; use tray/dashboard Stop.");
     await startRealtime();
     await syncAvatarPresence(initialLocalSettings);
 
@@ -1023,8 +1269,7 @@ app.whenReady().then(async () => {
     const message = error instanceof Error ? error.stack || error.message : String(error);
     console.error("AK_RUNTIME_FATAL", message);
     if (SMOKE_MODE) {
-      process.exitCode = 1;
-      app.quit();
+      app.exit(1);
     } else {
       dialog.showErrorBox(
         "AK Executive Companion could not start",
@@ -1040,6 +1285,12 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
+  voiceRequests.cancelAll();
+  streamingVoice.cancelAll();
+  streamingTTS.cancelAll();
+  globalShortcut.unregisterAll();
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 });
+
+

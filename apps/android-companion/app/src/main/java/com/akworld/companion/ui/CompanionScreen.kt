@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.akworld.companion.runtime.CompanionConnectionStatus
 import com.akworld.companion.security.StoredIdentity
 import com.akworld.companion.voice.VoiceExperience
+import com.akworld.companion.ui.RemoteWindowsPanel
 
 private val Deep = Color(0xFF07111F)
 private val Card = Color(0xFF0D1C2F)
@@ -120,6 +121,7 @@ fun CompanionScreen(
                         }
                     }
                 } else {
+                    RemoteWindowsPanel(identity = identity)
                     VoiceExperience(identity = identity)
 
                     TextButton(

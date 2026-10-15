@@ -5,12 +5,18 @@ on:
     branches:
       - main
       - feature/executive-companion-master-agent-20260925
+      - feature/executive-companion-videos-rebuild-20261009
     paths:
+      - docs/executive-companion/PREVIEW_TRIGGER.txt
       - "apps/windows-companion/**"
       - "package.json"
       - "package-lock.json"
       - ".github/workflows/windows-companion.yml"
   workflow_dispatch:
+
+concurrency:
+  group: windows-companion-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -45,13 +51,20 @@ jobs:
         shell: pwsh
         run: |
           Set-Location apps/windows-companion
-          npx electron . --ak-smoke-test
+          npm run smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows x64 installer
         run: npm run windows:dist
 
+      - name: Report artifact distribution limit on isolated WIP branch
+        if: github.ref_name == 'feature/executive-companion-videos-rebuild-20261009'
+        shell: pwsh
+        run: |
+          "Installer packaged and smoke-tested locally in CI. Artifact upload intentionally disabled on WIP branch because GitHub Actions artifact storage quota is exhausted. This run does NOT provide a downloadable installer." >> $env:GITHUB_STEP_SUMMARY
+
       - name: Upload installer
+        if: github.ref_name != 'feature/executive-companion-videos-rebuild-20261009'
         uses: actions/upload-artifact@v4
         with:
           name: ak-world-executive-companion-windows-master

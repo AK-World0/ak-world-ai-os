@@ -13,8 +13,8 @@ android {
         applicationId = "com.akworld.executivecompanion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 6
+        versionName = "0.4.1"
     }
 
     buildFeatures {
@@ -52,6 +52,8 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.activity:activity-compose:1.11.0")
+    // Override legacy transitive Fragment for Activity Result permission compatibility.
+    implementation("androidx.fragment:fragment:1.8.9")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.3")
 
     implementation("androidx.compose.ui:ui")

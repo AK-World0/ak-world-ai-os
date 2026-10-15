@@ -1,14 +1,16 @@
 {
   "name": "@ak-world/windows-companion",
-  "version": "0.5.10",
+  "version": "0.5.15",
   "private": true,
   "main": "dist/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts",
+    "test": "tsx --test src/**/*.test.ts && node --test scripts/*.test.mjs",
+    "prebuild": "node scripts/install-cc0-avatars.mjs",
     "build": "tsc && npm run build:renderer",
-    "dist": "npm run build && electron-builder --win nsis --x64",
-    "build:renderer": "vite build --config vite.config.ts"
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "build:renderer": "vite build --config vite.config.ts",
+    "smoke": "node scripts/run-electron-smoke.mjs"
   },
   "dependencies": {
     "ws": "^8.18.3",

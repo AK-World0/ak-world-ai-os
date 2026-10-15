@@ -1,0 +1,62 @@
+name: Executive Companion Draft Preview
+on:
+  push:
+    branches:
+      - feature/executive-companion-videos-rebuild-20261009
+    paths:
+      - docs/executive-companion/PREVIEW_TRIGGER.txt
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: executive-companion-preview
+  cancel-in-progress: false
+
+jobs:
+  windows-preview:
+    if: github.ref_name == 'feature/executive-companion-videos-rebuild-20261009'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Quality and contract tests
+        run: npm run windows:quality
+      - name: Compile real female/male VRM models and Windows runtime
+        run: npm --workspace @ak-world/windows-companion run build
+      - name: Electron Windows dashboard, avatar and preload smoke
+        shell: pwsh
+        run: |
+          Set-Location apps/windows-companion
+          npm run smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package Windows installer
+        run: npm run windows:dist
+      - name: Create private draft prerelease without Actions artifact storage
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "executive-companion-preview-" + $env:GITHUB_SHA.Substring(0,12)
+          $installer = Get-ChildItem "apps/windows-companion/release/*.exe" |
+            Where-Object { $_.Name -notmatch 'uninstaller' } |
+            Select-Object -First 1
+          if (-not $installer) { throw "Installer missing after successful package build" }
+          $notes = @"
+          DEVELOPMENT PREVIEW — NOT THE FINAL USER-ACCEPTED PRODUCT.
+          Source branch: feature/executive-companion-videos-rebuild-20261009
+          Includes CC0 VRoid male/female presets, existing rigged robot, improved voice, governed Business OS workflow and Android-to-Windows command foundation.
+          Automated Windows checks passed. Physical microphone/audio, actual Windows device control and imported photorealistic character acceptance are still required.
+          The Android production APK is NOT generated here; stable existing Android signing key is preserved.
+          No live backend/VPS deployments or main branch changes were performed.
+          "@
+          $notes | Out-File -Encoding utf8 -FilePath "$env:RUNNER_TEMP\preview-notes.md"
+          gh release create $tag $installer.FullName --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "AK World Executive Companion — Engineering Preview" --notes-file "$env:RUNNER_TEMP\preview-notes.md"
+          "Draft preview has been created in the private repository, not published to users." >> $env:GITHUB_STEP_SUMMARY

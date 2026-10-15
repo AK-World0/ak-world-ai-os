@@ -1,8 +1,11 @@
+import { cameraDistanceForBounds } from "./avatar-framing.mjs";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
 import robotExpressiveUrl from "./assets/RobotExpressive.glb?url";
 import godotRobotUrl from "./assets/GodotRobot.glb?url";
+import femaleCC0Url from "./assets/avatars/CC0_HairSample_Female.vrm?url";
+import maleCC0Url from "./assets/avatars/CC0_HairSample_Male.vrm?url";
 
 const STATES = new Set([
   "idle", "attentive", "listening", "thinking", "speaking",
@@ -42,8 +45,8 @@ const THEMES = {
 const REST_POSE = Object.freeze({
   leftShoulder: [0.0, 0.0, 0.05],
   rightShoulder: [0.0, 0.0, -0.05],
-  leftUpperArm: [0.06, 0.0, 1.12],
-  rightUpperArm: [0.06, 0.0, -1.12],
+  leftUpperArm: [0.06, 0.0, 1.35],
+  rightUpperArm: [0.06, 0.0, -1.35],
   leftLowerArm: [-0.10, 0.0, -0.10],
   rightLowerArm: [-0.10, 0.0, 0.10],
   leftHand: [0.0, 0.0, -0.03],
@@ -667,6 +670,23 @@ export class HumanAvatarRuntime {
     await this.loadBuffer(await response.arrayBuffer(), key, label);
   }
 
+  async loadBundledHuman(presentation = "female") {
+    const gender = presentation === "male" ? "male" : "female";
+    const url = gender === "male" ? maleCC0Url : femaleCC0Url;
+    const key = `cc0-vroid-hair-sample:${gender}`;
+    if (this.currentKey === key) return;
+    this.status(`Loading licensed ${gender} VRM avatar…`);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Bundled CC0 avatar could not be loaded.");
+    await this.loadBuffer(await response.arrayBuffer(), key, `VRoid CC0 ${gender} preset`);
+    const diagnostics = this.diagnostics();
+    if (diagnostics.loaded !== true || diagnostics.inView !== true ||
+        diagnostics.bones < 10 || diagnostics.texturedMaterials < 1) {
+      this.clearModel();
+      throw new Error(`CC0 human avatar failed skeleton, texture or visibility validation: ${JSON.stringify(diagnostics)}`);
+    }
+  }
+
   async loadCustom(payload) {
     if (!payload?.base64 || !payload?.info?.sha256) return;
     const key = `custom:${payload.info.sha256}`;
@@ -707,7 +727,8 @@ export class HumanAvatarRuntime {
       for (const material of list) {
         if (!material) continue;
         materials += 1;
-        material.side = THREE.DoubleSide;
+        // Keep authored face culling, including VRM outline materials.
+        // Forcing both sides can expose coincident interior/outline surfaces.
         if (material.map) {
           material.map.colorSpace = THREE.SRGBColorSpace;
           material.map.needsUpdate = true;
@@ -833,6 +854,12 @@ export class HumanAvatarRuntime {
     this.modelRoot.position.set(-center.x, targetY - center.y, -center.z);
     this.modelRoot.updateMatrixWorld(true);
     if (this.expressive) this.modelRoot.userData.akGroundY = this.modelRoot.position.y;
+    const framed = new THREE.Box3().setFromObject(this.modelRoot);
+    const extent = framed.getSize(new THREE.Vector3());
+    const distance = cameraDistanceForBounds(extent.x, extent.y, extent.z, this.camera.fov, this.camera.aspect);
+    this.camera.position.set(0, targetY, distance);
+    this.camera.lookAt(0, targetY, 0);
+    this.camera.updateMatrixWorld(true);
   }
 
   setPresentationMode(mode) {
@@ -886,6 +913,23 @@ export class HumanAvatarRuntime {
     this.speechLevel = clamp(Number(level || 0), 0, 1);
   }
 
+  setSpeechViseme(weights) {
+    const names = ["aa", "ih", "ou", "ee", "oh"];
+    this.speechViseme = weights && typeof weights === "object"
+      ? Object.fromEntries(names.map((name) => {
+        const value = Number(weights[name] || 0);
+        return [name, Number.isFinite(value) ? clamp(value, 0, 1) : 0];
+      })) : null;
+    // Audio cues and Stop must reach the actual VRM expressions immediately.
+    // A hidden/occluded desktop window may not receive an animation frame yet.
+    if (this.vrm?.expressionManager) {
+      for (const name of names) {
+        try { this.vrm.expressionManager.setValue(name, this.speechViseme?.[name] || 0); } catch {}
+      }
+      this.vrm.expressionManager.update();
+    }
+  }
+
   poseQuaternion(x = 0, y = 0, z = 0) {
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, "XYZ"));
     return [q.x, q.y, q.z, q.w];
@@ -905,6 +949,14 @@ export class HumanAvatarRuntime {
     set("spine", breathe, 0, sway * 0.18);
     set("chest", breathe * 0.8, sway * 0.15, -sway * 0.22);
     set("head", -this.lookY * 0.025, this.lookX * 0.035 + sway * 0.18, sway * 0.08);
+    if (this.state === "idle" || this.state === "attentive" || this.state === "listening") {
+      const shift = Math.sin(t * 0.65) * 0.035;
+      set("leftUpperArm", 0, shift * 0.3, shift);
+      set("rightUpperArm", 0, -shift * 0.3, -shift);
+      set("leftLowerArm", shift * 0.5, 0, 0);
+      set("rightLowerArm", -shift * 0.5, 0, 0);
+      set("head", -this.lookY * 0.025 + Math.sin(t * 0.9) * 0.012, this.lookX * 0.035 + sway * 0.3, sway * 0.12);
+    }
     if (this.state === "speaking") {
       const beat = 0.12 + gesture * 0.06;
       set("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
@@ -1066,14 +1118,33 @@ export class HumanAvatarRuntime {
     }
     if (this.vrm?.expressionManager) {
       try { this.vrm.expressionManager.setValue("blink", blink); } catch {}
-      const mouth = this.state === "speaking" ? clamp(this.speechLevel * 1.55, 0.035, 0.95) : 0;
+      const mouth = this.speechViseme ? Number(this.speechViseme.aa || 0) :
+        this.state === "speaking" ? clamp(this.speechLevel * 1.55, 0.035, 0.95) : 0;
       try { this.vrm.expressionManager.setValue("aa", mouth); } catch {}
-      try { this.vrm.expressionManager.setValue("happy", this.state === "greeting" ? 0.22 : 0); } catch {}
+      // Audio-derived phonetic timing takes priority. Without a valid track,
+      // preserve the explicitly approximate amplitude fallback.
+      const moving = this.state === "speaking" && this.speechLevel > 0.05;
+      const cadence = Math.sin(t * 13.5);
+      const shape = moving ? Math.max(0, Math.min(0.42, this.speechLevel * (0.42 + cadence * 0.20))) : 0;
+      for (const name of ["ih", "ou", "ee", "oh"]) {
+        let value = 0;
+        if (name === "ih") value = shape * Math.max(0, cadence);
+        if (name === "ou") value = shape * Math.max(0, -cadence);
+        if (name === "ee") value = shape * Math.max(0, Math.sin(t * 8.7)) * 0.6;
+        if (name === "oh") value = shape * Math.max(0, Math.sin(t * 6.2)) * 0.6;
+        if (this.speechViseme) value = Number(this.speechViseme[name] || 0);
+        try { this.vrm.expressionManager.setValue(name, value); } catch {}
+      }
+      const approachable = this.state === "greeting" ? 0.30 :
+        this.state === "attentive" ? 0.08 : this.state === "speaking" ? 0.10 : 0;
+      try { this.vrm.expressionManager.setValue("happy", approachable); } catch {}
+      try { this.vrm.expressionManager.setValue("surprised", this.state === "interrupted" ? 0.2 : 0); } catch {}
     }
   }
 
   diagnostics() {
     let inView = false;
+    let fullyInView = false;
     let boundsHeight = 0;
     let boundsWidth = 0;
     if (this.modelRoot) {
@@ -1090,11 +1161,15 @@ export class HumanAvatarRuntime {
       );
       const frustum = new THREE.Frustum().setFromProjectionMatrix(matrix);
       inView = frustum.intersectsBox(box);
+      fullyInView = [box.min.x, box.max.x].every(x =>
+        [box.min.y, box.max.y].every(y => [box.min.z, box.max.z].every(z =>
+          frustum.containsPoint(new THREE.Vector3(x, y, z)))));
     }
 
     return {
       ...this.lastDiagnostics,
       state: this.state,
+      phoneticMouthWeight: Number(this.vrm?.expressionManager?.getValue?.("aa") || 0),
       currentKey: this.currentKey,
       hasModelRoot: Boolean(this.modelRoot),
       expressive: this.expressive === true,
@@ -1102,6 +1177,7 @@ export class HumanAvatarRuntime {
       relaxedPose: this.robot || this.expressive ? true : Boolean(this.modelRoot),
       presentationMode: this.presentationMode,
       inView,
+      fullyInView,
       boundsHeight,
       boundsWidth,
     };
@@ -1113,6 +1189,7 @@ export class HumanAvatarRuntime {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.applyScale();
   }
 
   animate() {
@@ -1140,3 +1217,5 @@ export class HumanAvatarRuntime {
     });
   }
 }
+
+

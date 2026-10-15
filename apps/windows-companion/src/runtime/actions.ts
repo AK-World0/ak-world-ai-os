@@ -1,5 +1,8 @@
+import { executeGUIWorkflow } from "./gui-workflow";
 import { createHash } from "node:crypto";
-import { readFile, writeFile, stat } from "node:fs/promises";
+import { readFile, writeFile, stat, open, access } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { shell } from "electron";
 import { MAX_TEXT_RESULT_BYTES } from "./config";
@@ -104,6 +107,38 @@ async function executeClipboardWrite(payload: Record<string, unknown>): Promise<
   };
 }
 
+async function executeDesktopNote(payload: Record<string, unknown>): Promise<ActionExecutionResult> {
+  const name = payload.filename;
+  const text = payload.text;
+  if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 _-]{0,45}\.txt$/.test(name)) {
+    throw new Error("Only safe .txt file names are allowed.");
+  }
+  if (typeof text !== "string" || !text.trim() || Buffer.byteLength(text) > 1800) {
+    throw new Error("Note must contain 1-1800 UTF-8 bytes.");
+  }
+  const roots = [
+    process.env.OneDrive ? path.join(process.env.OneDrive, "Desktop") : "",
+    path.join(os.homedir(), "Desktop"),
+  ].filter(Boolean);
+  let root = "";
+  for (const item of roots) {
+    try { await access(item); root = item; break; } catch {}
+  }
+  if (!root) throw new Error("Windows Desktop folder is unavailable.");
+  const destination = requireAllowedPath(path.join(root, name));
+  const handle = await open(destination, "wx", 0o600);
+  try { await handle.writeFile(text, { encoding: "utf8" }); }
+  finally { await handle.close(); }
+  const actual = await readFile(destination);
+  const verified = sha256(actual) === sha256(text);
+  return {
+    outcome: verified ? "success" : "failed",
+    result: { filename: name, bytes: actual.length, sha256: sha256(actual) },
+    verification: { verified, method: "new_desktop_note_sha256" },
+    errorMessage: verified ? undefined : "Desktop note contents did not verify.",
+  };
+}
+
 async function executeFileRead(payload: Record<string, unknown>): Promise<ActionExecutionResult> {
   const filePath = requireAllowedPath(payload.path);
   const data = await readFile(filePath);
@@ -200,7 +235,7 @@ export async function executeLocalOwnerAction(
   }
 }
 
-export async function executeDeviceAction(event: DeviceCommandEvent): Promise<ActionExecutionResult> {
+export async function executeDeviceAction(event: DeviceCommandEvent, allowed: () => boolean = () => false, authorizeGUI: () => Promise<boolean> = async () => false): Promise<ActionExecutionResult> {
   const action = event.payload.action_type;
   if (!SUPPORTED_ACTIONS.has(action)) {
     return {
@@ -213,12 +248,20 @@ export async function executeDeviceAction(event: DeviceCommandEvent): Promise<Ac
 
   try {
     switch (action) {
+      case "gui.workflow":
+        if (event.payload.capability !== "device.commands.execute" || event.payload.risk_level !== "P3") {
+          throw new Error("GUI workflow requires the approved governed command capability.");
+        }
+        return await executeGUIWorkflow(event.payload.payload, allowed, undefined, Date.now,
+          Math.max(0, new Date(event.payload.expires_at).getTime() - Date.now()), authorizeGUI);
       case "app.launch":
         return await executeAppLaunch(event.payload.payload);
       case "clipboard.read":
         return await executeClipboardRead();
       case "clipboard.write":
         return await executeClipboardWrite(event.payload.payload);
+      case "note.create":
+        return await executeDesktopNote(event.payload.payload);
       case "file.read":
         return await executeFileRead(event.payload.payload);
       case "file.write":
@@ -238,3 +281,4 @@ export async function executeDeviceAction(event: DeviceCommandEvent): Promise<Ac
     };
   }
 }
+

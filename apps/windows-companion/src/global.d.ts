@@ -4,6 +4,7 @@ declare global {
   interface Window {
     akCompanion: {
       getSnapshot(): Promise<unknown>;
+      setConnection(target: "staging" | "candidate"): Promise<any>;
       claimPairing(pairingToken: string): Promise<unknown>;
       disconnect(): Promise<unknown>;
       setAutostart(enabled: boolean): Promise<unknown>;
@@ -17,10 +18,25 @@ declare global {
       localSettingsUpdate(payload: unknown): Promise<any>;
       voiceProfile(): Promise<any>;
       voiceProfileUpdate(payload: unknown): Promise<any>;
+      guiWorkflowHistory(): Promise<any>;
+      guiWindows(): Promise<Array<{pid: number; app: string; title: string; process_start_ms: number}>>;
+      guiWorkflowRequest(payload: unknown): Promise<any>;
+      voiceTTSStart(payload: unknown, token: string): Promise<string>;
+      voiceTTSNext(token: string): Promise<any>;
+      voiceTTSCancel(token: string): Promise<void>;
+      voiceCapabilities(): Promise<any>;
+      voiceStreamStart(language: string, token: string): Promise<string>;
+      voiceStreamPush(token: string, frame: Uint8Array): Promise<void>;
+      voiceStreamFinish(token: string): Promise<string>;
+      voiceStreamCancel(token?: string): Promise<void>;
       voiceTranscribe(payload: unknown): Promise<any>;
       voiceSynthesize(payload: unknown): Promise<any>;
       voiceTurn(payload: unknown): Promise<any>;
+      voiceCancelReply(): Promise<boolean>;
+      claimStartupBriefing(): Promise<boolean>;
       voiceBriefing(): Promise<any>;
+      verifiedWorkforce(): Promise<any>;
+      internalWorkRequest(payload: unknown): Promise<any>;
       reportVoiceDiagnostic(code: string): Promise<boolean>;
       voiceDiagnostics(): Promise<Array<{ code: string; at: string }>>;
       avatarImportModel(slot?: "female" | "male" | "robot" | "custom"): Promise<any>;
@@ -32,3 +48,5 @@ declare global {
     };
   }
 }
+
+

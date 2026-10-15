@@ -1,0 +1,34 @@
+Engineering Windows preview candidate — October 9, 2026
+This triggers a PRIVATE DRAFT prerelease from the isolated feature branch.
+Do not merge to main; no production or user acceptance claimed.
+Includes CC0 rigged VRoid female/male character presets verified at build time,
+low-latency Google Chirp speech turns, governed Business OS task monitor,
+and authorized Android-to-Windows remote app/notes command foundation.
+Android signing identity is not modified by this draft preview.
+Latest reference: docs/executive-companion/REFERENCE_LOCK_20261009.md
+
+Second private preview candidate: corrected Electron Builder implicit publish issue; require both rigged human renderer tests.
+
+Final-candidate engineering preview retry — 2026-10-09: preserve authoritative master spec, corrected Android-to-Windows app contract, authenticated command history and safe queued-command cancellation. Still not owner-accepted; no production deploy.
+
+Owner-facing engineering candidate retry: safety-gated Take Offline, always available tray Emergency Stop, voice stale-response suppression and cross-device command receipts. This is a PRIVATE DRAFT preview, not final acceptance. 2026-10-09.
+
+Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedded VRM blob textures permitted locally; both human presets and final smoke markers required; Emergency Stop revokes queued remote execution tickets. All workflows must validate this exact candidate. Physical acceptance, existing-key Android signing, and staging deployment remain separate gates.
+
+
+2026-10-10: v0.5.11 concurrent voice capture, reply cancellation, opted-in daily briefing and keyboard Stop; physical acceptance remains open.
+
+2026-10-10: v0.5.12 authenticated streaming PCM, phonetic timed mouth cues, approved scoped multi-app UIA workflows.
+2026-10-10: same v0.5.12 candidate completed provider streaming TTS, nonduplicating output fallback, pinned speech staging image and full API regression gate.
+2026-10-10: fail closed on streaming authorization rejection; mute/Stop cancels pending capture without batch re-upload.
+2026-10-10: packaged same-origin PCM worklet with actual CSP/synthetic audio and loaded VRM phonetic expression smoke checks.
+2026-10-10: keep the non-focusable avatar renderer VAD/animation timers running while backgrounded; preserve strict mouth-expression smoke.
+
+2026-10-13: v0.5.13 existing HMAC Cloud Run speech streaming relay and immediate VRM audio cue/Stop expression updates; physical acceptance still open.
+
+2026-10-15: v0.5.14 owner physical-video review: paired candidate endpoint selector, coordinated dashboard/help, selected real 3D preview, backend-bound office, full-body framing/material preservation and microphone startup/Stop races. Private consolidated acceptance build only; wake, voice quality and physical acceptance remain open.
+2026-10-15: consolidated 0.5.14 also applies saved Chirp speaking pace at playback without double-pacing custom voices; only the final commit installer is the acceptance candidate.
+2026-10-15: final office-renderer regression verifies the real saved agent-name field with a populated roster; rebuild the consolidated 0.5.14 candidate from this exact commit.
+
+2026-10-15: v0.5.15 adds references 20–21, private live voice/work events and bounded verified internal-report follow-up; queue/progress alone never signals completion, Stop/offline drops late watches. Single consolidated private engineering candidate; full specialist/broad GUI and physical acceptance remain open.
+2026-10-15: consolidated v0.5.15 final code also guards report synthesis against a newer owner turn; require the installer from this trigger commit, not an earlier same-version draft.

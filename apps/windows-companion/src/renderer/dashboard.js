@@ -1,3 +1,5 @@
+import { playbackRateForVoice } from "./voice-pace.mjs";
+import { officeState } from "./office-state.mjs";
 import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
 import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
@@ -18,6 +20,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     : null;
   if (dashboardAgent) dashboardAgent.setPresentationMode("dashboard");
   let dashboardAgentKey = "";
+  let dashboardPreviewQueue = Promise.resolve();
 
   function selectedAvatarItem() {
     return avatarById(selectedAvatar);
@@ -28,6 +31,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function selectedModelReadyFor(item) {
+    if (item.kind === "human") return true; // CC0 rigged VRMs are bundled at build time.
     if (!item.slot) return true;
     try {
       const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -36,7 +40,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
   async function selectedModelReady() { return selectedModelReadyFor(selectedAvatarItem()); }
 
-  async function refreshDashboardAgent() {
+  function refreshDashboardAgent() {
+    dashboardPreviewQueue = dashboardPreviewQueue.catch(() => {}).then(refreshDashboardAgentNow);
+    return dashboardPreviewQueue;
+  }
+
+  async function refreshDashboardAgentNow() {
     if (!dashboardAgent) return;
     const item = selectedAvatarItem();
 
@@ -63,14 +72,18 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
             }
           }
         } else {
-          // No misleading white mannequin: a female/male VOICE identity with
-          // an explicitly labelled temporary robot visual remains usable.
-          const key = `voice-identity:${item.presentation}:nova`;
+          const key = `bundled:cc0:${item.presentation}`;
           if (dashboardAgentKey !== key) {
-            await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
-            dashboardAgentKey = key;
+            try {
+              await dashboardAgent.loadBundledHuman(item.presentation);
+              dashboardAgentKey = key;
+              q("avatar-import-result").textContent = `${item.name} CC0 3D preset loaded. Preview and approve animation quality before final release.`;
+            } catch (error) {
+              await dashboardAgent.loadRobotAsset("godot", item.theme || "blue", "AK Nova");
+              dashboardAgentKey = "";
+              q("avatar-import-result").textContent = `CC0 human preset failed: ${readableError(error)}. Nova is temporary.`;
+            }
           }
-          q("avatar-import-result").textContent = `${item.name} voice is ready. Until you import a licensed, textured human model, AK Nova is the visible companion.`;
         }
       } else if (item.kind === "robot_custom") {
         const payload = await window.akCompanion.avatarCustomPayload(item.slot);
@@ -146,8 +159,16 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function nav(target) {
     navButtons.forEach((button) => button.classList.toggle("active", button.dataset.target === target));
+    if (target === "workforce" && snapshot?.paired) {
+      void refreshBriefing();
+      void refreshVerifiedWorkforce();
+    }
     pages.forEach((page) => page.classList.toggle("active", page.dataset.page === target));
     q("page-title").textContent = pageTitles[target] || "Executive Companion";
+    if (target === "avatars" && dashboardAgent) {
+      dashboardAgent.resize();
+      void refreshDashboardAgent();
+    }
   }
 
   navButtons.forEach((button) => button.addEventListener("click", () => nav(button.dataset.target)));
@@ -210,10 +231,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     if (ql) ql.value = q("preferred-language").value || "roman_ur";
   }
 
-  function applyAutoVoiceForSelection() {
+  function applyAutoVoiceForSelection(preserveCustomVoice = false) {
     const gender = autoVoiceGender();
     setSelect("voice-gender", gender, gender);
-    q("voice-name").value = "";
+    if (!preserveCustomVoice) q("voice-name").value = "";
     q("overview-voice").textContent =
       `${gender === "female" ? "Female" : "Male"} · Google Cloud HD`;
   }
@@ -247,7 +268,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
           badge.textContent = `IMPORTED · ${payload.info.original_name} · CHECK PREVIEW`;
           badge.classList.remove("ready");
         } else {
-          badge.textContent = item.kind === "human" ? "VOICE READY · NOVA VISUAL UNTIL IMPORT" : "CUSTOM MODEL REQUIRED";
+          badge.textContent = item.kind === "human" ? "CC0 HUMAN MODEL BUNDLED" : "CUSTOM MODEL REQUIRED";
           badge.classList.remove("ready");
         }
       } catch {
@@ -266,7 +287,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     button.className = "avatar-card character-select";
     button.dataset.avatarId = item.id;
     button.innerHTML = `
-      <span class="${robotClass(item)}"><i></i></span>
+      <span class="character-preview-label">${item.kind === "human" ? (item.presentation === "female" ? "Female · 3D" : "Male · 3D") : "Robot · 3D"}</span>
       <strong>${item.name}</strong>
       <small>${item.category} · ${item.outfit}</small>
       <em>${item.description || ""}</em>
@@ -385,15 +406,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     setSelect("personality-style", profile.personality_style, "adaptive");
     setSelect("greeting-style", profile.greeting_style, "assalam");
     q("custom-greeting").value = String(profile.custom_greeting || "");
-    q("startup-briefing").checked = false;
-    q("proactive-speech").checked = false;
+    q("startup-briefing").checked = profile.startup_briefing === true;
+    q("proactive-speech").checked = profile.proactive_speech === true;
     q("company-brain").checked = profile.use_company_brain !== false;
     q("hero-agent-name").textContent = q("agent-name").value;
     q("hero-role").textContent = roleLabel(profile.agent_role || "ai_ceo");
     q("hero-language").textContent = languageLabel(profile.preferred_language || "roman_ur");
     q("overview-voice").textContent = `${profile.voice_gender === "male" ? "Male" : "Female"} · ${Number(profile.speaking_rate || 1).toFixed(2)}×`;
     q("wake-name").value = q("agent-name").value;
-    applyAutoVoiceForSelection();
+    applyAutoVoiceForSelection(true);
     syncQuickSetupFromFields();
   }
 
@@ -427,6 +448,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
   function applySnapshot(value) {
     snapshot = value || {};
+    q("connection-address").textContent = snapshot.apiBaseUrl || "Not configured";
+    q("connection-target").value = String(snapshot.apiBaseUrl || "").includes(":8443/") ? "candidate" : "staging";
     const online = snapshot.status === "online";
     q("connection-dot").className = `status-dot ${online ? "online" : snapshot.status === "error" ? "error" : ""}`;
     q("connection-text").textContent = snapshot.paired ? `Device ${snapshot.status || "offline"}` : "Device not paired";
@@ -439,6 +462,182 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("make-live").disabled = snapshot.paired !== true;
   }
 
+  q("apply-connection").addEventListener("click", async () => {
+    const button = q("apply-connection"); button.disabled = true;
+    q("connection-feedback").textContent = "Checking selected server and existing device access…";
+    try {
+      applySnapshot(await window.akCompanion.setConnection(q("connection-target").value));
+      applyProfile(await window.akCompanion.voiceProfile());
+      await refreshVerifiedWorkforce();
+      q("connection-feedback").textContent = "Connection verified and saved. Existing pairing retained. Use Make Live when ready.";
+    } catch (error) {
+      q("connection-feedback").textContent = readableError(error);
+    } finally { button.disabled = false; }
+  });
+
+  function renderAgentTown(agents, jobs = []) {
+    const room = q("agent-town");
+    if (!room) return;
+    room.replaceChildren();
+    if (!agents.length) {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "No registered specialist agents. Agent Town does not simulate workers.";
+      room.append(note);
+      return;
+    }
+    const lead = document.createElement("div"); lead.className = "town-lead";
+    lead.textContent = `${q("agent-name")?.value || "Executive Companion"} · Owner-facing companion`;
+    room.append(lead);
+    for (const agent of agents.slice(0, 24)) {
+      const desk = document.createElement("div");
+      desk.className = "town-desk";
+      const state = officeState(agent, jobs);
+      desk.classList.add(`town-desk-${state.mode}`);
+      if (state.jobId) desk.dataset.jobId = state.jobId;
+      const furniture = document.createElement("span"); furniture.className = "town-furniture";
+      furniture.setAttribute("aria-hidden", "true"); desk.append(furniture);
+      const person = document.createElement("div");
+      person.className = "town-character";
+      person.setAttribute("aria-hidden", "true");
+      const initials = String(agent.name || "?").trim().split(/\s+/).slice(0, 2).map(word => word.charAt(0)).join("").toUpperCase();
+      person.innerHTML = '<i class="office-head"></i><i class="office-body"></i><i class="office-arm left"></i><i class="office-arm right"></i><i class="office-leg left"></i><i class="office-leg right"></i>';
+      person.title = initials.slice(0, 2);
+      const info = document.createElement("div");
+      info.className = "town-desk-label";
+      const name = document.createElement("strong");
+      name.textContent = String(agent.name || "Unnamed specialist");
+      const status = document.createElement("small");
+      status.textContent = state.label;
+      info.append(name, status);
+      desk.append(person, info);
+      room.append(desk);
+    }
+  }
+
+  function renderVerifiedAgents(data) {
+    const list = q("verified-agent-list");
+    if (!list) return;
+    list.replaceChildren();
+    const agents = Array.isArray(data?.agents) ? data.agents : [];
+    const description = q("verified-agent-status");
+    if (description) description.textContent = data?.source === "verified_tenant_database"
+      ? `${agents.length} agent record(s) verified in your workspace.`
+      : "Live agent roster not available.";
+    renderAgentTown(agents, Array.isArray(data?.jobs) ? data.jobs : []);
+    for (const agent of agents) {
+      const row = document.createElement("div");
+      row.className = "workforce-job";
+      const heading = document.createElement("div");
+      heading.className = "workforce-job-heading";
+      const name = document.createElement("strong");
+      name.textContent = String(agent.name || "Unnamed agent");
+      const state = document.createElement("span");
+      state.className = "workforce-state";
+      state.textContent = agent.active === false ? "Inactive" : String(agent.status || "Unknown").replaceAll("_", " ");
+      heading.append(name, state);
+      const details = document.createElement("div");
+      details.className = "workforce-job-details";
+      details.textContent = [String(agent.role || ""), String(agent.current_work || "")].filter(Boolean).join(" · ") || "No assigned work reported.";
+      row.append(heading, details);
+      list.append(row);
+    }
+  }
+
+  async function refreshVerifiedWorkforce() {
+    if (!snapshot?.paired) return;
+    const label = q("verified-agent-status");
+    try {
+      const result = await window.akCompanion.verifiedWorkforce();
+      if (result?.source !== "verified_tenant_database") throw new Error("Unverified workforce response");
+      renderVerifiedAgents(result);
+      renderVerifiedWorkforce(result);
+    } catch (error) {
+      if (label) label.textContent = "Verified agent roster unavailable: " + readableError(error);
+      q("verified-agent-list")?.replaceChildren();
+      const room = q("agent-town");
+      if (room) {
+        room.replaceChildren();
+        const note = document.createElement("p"); note.className = "town-unavailable";
+        note.textContent = "Office connection unavailable. Open Devices → Backend connection to verify the server, then Refresh work. No activity is being claimed.";
+        room.append(note);
+      }
+      q("workforce-jobs")?.replaceChildren();
+      if (q("workforce-status")) q("workforce-status").textContent = "Recent jobs could not be verified.";
+    }
+  }
+
+  function renderVerifiedWorkforce(data) {
+    const output = q("workforce-jobs");
+    const status = q("workforce-status");
+    if (!output || !status) return;
+    output.replaceChildren();
+    const jobs = Array.isArray(data?.jobs) ? data.jobs : [];
+    status.textContent = jobs.length
+      ? `${jobs.length} recent job(s) reported by Business OS (including completed history).`
+      : "No recent jobs returned by Business OS. No specialist activity is being claimed.";
+    for (const job of jobs) {
+      const entry = document.createElement("div");
+      entry.className = "workforce-job";
+      const header = document.createElement("div");
+      header.className = "workforce-job-heading";
+      const identity = document.createElement("strong");
+      identity.textContent = String(job.name || "Unnamed job");
+      const details = document.createElement("span");
+      const state = String(job.status || "unknown");
+      details.className = "workforce-state";
+      details.textContent = state.replaceAll("_", " ");
+      header.append(identity, details);
+      const progress = Number(job.progress);
+      const bounded = job.progress === null || job.progress === undefined || !Number.isFinite(progress)
+        ? null : Math.max(0, Math.min(100, Math.round(progress)));
+      const footer = document.createElement("div");
+      footer.className = "workforce-job-details";
+      const progressLabel = document.createElement("span");
+      progressLabel.textContent = bounded === null ? "Progress not reported" : `${bounded}% reported by worker`;
+      footer.appendChild(progressLabel);
+      if (job.requires_approval) {
+        const approval = document.createElement("span");
+        approval.textContent = "Owner approval required";
+        approval.className = "workforce-approval";
+        footer.appendChild(approval);
+      }
+      entry.append(header);
+      if (bounded !== null) {
+        const track = document.createElement("div");
+        track.className = "workforce-progress";
+        const fill = document.createElement("div");
+        fill.className = "workforce-progress-fill";
+        fill.style.width = `${bounded}%`;
+        fill.setAttribute("role", "progressbar");
+        fill.setAttribute("aria-valuemin", "0");
+        fill.setAttribute("aria-valuemax", "100");
+        fill.setAttribute("aria-valuenow", String(bounded));
+        fill.setAttribute("aria-label", "Worker-reported job progress");
+        track.appendChild(fill);
+        entry.appendChild(track);
+      }
+      entry.appendChild(footer);
+      const summary = job.result_summary;
+      if (state === "completed" && summary && typeof summary === "object") {
+        const evidence = Object.entries(summary).filter(([name, amount]) =>
+          /^[a-z_]{2,40}$/.test(name) && Number.isSafeInteger(amount) && amount >= 0
+        ).slice(0, 12);
+        if (evidence.length) {
+          const report = document.createElement("div");
+          report.className = "workforce-result";
+          for (const [name, amount] of evidence) {
+            const metric = document.createElement("span");
+            metric.textContent = `${name.replaceAll("_", " ")}: ${amount}`;
+            report.appendChild(metric);
+          }
+          entry.appendChild(report);
+        }
+      }
+      output.appendChild(entry);
+    }
+  }
+
   function renderBriefing(data) {
     const briefing = data || {};
     const meetings = Array.isArray(briefing.meetings) ? briefing.meetings : [];
@@ -448,6 +647,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     q("metric-meetings").textContent = String(meetings.length);
     q("metric-unread").textContent = String(unread.reduce((sum, item) => sum + Number(item.unread_count || 0), 0));
     q("metric-jobs").textContent = String(jobs.length);
+    renderVerifiedWorkforce(briefing);
     q("metric-approvals").textContent = String(approvals.length);
     q("briefing-text").textContent = String(briefing.text || "No briefing data is currently available.");
 
@@ -481,11 +681,20 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }
 
   async function refreshBriefing() {
-    if (!snapshot?.paired) return;
+    if (!snapshot?.paired) {
+      const status = q("workforce-status");
+      if (status) status.textContent = "Pair this device before loading Business OS jobs.";
+      return;
+    }
     const button = q("refresh-briefing");
     button.disabled = true;
     try { renderBriefing(await window.akCompanion.voiceBriefing()); }
-    catch (error) { q("briefing-text").textContent = readableError(error); }
+    catch (error) {
+      q("briefing-text").textContent = readableError(error);
+      const status = q("workforce-status");
+      if (status) status.textContent = "Could not verify job status: " + readableError(error);
+      q("workforce-jobs")?.replaceChildren();
+    }
     finally { button.disabled = false; }
   }
 
@@ -495,6 +704,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       avatar_scale: Number(q("avatar-scale").value),
       avatar_position: q("avatar-position").value,
       active_avatar_id: selectedAvatar,
+      assistant_name: q("agent-name").value.trim(),
+      wake_name: q("agent-name").value.trim(),
+      preferred_language: q("preferred-language").value,
       quiet_hours_enabled: q("quiet-hours-enabled").checked,
       quiet_hours_start: q("quiet-hours-start").value,
       quiet_hours_end: q("quiet-hours-end").value,
@@ -521,7 +733,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       avatar_scale: Math.max(30, Math.min(180, Number(q("avatar-scale").value) || 45)),
       avatar_position: q("avatar-position").value,
       voice_gender: autoVoiceGender(),
-      voice_name: "",
+      voice_name: q("voice-name").value.trim().slice(0, 120),
       speaking_rate: Number.isFinite(rate) ? Math.max(0.75, Math.min(1.35, rate)) : 1.0,
       personality_style: q("personality-style").value,
       movement_level: q("movement-level").value,
@@ -573,9 +785,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 
     validateIdentity();
 
-    const pendingHumanVisual = selectedAvatarItem().kind === "human" && !(await selectedModelReady());
+    const pendingHumanVisual = false; // Imported model errors are shown inside each live preview.
 
-    await saveCloudProfile();
+    // Local identity and presence remain usable during a cloud profile outage.
+    // A failed cloud sync must be reported, not hide the selected character.
+    let cloudWarning = "";
+    try { await saveCloudProfile(); }
+    catch (error) { cloudWarning = readableError(error); }
 
     const localNext = await window.akCompanion.localSettingsUpdate(
       localPayload({ agent_enabled: true, emergency_stop: false })
@@ -585,9 +801,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const liveState = await window.akCompanion.setAgentLive(true);
     applyLocal(liveState);
 
-    message(pendingHumanVisual
-      ? "Your selected Female/Male voice is live. AK Nova is the temporary visible companion until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
-      : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.");
+    message(cloudWarning
+      ? `Companion is enabled locally, but cloud voice settings could not sync: ${cloudWarning}. Cloud conversation and selected voice may be unavailable until reconnected.`
+      : pendingHumanVisual
+        ? "Female/Male voice identity selected. AK Nova is the temporary visual until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
+        : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.", cloudWarning ? "warning" : "info");
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
@@ -635,6 +853,114 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   });
 
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
+  q("refresh-workforce").addEventListener("click", () => {
+    void refreshBriefing();
+    void refreshVerifiedWorkforce();
+  });
+
+  let guiWindows = [];
+  let guiPlan = [];
+  const guiFeedback = (text) => { q("gui-feedback").textContent = text; };
+  q("gui-find-windows").addEventListener("click", async () => {
+    try {
+      guiWindows = await window.akCompanion.guiWindows();
+      const select = q("gui-window"); select.replaceChildren();
+      for (const [index, target] of guiWindows.entries()) {
+        const option = document.createElement("option"); option.value = String(index);
+        option.textContent = `${target.app} · ${target.title}`; select.append(option);
+      }
+      guiFeedback(guiWindows.length ? "Choose the exact owner window for each step." : "Open Notepad, Calculator or Paint, then find windows again.");
+    } catch (error) { guiFeedback(readableError(error)); }
+  });
+  q("gui-add-step").addEventListener("click", () => {
+    const target = guiWindows[Number(q("gui-window").value)];
+    if (!target || guiPlan.length >= 20) { guiFeedback("Choose a window; a plan supports up to twenty steps."); return; }
+    const operation = q("gui-operation").value;
+    const step = {app: target.app, pid: target.pid, operation, process_start_ms: target.process_start_ms, window_title: target.title};
+    if (!["inspect", "focus"].includes(operation)) step.control_type = q("gui-control-type").value;
+    const identifier = q("gui-control-id").value.trim();
+    if (identifier) step.automation_id = identifier;
+    if (operation === "set_value") step.text = q("gui-text").value;
+    guiPlan.push(step);
+    const row = document.createElement("li");
+    row.textContent = `${operation} · ${target.app} · ${target.title}${identifier ? " · " + identifier : ""}${step.text !== undefined ? " · " + step.text : ""}`;
+    q("gui-plan").append(row); guiFeedback("Review the plan, then request approval.");
+  });
+  q("gui-refresh").addEventListener("click", async () => {
+    try {
+      const data = await window.akCompanion.guiWorkflowHistory();
+      if (!Array.isArray(data?.commands)) throw new Error("Workflow results could not be verified.");
+      q("gui-results").replaceChildren();
+      for (const command of data.commands) {
+        const article = document.createElement("article"); article.className = "workforce-job";
+        const heading = document.createElement("strong");
+        heading.textContent = `${command.status} · ${command.id} · ${command.result?.completed_steps || 0} verified step receipts`;
+        article.append(heading);
+        for (const receipt of command.result?.receipts || []) {
+          const line = document.createElement("p"); line.textContent = receipt.text || receipt.method; article.append(line);
+          for (const control of receipt.controls || []) {
+            const entry = document.createElement("p");
+            entry.textContent = `${control.name || "Control"} · ${control.control_type} · ${control.automation_id || "No identifier"}`;
+            article.append(entry);
+          }
+        }
+        if (command.error_message) { const error = document.createElement("p"); error.textContent = command.error_message; article.append(error); }
+        q("gui-results").append(article);
+      }
+    } catch (error) { guiFeedback(readableError(error)); }
+  });
+  q("gui-clear").addEventListener("click", () => { guiPlan = []; q("gui-plan").replaceChildren(); });
+  q("gui-request").addEventListener("click", async () => {
+    const button = q("gui-request"); button.disabled = true;
+    try {
+      if (!guiPlan.length) throw new Error("Add a workflow step first.");
+      const result = await window.akCompanion.guiWorkflowRequest({steps: guiPlan, idempotency_key: crypto.randomUUID()});
+      if (!result?.id || !result?.approval_request_id) throw new Error("No governed approval receipt returned.");
+      guiFeedback(`Workflow ${result.status} · ${result.id}. Approve request ${result.approval_request_id} in Business OS. Execution has not been confirmed.`);
+    } catch (error) { guiFeedback(readableError(error)); }
+    finally { button.disabled = false; }
+  });
+
+  async function submitInternalWork(task) {
+    const label = q("workforce-request-feedback");
+    const system = q("run-system-snapshot");
+    const review = q("run-evidence-review");
+    if (!snapshot?.paired) {
+      label.textContent = "Pair the desktop first to request a real job.";
+      return;
+    }
+    system.disabled = true;
+    review.disabled = true;
+    label.textContent = "Requesting governed Business OS job…";
+    try {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      const key = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+      const receipt = await window.akCompanion.internalWorkRequest({
+        task, focus: "operations", idempotency_key: key,
+      });
+      if (!receipt?.id || !receipt?.status) throw new Error("No verified job receipt returned");
+      label.textContent = `Job ${receipt.status} · ID ${receipt.id}. Refresh to see worker updates; completion is not assumed.`;
+      await refreshVerifiedWorkforce();
+    } catch (error) {
+      label.textContent = "Job was not confirmed: " + readableError(error);
+    } finally {
+      system.disabled = false;
+      review.disabled = false;
+    }
+  }
+
+  q("run-system-snapshot").addEventListener("click", () => void submitInternalWork("system_snapshot"));
+  q("run-evidence-review").addEventListener("click", () => void submitInternalWork("evidence_review"));
+
+  // Passive refresh only while this tab is open. Polling never invents work
+  // or mutates tasks; backend returns authoritative worker states.
+  setInterval(() => {
+    if (snapshot?.paired &&
+      document.querySelector('.panel-page[data-page="workforce"]')?.classList.contains("active")) {
+      void refreshVerifiedWorkforce();
+    }
+  }, 20000);
 
   const VOICE_DIAG_LABELS = Object.freeze({
     "mic-ready": "Microphone permission granted and capture armed",
@@ -644,15 +970,22 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     "transcript-empty": "Google speech returned no phrase",
     "wake-matched": "Chosen wake name recognized",
     "wake-missed": "Speech ignored: wake name was not recognized",
-    "action-confirmed": "Windows action acknowledged successful spawn/result",
+    "action-confirmed": "Owner-requested local control acknowledged; full workflow completion is separate",
     "brain-request": "Executive Brain request sent",
     "response-filtered": "Internal-style response blocked before speaking",
     "request-failed": "Voice or reasoning request did not complete",
     "playback-failed": "Google speech playback did not complete",
+    "reply-ready": "Executive Brain response passed the output check",
+    "playback-started": "Speech audio playback started",
+    "job-queued": "Requested internal job receipt received; completion pending",
+    "job-completed": "Requested job completion verified from Business OS",
+    "job-unconfirmed": "Requested job failed, stopped or completion was not verified",
   });
+  let voiceDiagnosticsReading = false;
   async function refreshVoiceDiagnostics() {
     const output = q("voice-diagnostic-list");
-    if (!output) return;
+    if (!output || voiceDiagnosticsReading) return;
+    voiceDiagnosticsReading = true;
     try {
       const events = await window.akCompanion.voiceDiagnostics();
       output.replaceChildren();
@@ -667,7 +1000,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
         output.appendChild(el);
       }
     } catch (error) { output.textContent = readableError(error); }
+    finally { voiceDiagnosticsReading = false; }
   }
+  setInterval(() => {
+    if (!document.hidden && document.querySelector('.panel-page[data-page="voice"]')?.classList.contains("active")) void refreshVoiceDiagnostics();
+  }, 2000);
   q("voice-diagnostic-refresh")?.addEventListener("click", () => void refreshVoiceDiagnostics());
 
   q("test-voice-api").addEventListener("click", async () => {
@@ -696,6 +1033,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       const data = await window.akCompanion.voiceSynthesize({ text, preferred_language: q("preferred-language").value });
       if (!data?.audio_base64) throw new Error("Voice service returned no audio.");
       const audio = new Audio(`data:audio/mpeg;base64,${data.audio_base64}`);
+      audio.playbackRate = playbackRateForVoice(profile);
+      audio.preservesPitch = true;
       await audio.play();
       result.classList.add("ok");
       result.textContent = "Google Cloud voice playback passed.";
@@ -775,7 +1114,13 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     const isHuman = avatarId === "human_female" || avatarId === "human_male";
     const item = avatarById(avatarId);
     const approved = isHuman ? await selectedModelReadyFor(item) : true;
-    return { designVisible: visible, ownerPreviewIsIllustration: true, rejectedMannequinBundled: false,
+    selectedAvatar = item.id;
+    nav("avatars");
+    renderAvatarSelection();
+    await refreshDashboardAgent();
+    const preview = dashboardAgent?.diagnostics();
+
+    return { designVisible: visible, ownerPreviewIsIllustration: true, previewLoaded: preview?.loaded === true, rejectedMannequinBundled: false,
       approvedModelRequired: isHuman && !approved, transparentRobotVisualFallback: isHuman && !approved,
       voiceGender: item.voice_gender };
   };
@@ -793,3 +1138,5 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     })
     .catch((error) => message(readableError(error), "error"));
 })();
+
+

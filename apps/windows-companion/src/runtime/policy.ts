@@ -2,10 +2,12 @@ import os from "node:os";
 import path from "node:path";
 
 export const SUPPORTED_ACTIONS = new Set([
+  "gui.workflow",
   "app.launch",
   "clipboard.read",
   "clipboard.write",
   "file.read",
+  "note.create",
   "file.write",
   "file.delete",
 ]);
@@ -13,6 +15,7 @@ export const SUPPORTED_ACTIONS = new Set([
 export function allowedRoots(): string[] {
   const home = os.homedir();
   return [
+    ...(process.env.OneDrive ? [path.resolve(path.join(process.env.OneDrive, "Desktop"))] : []),
     path.resolve(path.join(home, "Desktop")),
     path.resolve(path.join(home, "Documents")),
     path.resolve(path.join(home, "Downloads")),
@@ -63,3 +66,4 @@ export function knownWindowsApp(input: unknown): { exe: string; args: string[]; 
   }
   return app;
 }
+
