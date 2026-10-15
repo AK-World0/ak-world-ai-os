@@ -121,6 +121,7 @@ fun CompanionScreen(
                         }
                     }
                 } else {
+                    CompanionWorkPanel(identity = identity)
                     RemoteWindowsPanel(identity = identity)
                     VoiceExperience(identity = identity)
 
@@ -135,3 +136,4 @@ fun CompanionScreen(
         }
     }
 }
+

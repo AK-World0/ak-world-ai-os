@@ -60,3 +60,23 @@ def test_firing_and_ack_are_distinct_from_task_completion_and_real_device_receip
     done=client.post('/api/v1/device-voice/reminders/'+item['id']+'/complete',headers=headers)
     assert done.status_code==200,done.text
     assert done.json()['task_status']=='done'
+
+
+def test_paired_android_reads_windows_reminders_and_confirms_own_task(client,auth_headers):
+    windows,_=setup_owner(client,auth_headers)
+    payload={'title':'Cross-device owner task','due_at':(datetime.now(UTC)+timedelta(hours=1)).isoformat(),'timezone':'Asia/Karachi','idempotency_key':'cross_device_0001'}
+    created=client.post('/api/v1/device-voice/reminders',headers=windows,json=payload)
+    assert created.status_code==200,created.text
+    made=client.post('/api/v1/workspaces/ak-world/devices/pairings',headers=auth_headers,json={
+        'display_name':'Existing owner phone','platform':'android','device_type':'mobile','requested_capabilities':[]})
+    assert made.status_code==201,made.text
+    paired=client.post('/api/v1/device-pairing/claim',json={'pairing_token':made.json()['pairing_token'],'device_key':uuid4().hex})
+    assert paired.status_code==200,paired.text
+    phone={'X-AK-Device-Secret':paired.json()['device_secret']}
+    listed=client.get('/api/v1/device-voice/reminders',headers=phone)
+    assert listed.status_code==200,listed.text
+    assert created.json()['id'] in {item['id'] for item in listed.json()['reminders']}
+    done=client.post('/api/v1/device-voice/reminders/'+created.json()['id']+'/complete',headers=phone)
+    assert done.status_code==200,done.text
+    assert done.json()['task_status']=='done' and not done.json()['delivery_confirmed']
+    assert client.get('/api/v1/device-voice/reminders').status_code in {401,403}

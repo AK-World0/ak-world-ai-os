@@ -1,6 +1,11 @@
 name: Android Companion
 
 on:
+  push:
+    branches: ["feature/executive-companion-*"]
+    paths:
+      - "apps/android-companion/**"
+      - ".github/workflows/android-companion.yml"
   pull_request:
     paths:
       - "apps/android-companion/**"
