@@ -1,3 +1,4 @@
+import { playbackRateForVoice } from "./voice-pace.mjs";
 import { streamPlayback } from "./streaming-playback.mjs";
 import { mouthTrack } from "./viseme-track.mjs";
 import { StreamingCapture } from "./streaming-capture.mjs";
@@ -444,6 +445,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       const mime = ["audio/mpeg", "audio/wav", "audio/ogg"].includes(payload.mime_type) ? payload.mime_type : "audio/mpeg";
       const track = mouthTrack(payload.alignment);
       const audio = new Audio(`data:${mime};base64,${payload.audio_base64}`);
+      audio.playbackRate = playbackRateForVoice(profile);
+      audio.preservesPitch = true;
       const ctx = new AudioContext();
       const source = ctx.createMediaElementSource(audio);
       const voiceAnalyser = ctx.createAnalyser();

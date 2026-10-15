@@ -1,3 +1,4 @@
+import { playbackRateForVoice } from "./voice-pace.mjs";
 import { officeState } from "./office-state.mjs";
 import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
 import { HumanAvatarRuntime } from "./avatar-runtime.js";
@@ -1021,6 +1022,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       const data = await window.akCompanion.voiceSynthesize({ text, preferred_language: q("preferred-language").value });
       if (!data?.audio_base64) throw new Error("Voice service returned no audio.");
       const audio = new Audio(`data:audio/mpeg;base64,${data.audio_base64}`);
+      audio.playbackRate = playbackRateForVoice(profile);
+      audio.preservesPitch = true;
       await audio.play();
       result.classList.add("ok");
       result.textContent = "Google Cloud voice playback passed.";

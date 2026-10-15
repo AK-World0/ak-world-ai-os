@@ -27,3 +27,4 @@ Corrected engineering candidate: fatal Electron smoke now exits nonzero; embedde
 2026-10-13: v0.5.13 existing HMAC Cloud Run speech streaming relay and immediate VRM audio cue/Stop expression updates; physical acceptance still open.
 
 2026-10-15: v0.5.14 owner physical-video review: paired candidate endpoint selector, coordinated dashboard/help, selected real 3D preview, backend-bound office, full-body framing/material preservation and microphone startup/Stop races. Private consolidated acceptance build only; wake, voice quality and physical acceptance remain open.
+2026-10-15: consolidated 0.5.14 also applies saved Chirp speaking pace at playback without double-pacing custom voices; only the final commit installer is the acceptance candidate.
