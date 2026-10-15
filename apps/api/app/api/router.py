@@ -88,3 +88,7 @@ api_router.include_router(executive_device_push_routes.router)
 api_router.include_router(executive_device_command_routes.router)
 api_router.include_router(executive_device_voice_routes.router)
 api_router.include_router(notification_routes.router)
+
+
+from app.api.routes.companion_tasks import router as companion_tasks_router
+api_router.include_router(companion_tasks_router)

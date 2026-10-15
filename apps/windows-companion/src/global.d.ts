@@ -36,6 +36,9 @@ declare global {
       claimStartupBriefing(): Promise<boolean>;
       voiceBriefing(): Promise<any>;
       verifiedWorkforce(): Promise<any>;
+      workAPI(action:string,payload?:unknown):Promise<any>;
+      workStopStatus():Promise<any>;
+      onWorkStop(listener:(status:any)=>void):()=>void;
       internalWorkRequest(payload: unknown): Promise<any>;
       reportVoiceDiagnostic(code: string): Promise<boolean>;
       voiceDiagnostics(): Promise<Array<{ code: string; at: string }>>;
@@ -48,5 +51,6 @@ declare global {
     };
   }
 }
+
 
 

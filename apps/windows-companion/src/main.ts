@@ -1,3 +1,4 @@
+import { CompanionWorkClient } from "./runtime/work-api";
 import { StreamingTTS } from "./runtime/streaming-tts";
 import { listGUIWindows } from "./runtime/gui-workflow";
 import { StreamingVoice } from "./runtime/streaming-voice";
@@ -88,6 +89,7 @@ const DEFAULT_LOCAL_SETTINGS: LocalAgentSettings = {
 const MAX_CUSTOM_MODEL_BYTES = 100 * 1024 * 1024;
 const SMOKE_MODE = process.argv.includes("--ak-smoke-test");
 
+let cancelCompanionWork = async (): Promise<void> => {};
 let mainWindow: BrowserWindow | null = null;
 let avatarWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -665,6 +667,7 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 async function takeCompanionOffline(emergency = false): Promise<void> {
   // Revoke before disk I/O so Stop cannot wait on a settings read.
   if (emergency) executionGate.setStopped(true);
+  void cancelCompanionWork();
   currentLocalSettings = {
     ...currentLocalSettings, agent_enabled: false,
     emergency_stop: emergency || currentLocalSettings.emergency_stop,
@@ -1068,6 +1071,22 @@ app.whenReady().then(async () => {
     });
     ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
 
+    const workClient = new CompanionWorkClient(async () => {
+      const target={...identity};const secret=await identityStore.loadSecret();
+      if (!secret || target.deviceId!==identity.deviceId || target.apiBaseUrl!==identity.apiBaseUrl) throw new Error("Paired owner required");
+      return {key:`${target.tenantId}:${target.deviceId}:${target.apiBaseUrl}`,
+        send:(request) => deviceVoiceRequest(target,secret,request.route as Parameters<typeof deviceVoiceRequest>[2],request.method,request.body,
+          request.route.startsWith("workforce/session/")?AbortSignal.timeout(8000):undefined)};
+    },status=>mainWindow?.webContents.send("companion:work-stop",status));
+    cancelCompanionWork=()=>workClient.stop();
+    const workHeartbeat=setInterval(()=>void workClient.heartbeat(),15000);workHeartbeat.unref();
+    ipcMain.handle("companion:work-stop-status",()=>workClient.status);
+    ipcMain.handle("companion:work-api",async(event,action:unknown,payload:unknown)=>{
+      if (![mainWindow?.webContents.id,avatarWindow?.webContents.id].includes(event.sender.id)) throw new Error("Owner surface required");
+      if (currentLocalSettings.emergency_stop && !["list-plans","read-plan","cancel-plan","list-reminders","cancel-reminder","ack-reminder","complete-reminder"].includes(String(action))) throw new Error("Emergency Stop is active");
+      return workClient.request(action,payload);
+    });
+
     ipcMain.handle("companion:internal-work-request", async (_event, payload: unknown) => {
       const secret = await identityStore.loadSecret();
       if (!secret) throw new Error("Secure device credential is unavailable.");
@@ -1146,7 +1165,7 @@ app.whenReady().then(async () => {
         schema_version: 1,
       };
 
-      if (next.emergency_stop) executionGate.setStopped(true);
+      if (next.emergency_stop) { executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1163,10 +1182,11 @@ app.whenReady().then(async () => {
     });
 
     ipcMain.handle("companion:set-agent-live", async (_event, enabled: unknown) => {
+      if (enabled===false) void cancelCompanionWork();
       if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
       const current = await loadLocalSettings();
       const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
-      if (next.emergency_stop) executionGate.setStopped(true);
+      if (next.emergency_stop) { executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1292,5 +1312,6 @@ app.on("will-quit", () => {
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 });
+
 
 

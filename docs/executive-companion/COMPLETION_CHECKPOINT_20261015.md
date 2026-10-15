@@ -20,3 +20,11 @@ contextual avatar behavior and broader GUI integration remain unfinished.
 No physical retest requested. Do not publish another installer until the consolidated
 implementation and regression gates are complete. Preserve original pairing/signing,
 main, Astra, CINEON and the existing isolated staging boundary.
+
+## Recovered implementation continuation
+- Specialist plans now have dashboard preview/confirm/results and voice proposals with explicit confirmation.
+- Persistent reminders reuse scheduled jobs and the current notification fanout; edit/cancel/acknowledge and owner-marked task completion are separate. Firing or acknowledging a reminder does not mark the actual task done.
+- Backend worker session renewals expire after 45 seconds if contact is lost. Stop-before-start, late responses, identity binding and pre-phase authorization are guarded. Failed remote Stop is visibly unconfirmed.
+- New API adapter is registered alongside existing routers, preserving the original voice-router contract.
+- Fresh local validation: 5 plan/reminder integration tests passed; 17 plan/provider/voice regressions passed before the additional reminder adapter. Work client race tests and work-console tests passed. Final consolidated regression and voice-intent checks are still required.
+- No candidate installer/version bump or physical acceptance is claimed by this checkpoint. Broader GUI, contextual avatar/busy behavior, Android UI and isolated staging readiness remain active development tasks.

@@ -1,3 +1,4 @@
+import { ownerWords, confirmationIntent, reviewIntent, reminderIntent } from "./work-intent.mjs";
 import { WorkFollowupTracker, workFollowupText } from "./work-followup.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { streamPlayback } from "./streaming-playback.mjs";
@@ -20,6 +21,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   human.setPresentationMode("desktop");
 
   const workFollowups = new WorkFollowupTracker();
+  const planFollowups = new WorkFollowupTracker();
+  let pendingWork=null;
   let snapshot = null;
   let profile = {
     assistant_name: "Executive Companion",
@@ -169,6 +172,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (/[\u0900-\u097f]/u.test(value)) return "hi";
 
     const lower = value.toLowerCase();
+    if (/^(?:haan|han|yes|no|confirm|cancel)[\s,.!]*$/i.test(lower.trim())) return preferredLanguage;
+    if (/\b(?:yaad|yad|dilana|baad|ghante|baje|subah|shaam|raat)\b/i.test(lower)) return "roman_ur";
     const roman = [
       "mujhe","mera","meri","mere","kya","kia","kaise","kase","batao","bata",
       "karna","karo","hai","hain","ho","nahi","nahin","acha","theek","thik",
@@ -290,7 +295,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     }
     const isLive = localSettings.agent_enabled === true && localSettings.emergency_stop !== true;
     human.setScale(localSettings.avatar_scale || profile.avatar_scale || 70);
-    if (!isLive || localSettings.mic_muted) workFollowups.clear();
+    if (!isLive || localSettings.mic_muted) { workFollowups.clear(); planFollowups.clear(); pendingWork=null; }
     if (!isLive) {
       greetedThisPresence = false;
       conversationActiveUntil = 0;
@@ -579,6 +584,45 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop) return;
     greetedThisPresence = true;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
+    let addressed=ownerWords(text);
+    for(const name of wakeCandidates()) if(addressed.startsWith(name+" ")) { addressed=addressed.slice(name.length).trim(); break; }
+    const decision=confirmationIntent(addressed);
+    if(pendingWork && decision){
+      const pending=pendingWork;
+      if(decision==="cancel" || Date.now()>pending.until){pendingWork=null;await confirm("Theek hai, koi naya kaam execute nahi kiya.");return true;}
+      try{
+        const result=await window.akCompanion.workAPI(pending.kind==="plan"?"submit-plan":"create-reminder",pending.payload);
+        if(!conversation.current(ticket))return true;
+        pendingWork=null;
+        if(pending.kind==="plan")planFollowups.watch({id:result.id});
+        await confirm(pending.kind==="plan"?"Plan queue ho gaya hai. Verified result milne par bataunga; queue hona completion nahi hai.":"Reminder save ho gayi hai. Aapka asal task abhi complete mark nahi hua.");
+      }catch{await confirm("Save ya queue hone ki tasdeeq nahi hui. Dobara confirm karne par wohi request key use hogi.");}
+      return true;
+    }
+    if(!decision)pendingWork=null;
+    const reminder=reminderIntent(addressed);
+    if(reminder){
+      if(reminder.error){await confirm(reminder.error);return true;}
+      const payload={...reminder,idempotency_key:crypto.randomUUID().replaceAll("-","")};
+      pendingWork={kind:"reminder",payload,until:Date.now()+60000};
+      await confirm(`${owner}, ${new Date(payload.due_at).toLocaleString()} ${payload.timezone} par ${payload.title} ki reminder set karun? Haan confirm ya cancel kahein.`);
+      if(conversation.current(ticket))activateConversation();
+      return true;
+    }
+    const plan=reviewIntent(addressed);
+    if(plan){
+      try{
+        const payload={...plan,idempotency_key:crypto.randomUUID().replaceAll("-","")};
+        const preview=await window.akCompanion.workAPI("preview-plan",payload);
+        if(!conversation.current(ticket))return true;
+        if(preview.source!=="verified_tenant_database"||!Array.isArray(preview.steps))throw Error("Unverified plan");
+        pendingWork={kind:"plan",payload,until:Date.now()+60000};
+        await confirm(`${owner}, is internal review ke liye ${preview.steps.map(step=>step.agent_name).join(", ")} ka plan hai. Existing permissions aur budget apply honge. Confirm karne ke liye haan kahein, ya cancel.`);
+        if(conversation.current(ticket))activateConversation();
+      }catch{await confirm("Is request ke liye enabled specialist plan verify nahi hua. Agents aur Work mein availability dekhein; maine koi kaam complete assume nahi kiya.");}
+      return true;
+    }
+
     const greeting = preferredLanguage === "en"
       ? `Hello ${owner}. I'm ready. What would you like me to do?`
       : `Assalam o Alaikum ${owner}. Main ready hoon. Batayein, kya karna hai?`;
@@ -1166,6 +1210,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
   async function applySnapshot(next) {
     if (snapshot && (snapshot.deviceId !== next?.deviceId || snapshot.tenantId !== next?.tenantId || snapshot.apiBaseUrl !== next?.apiBaseUrl)) workFollowups.clear();
+    if (snapshot && (snapshot.deviceId!==next?.deviceId || snapshot.tenantId!==next?.tenantId || snapshot.apiBaseUrl!==next?.apiBaseUrl)) { planFollowups.clear(); pendingWork=null; }
     snapshot = next || {};
     if (snapshot.paired && localSettings.agent_enabled && !localSettings.emergency_stop) {
       await refreshProfile();
@@ -1174,7 +1219,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       if (!greetedThisPresence) void greetOnActivation();
 
     } else {
-      workFollowups.clear();
+      workFollowups.clear(); planFollowups.clear(); pendingWork=null;
       stopMicrophone();
       stopCurrentAudio();
       busyGenerating = false;
@@ -1247,12 +1292,18 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
   setInterval(async () => {
     if (!snapshot?.paired || !localSettings.agent_enabled || localSettings.emergency_stop || localSettings.mic_muted) return;
+    try {
+      await planFollowups.poll(async()=>{
+        const data=await window.akCompanion.workAPI("list-plans");
+        return {source:"verified_tenant_database",jobs:(data.plans||[]).filter(p=>p.source==="verified_tenant_database").map(p=>({id:p.id,status:p.status,result_summary:{}}))};
+      });
+    } catch { /* No completion is inferred from an unavailable plan. */ }
     try { await workFollowups.poll(() => window.akCompanion.verifiedWorkforce()); }
     catch { return; } // Failed authorization/read is never reported as a completed task.
     if (!snapshot?.paired || !localSettings.agent_enabled || localSettings.emergency_stop ||
         localSettings.mic_muted || quietNow() || speaking || busyGenerating || transcribing ||
         utteranceActive || conversationIsActive()) return;
-    const result = workFollowups.takeReady();
+    const result = planFollowups.takeReady() || workFollowups.takeReady();
     if (!result) return;
     voiceDiagnostic(result.status === "completed" ? "job-completed" : "job-unconfirmed");
     const epoch = speechEpoch;
@@ -1307,4 +1358,5 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     stopCurrentAudio();
   });
 })();
+
 

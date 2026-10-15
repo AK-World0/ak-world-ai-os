@@ -1,3 +1,4 @@
+import { ownerWords, confirmationIntent, reviewIntent, reminderIntent } from "../src/renderer/work-intent.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {WorkFollowupTracker, workFollowupText} from "../src/renderer/work-followup.mjs";
@@ -36,7 +37,7 @@ test("actual voice-control handler does not resurrect a late queue receipt after
  const end=source.indexOf("  async function handleUtterance(",start);
  assert.ok(start>0&&end>start);
  let finish;let active=true;const watched=[];const spoken=[];
- const context={normalizeWords:t=>t.toLowerCase(),localSettings:{owner_name:"Boss",agent_enabled:true},snapshot:{paired:true},
+ const context={ownerWords,confirmationIntent,reviewIntent,reminderIntent,wakeCandidates:()=>["astra"],pendingWork:null,normalizeWords:t=>t.toLowerCase(),localSettings:{owner_name:"Boss",agent_enabled:true},snapshot:{paired:true},
    conversation:{current:()=>active},speakLocalConfirmation:async text=>spoken.push(text),
    crypto:{getRandomValues:bytes=>bytes.fill(1)},workFollowups:{watch:r=>{watched.push(r);return true;}},voiceDiagnostic:()=>{},
    window:{akCompanion:{internalWorkRequest:()=>new Promise(resolve=>{finish=resolve;})}}};
@@ -55,7 +56,7 @@ test("actual follow-up delivery owns pending synthesis and cannot clear a newer 
  let tick,finish,taken=0;
  const context={snapshot:{paired:true},localSettings:{agent_enabled:true},speaking:false,busyGenerating:false,transcribing:false,
    utteranceActive:false,speechEpoch:0,preferredLanguage:"en",quietNow:()=>false,conversationIsActive:()=>false,
-   workFollowups:{poll:async()=>{},takeReady:()=>{taken++;return {status:"completed"};}},
+   planFollowups:{poll:async()=>{},takeReady:()=>null},workFollowups:{poll:async()=>{},takeReady:()=>{taken++;return {status:"completed"};}},
    window:{akCompanion:{}},voiceDiagnostic:()=>{},workFollowupText:()=>"verified report",
    speakText:()=>new Promise(resolve=>{finish=resolve;}),setInterval:callback=>{tick=callback;}};
  vm.runInNewContext(source.slice(start,end),context);
@@ -64,3 +65,4 @@ test("actual follow-up delivery owns pending synthesis and cannot clear a newer 
  context.speechEpoch++;context.busyGenerating=true; // New owner turn after cancelling old synthesis.
  finish();await pending;assert.equal(context.busyGenerating,true);
 });
+

@@ -1671,8 +1671,3 @@ async def streaming_synthesize(websocket: WebSocket) -> None:
     finally:
         if owns_stream and device_id is not None:
             _active_tts_devices.discard(device_id)
-
-
-
-from app.api.routes.companion_tasks import router as companion_tasks_router
-router.include_router(companion_tasks_router)

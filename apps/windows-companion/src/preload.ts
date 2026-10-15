@@ -42,6 +42,12 @@ contextBridge.exposeInMainWorld("akCompanion", {
   claimStartupBriefing: () => ipcRenderer.invoke("companion:claim-startup-briefing"),
   voiceBriefing: () => ipcRenderer.invoke("companion:voice-briefing"),
   verifiedWorkforce: () => ipcRenderer.invoke("companion:verified-workforce"),
+  workAPI:(action:string,payload?:unknown)=>ipcRenderer.invoke("companion:work-api",action,payload),
+  workStopStatus:()=>ipcRenderer.invoke("companion:work-stop-status"),
+  onWorkStop:(listener:(status:unknown)=>void):Unsubscribe=>{
+    const handler=(_event:unknown,status:unknown)=>listener(status);
+    ipcRenderer.on("companion:work-stop",handler);return ()=>ipcRenderer.removeListener("companion:work-stop",handler);
+  },
   internalWorkRequest: (payload: unknown) => ipcRenderer.invoke("companion:internal-work-request", payload),
   reportVoiceDiagnostic: (code: string) => ipcRenderer.invoke("companion:voice-diagnostic-event", code),
   voiceDiagnostics: () => ipcRenderer.invoke("companion:voice-diagnostics"),
@@ -80,5 +86,6 @@ contextBridge.exposeInMainWorld("akCompanion", {
     return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });
+
 
 

@@ -3,8 +3,8 @@ import type { StoredIdentity } from "./types";
 export async function deviceVoiceRequest(
   identity: StoredIdentity,
   secret: string,
-  route: "gui/permissions" | "gui/workflows" | "capabilities" | "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
-  method: "GET" | "PUT" | "POST",
+  route: `workforce/plans/${string}` | `workforce/session/${string}` | `reminders/${string}` | "workforce/plans" | "reminders" | "gui/permissions" | "gui/workflows" | "capabilities" | "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
+  method: "GET" | "PUT" | "POST" | "PATCH",
   payload?: unknown,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
@@ -51,3 +51,4 @@ export async function deviceVoiceRequest(
   }
   return data;
 }
+

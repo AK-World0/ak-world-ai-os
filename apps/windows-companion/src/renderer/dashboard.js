@@ -1,3 +1,4 @@
+import { mountWorkConsole } from "./work-console.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { officeState } from "./office-state.mjs";
 import { AVATAR_CATALOG, avatarById } from "./avatar-catalog.js";
@@ -6,11 +7,15 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
 (() => {
   if (!window.akCompanion) return;
 
+  let workConsole=null;
   let snapshot = null;
   let profile = null;
   let local = null;
   let selectedAvatar = "ak_bot_blue";
 
+  window.akCompanion.onWorkStop?.(status=>{
+    message(String(status.message||""),status.status==="unconfirmed"?"error":"warning");
+  });
   const q = (id) => document.getElementById(id);
   const navButtons = [...document.querySelectorAll(".nav-item")];
   const pages = [...document.querySelectorAll(".panel-page")];
@@ -160,6 +165,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   function nav(target) {
     navButtons.forEach((button) => button.classList.toggle("active", button.dataset.target === target));
     if (target === "workforce" && snapshot?.paired) {
+      void workConsole?.refresh();
       void refreshBriefing();
       void refreshVerifiedWorkforce();
     }
@@ -853,6 +859,8 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   });
 
   q("refresh-briefing").addEventListener("click", () => void refreshBriefing());
+  workConsole=mountWorkConsole(window.akCompanion,{q,paired:()=>snapshot?.paired===true,
+    visible:()=>document.querySelector('.panel-page[data-page="workforce"]')?.classList.contains("active")});
   q("refresh-workforce").addEventListener("click", () => {
     void refreshBriefing();
     void refreshVerifiedWorkforce();
@@ -1138,5 +1146,6 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     })
     .catch((error) => message(readableError(error), "error"));
 })();
+
 
 

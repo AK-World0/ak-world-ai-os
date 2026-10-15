@@ -112,11 +112,19 @@ def companion_job_allowed(db: Session,job: JobRun) -> bool:
     if task.assignee_id!=meta.get('requested_by_user_id') or not any(s.get('job_id')==job.id and s.get('agent_id')==job.owner_id for s in (task.task_metadata or {}).get('steps',[])):return False
     device=db.scalar(select(ExecutiveDevice).where(ExecutiveDevice.id==meta.get('requested_from_device')).execution_options(populate_existing=True))
     if device is None or device.tenant_id!=job.tenant_id or device.owner_user_id!=task.assignee_id or device.status!='trusted' or device.revoked_at is not None or (device.device_metadata or {}).get('companion_work_session')!=meta.get('work_session_id'):return False
-    user=db.get(User,task.assignee_id);tenant=db.get(Tenant,job.tenant_id)
+    try:
+        expires=datetime.fromisoformat(str((device.device_metadata or {}).get('companion_work_expires_at')))
+        if expires.tzinfo is None or expires<=datetime.now(UTC):return False
+    except (ValueError,TypeError):return False
+    user=db.scalar(select(User).where(User.id==task.assignee_id).execution_options(populate_existing=True))
+    tenant=db.scalar(select(Tenant).where(Tenant.id==job.tenant_id).execution_options(populate_existing=True))
     if user is None or not user.is_active or tenant is None or tenant.status!='active':return False
     membership=get_membership_for_workspace(db,user_id=user.id,workspace_slug=tenant.slug)
     if membership is None:return False
+    db.expire(membership.role,['permissions'])
     permissions={p.code for p in membership.role.permissions}
+    from app.services.entitlements import tenant_has_module
+    if not user.is_platform_admin and not tenant_has_module(db,tenant_id=tenant.id,module_key='workflows'):return False
     required=set(meta.get('required_permissions') or [])|{'jobs.manage','projects.manage','agents.view'}
-    agent=db.get(AIEmployee,job.owner_id)
+    agent=db.scalar(select(AIEmployee).where(AIEmployee.id==job.owner_id).execution_options(populate_existing=True))
     return bool((user.is_platform_admin or required.issubset(permissions)) and agent is not None and agent.tenant_id==job.tenant_id and agent.is_active and agent.status not in {'paused','inactive','disabled'})

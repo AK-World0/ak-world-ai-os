@@ -167,6 +167,18 @@
       <section class="panel-page" data-page="workforce">
         <p class="usage-guide">Yahan registered specialists aur asli jobs dikhte hain. Run system snapshot ek internal read-only report job hai; external app action nahi. Working animation sirf matching running job par chalegi.</p>
         <div class="section-intro"><div><p class="eyebrow">AGENTS & WORK</p><h2>One owner-facing companion, many specialist workers</h2><p>This is the control layer for future Facebook, Instagram, traffic, research, sales and operations agents.</p></div><div class="purpose-card"><strong>Owner experience</strong><p>You ask one companion for a result. It routes work to the correct specialist and reports back.</p></div></div>
+        <article id="companion-work-console" class="card form-card">
+          <div class="card-head"><div><h3>Plan, assign and review</h3><p>Choose existing specialists for an internal company review. A preview creates no jobs. Provider-disabled reviews return database evidence, not invented AI analysis.</p></div><button id="companion-work-refresh" class="button ghost" type="button">Refresh plans &amp; reminders</button></div>
+          <div class="form-grid"><label>Work objective<input id="companion-objective" maxlength="2000" placeholder="Review project delays and sales priorities" /></label>
+          <label>Review areas<select id="companion-review-areas" multiple size="5"><option value="operations" selected>Operations / projects</option><option value="lead_research">Existing leads &amp; research evidence</option><option value="sales_crm">Sales &amp; CRM</option><option value="email_calendar">Mirrored inbox &amp; calendar</option><option value="daily_reporting">Daily company report</option></select></label></div>
+          <div class="test-row"><button id="companion-plan-preview" class="button ghost" type="button">Preview specialist plan</button><button id="companion-plan-run" class="button primary" type="button" disabled>Confirm and run plan</button></div>
+          <p id="companion-work-feedback" class="hint" role="status" aria-live="polite">Only enabled, registered specialists can receive these jobs. Existing permissions and spending limits remain in force.</p>
+          <div id="companion-plan-results" aria-label="Verified specialist plan results"></div>
+          <h3>Tasks &amp; durable reminders</h3><p>Scheduled by the backend and delivered through existing paired-device notifications. A reminder firing does not complete your actual task.</p>
+          <div class="form-grid"><label>Task<input id="companion-reminder-title" maxlength="220" placeholder="Review tomorrow's meeting notes" /></label><label>Remind at<input id="companion-reminder-due" type="datetime-local" /></label><label>Device timezone<input id="companion-reminder-zone" readonly /></label></div>
+          <div class="test-row"><button id="companion-reminder-save" class="button primary" type="button">Create reminder</button><button id="companion-reminder-new" class="button ghost" type="button">New reminder</button></div>
+          <div id="companion-reminder-results" aria-label="Persistent owner reminders"></div>
+        </article>
         <article class="card"><div class="card-head"><div><h3>Verified work activity</h3><p>Live jobs from the paired AK World Business OS. A specialist is not called active without a real assigned job.</p></div><button type="button" id="refresh-workforce" class="button ghost">Refresh work</button></div><div class="test-row"><button type="button" id="run-system-snapshot" class="button primary">Run system snapshot</button><button type="button" id="run-evidence-review" class="button ghost">Review operations evidence</button></div><p id="workforce-request-feedback" class="hint" role="status" aria-live="polite">These are real internal Business OS jobs. No external actions.</p><h3>Agent Town <small class="town-source">Live database view · no simulated assignments</small></h3><div id="agent-town" class="agent-town" aria-label="Verified specialists at their desks"></div><h3>Verified specialists</h3><p id="verified-agent-status" aria-live="polite" class="hint">Agent roster is not loaded yet.</p><div id="verified-agent-list" class="agent-list" aria-label="Verified AI specialists"></div><h3>Reported jobs</h3><p id="workforce-status" role="status" aria-live="polite" class="hint">Pair this device to load real job status.</p><div id="workforce-jobs" class="agent-list" aria-label="Verified job activity"></div><p class="hint">Only authenticated Business OS records are displayed. Desk activity follows reported statuses; task assignments are never invented.</p></article>
       </section>
 
@@ -209,5 +221,6 @@
   <script type="module" src="./dashboard.js"></script>
 </body>
 </html>
+
 
 

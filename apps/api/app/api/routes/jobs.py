@@ -158,6 +158,8 @@ def create_schedule(payload: ScheduleCreate, db: DbSession, access: Annotated[Wo
         if allowed_focus and focus not in allowed_focus:
             raise HTTPException(status_code=400, detail="Unsupported workflow evidence focus")
         schedule_metadata.update({"workflow_builder": True, "external_execution": False, "outbound_enabled": False})
+    if payload.handler_key.startswith("companion."):
+        raise HTTPException(status_code=400,detail="Use the identity-bound Companion endpoint")
     if payload.handler_key not in SAFE_HANDLER_KEYS:
         raise HTTPException(status_code=400, detail="Handler is not enabled in the controlled worker registry")
     item = JobSchedule(
@@ -273,6 +275,8 @@ def list_job_events(job_id: str, db: DbSession, access: Annotated[WorkspaceAcces
 
 @router.post("", response_model=JobRead, status_code=status.HTTP_201_CREATED)
 def create_job(payload: JobCreate, db: DbSession, access: Annotated[WorkspaceAccess, Depends(require_permission("jobs.manage"))]) -> JobRead:
+    if payload.handler_key.startswith("companion."):
+        raise HTTPException(status_code=400,detail="Use the identity-bound Companion endpoint")
     if payload.handler_key not in SAFE_HANDLER_KEYS:
         raise HTTPException(status_code=400, detail="Handler is not enabled in the controlled worker registry")
     if payload.idempotency_key:
@@ -359,3 +363,4 @@ def act_on_job(job_id: str, payload: JobAction, db: DbSession, access: Annotated
     record_audit_event(db, tenant_id=access.membership.tenant_id, actor_user_id=access.user.id, action=f"job.{action}", resource_type="job_run", resource_id=item.id, metadata={"note": payload.note or "", "status": item.status})
     db.commit(); db.refresh(item)
     return serialize_job(item)
+

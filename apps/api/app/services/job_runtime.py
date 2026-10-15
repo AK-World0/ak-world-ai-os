@@ -65,6 +65,7 @@ from app.services.operating_agent_provider_execution import (
 )
 
 SAFE_HANDLER_KEYS = {
+    "companion.reminder",
     "internal.system_snapshot",
     "internal.safe_fail_once",
     "internal.agent_operational_review",
@@ -159,6 +160,11 @@ def _count(db: Session, model: type[Any], tenant_id: str) -> int:
 
 def run_handler(db: Session, job: JobRun) -> HandlerResult:
     ensure_safe_handler(job.handler_key)
+    if job.handler_key == "companion.reminder":
+        from app.services.companion_reminders import deliver_reminder
+        result=deliver_reminder(db,job)
+        return HandlerResult(message="Reminder notification prepared; actual task and device delivery remain separate.",result=result,evidence=result)
+
     if job.handler_key == "internal.safe_fail_once":
         fail_until_attempt = int(job.run_metadata.get("fail_until_attempt", 1))
         if job.attempt <= fail_until_attempt:
@@ -1022,6 +1028,10 @@ def execute_job_once(db: Session, job_id: str, worker_key: str) -> JobRun:
                 message="Maximum attempts reached; job failed safely.",
                 evidence={"error": str(exc)},
             )
+    if not companion_job_allowed(db,job):
+        job.status="cancelled";job.completed_at=utc_now();job.next_run_at=None
+        job.locked_by=None;job.locked_at=None
+        append_job_event(db,job,event_type="cancelled",message="Owner stopped or revoked work during the last phase; no subsequent phase will run.")
     sync_plan(db,job)
     db.commit()
     db.refresh(job)
