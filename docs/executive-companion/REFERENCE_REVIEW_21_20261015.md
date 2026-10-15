@@ -75,7 +75,7 @@ physical evidence. The project is not final merely because every workflow is gre
 - Live Voice panel refreshes event types only while visible; tracks reply/playback and
   actual requested-job evidence. No raw conversation transcript is persisted by this feature.
 - Regression coverage: wrong-job/partial/queue non-success, allowed evidence, duplicate
-  completion, Stop/resume late read, untrusted snapshot, bounded overlapping polling.
+  completion, Stop/resume late read, untrusted snapshot, bounded overlapping polling, late queue receipts and owner interruption during follow-up synthesis.
 
 ## Validation / protected baseline
 
@@ -84,7 +84,7 @@ At `85b3cb7`, Windows CI `38699650485`, Android CI `38699657861`, Backend Qualit
 including full API/PostgreSQL completed successfully. This certifies that source baseline,
 not this new batch or physical hardware.
 
-New follow-up batch local checks: 29 renderer tests passed, 15 runtime tests passed with the
+New follow-up batch local checks: 30 renderer tests passed, 15 runtime tests passed with the
 Windows-only UIA parser test skipped on Linux; TypeScript check passed. Exact new-commit
 Windows/installer and engineering CI must be recorded separately after push.
 

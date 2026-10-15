@@ -1255,7 +1255,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     const result = workFollowups.takeReady();
     if (!result) return;
     voiceDiagnostic(result.status === "completed" ? "job-completed" : "job-unconfirmed");
-    await speakText(workFollowupText(result, preferredLanguage));
+    const epoch = speechEpoch;
+    busyGenerating = true; // Synthesis is an owned reply too: owner barge-in must revoke it.
+    try { await speakText(workFollowupText(result, preferredLanguage)); }
+    finally { if (epoch === speechEpoch) busyGenerating = false; }
   }, 5000);
 
   window.akCompanion.onSnapshot((next) => void applySnapshot(next));
