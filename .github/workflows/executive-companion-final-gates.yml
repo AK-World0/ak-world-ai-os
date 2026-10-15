@@ -144,7 +144,9 @@ jobs:
         run: python -m unittest discover -s scripts -p 'test_existing_android_signer.py' -v
       - name: Android unit tests, debug and unsigned release APK compile
         working-directory: apps/android-companion
-        run: gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
+        run: |
+          gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease
+          python scripts/check_voice_work_tests.py
   speech-tools:
     name: Real phonetic audio analysis and Google async provider contract
     runs-on: ubuntu-latest

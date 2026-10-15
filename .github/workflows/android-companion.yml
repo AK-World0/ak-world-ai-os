@@ -33,7 +33,9 @@ jobs:
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
       - name: Unit tests and debug APK compile
         working-directory: apps/android-companion
-        run: gradle --no-daemon testDebugUnitTest assembleDebug
+        run: |
+          gradle --no-daemon testDebugUnitTest assembleDebug
+          python3 scripts/check_voice_work_tests.py
 
   package:
     if: github.event_name == 'workflow_dispatch'

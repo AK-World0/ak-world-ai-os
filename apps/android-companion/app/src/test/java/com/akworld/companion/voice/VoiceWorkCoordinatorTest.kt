@@ -103,4 +103,17 @@ class VoiceWorkCoordinatorTest {
         assertTrue(work.status.contains("unconfirmed")); assertFalse(work.status.contains("confirmed complete"))
     }
 
+    @Test fun trackingLimitNeverDispatchesAnUntrackedNinthPlanAndRetiresTerminalHistory() {
+        val api = object : Transport() {
+            override fun submit(request: VoicePlanRequest, session: String): VoicePlanReceipt {
+                requests.add(request); return VoicePlanReceipt("owned-plan-${requests.size}", "queued", true)
+            }
+        }
+        val work = VoiceWorkCoordinator(api)
+        repeat(8) { work.handle("project review karo"); work.handle("haan") }
+        assertTrue(work.handle("sales report do")!!.text.contains("Aath")); assertEquals(8, api.requests.size)
+        api.outcome = "completed"; work.poll()
+        work.handle("sales report do"); work.handle("haan"); assertEquals(9, api.requests.size)
+    }
+
 }

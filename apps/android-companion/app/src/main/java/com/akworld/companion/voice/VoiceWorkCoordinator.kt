@@ -28,6 +28,7 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
     private var proposal: Proposal? = null
     private var session: Session? = null
     private val tracked = linkedSetOf<String>()
+    private val terminal = linkedSetOf<String>()
     @Volatile var status: String = "No voice work requested."
         private set
     fun resume() = synchronized(lock) {
@@ -40,7 +41,7 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
     private fun current(generation: Long) = synchronized(lock) { epoch == generation && !paused }
     fun revoke(): WorkStopTicket? = synchronized(lock) {
         if (paused && session == null) return@synchronized null
-        epoch++; paused = true; proposal = null; tracked.clear()
+        epoch++; paused = true; proposal = null; tracked.clear(); terminal.clear()
         val id = session?.id; session = null
         status = if (id == null) "Local voice work stopped." else "Local voice work stopped; backend Stop confirmation pending."
         id?.let { WorkStopTicket(it, epoch) }
@@ -80,6 +81,7 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
         }
         synchronized(lock) {
             if (epoch != generation || paused) return null
+            terminal.clear(); terminal.addAll(records.filter { it.status in setOf("completed", "failed", "cancelled") }.map { it.id })
             status = records.joinToString("\n") { "Plan ${it.id.take(8)}: ${it.status}." + if (it.status == "completed" && it.summary.isNotBlank()) " ${it.summary.take(1000)}" else "" }
             return status
         }
@@ -133,6 +135,13 @@ class VoiceWorkCoordinator(private val api: VoiceWorkTransport, private val now:
         synchronized(lock) { if (epoch == generation) proposal = null }
         val reviews = reviewProfiles(words)
         if (reviews.isEmpty()) return null
+        synchronized(lock) {
+            if (tracked.size >= 8) {
+                val finished = tracked.firstOrNull { it in terminal }
+                if (finished == null) return WorkVoiceReply("Aath plans abhi track ho rahe hain. Pehle work status check karein; koi naya plan dispatch nahi kiya.")
+                tracked.remove(finished); terminal.remove(finished)
+            }
+        }
         val request = VoicePlanRequest(text.trim().take(2000), reviews, UUID.randomUUID().toString())
         return try {
             val preview = api.preview(request)
