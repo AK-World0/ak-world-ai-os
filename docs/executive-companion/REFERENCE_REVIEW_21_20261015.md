@@ -23,7 +23,9 @@ new two at approximately four-second intervals, with enlarged dashboard/details 
 This is visual sampling across the complete durations, not continuous frame-by-frame viewing.
 Full audio tracks were decoded locally and processed with the cached offline speech model.
 The first fast transcription pass produced repetitions and omissions; those are rejected as
-evidence. A slower independent transcription recheck is in progress. Exact words, accent,
+evidence. Six original clips also received a slower independent transcription recheck, which
+still had unclear passages. Repeating unreliable automatic passes is not represented as
+complete word-for-word listening. Exact words, accent,
 voice-provider identity and every spoken sentence are not certified by this process.
 No private recordings were uploaded to a new transcription service. No fabricated dialogue
 or marketing statement becomes a verified execution result.
@@ -34,13 +36,14 @@ or marketing statement becomes a verified execution result.
 |---|---|---|---|
 | 20, 00:00–00:26 | Owner enables an autonomous mode, asks to check a project; assistant claims control/already checked | Clear mode/permission indication; actually dispatch a requested task and report its evidence | Speech claims alone do not prove project inspection or unrestricted computer access |
 | 20, dashboard throughout | Real-time transcription area, Agent Team, Automation, Mobile Connect, Settings; quick tools; time/system widgets | Understandable live activity and work progress in the existing dashboard | No fake CPU/maps/stats or always-on private transcript logging; permissioned tools only |
-| 20, 00:56–end | Conversational banter about owner decisions and assistant execution | Fluent turn-taking and consistent owner-selected personality | No pretending to hold unlimited power or claiming unexecuted work |
+| 20, ~00:28–00:52, enlarged on-screen transcription | Claims 23 bugs, 7 security vulnerabilities, 4 performance bottlenecks; 'fixing them' and 'tests running' after owner says stop | Evidence-backed code review, scoped changes, actual test receipts, immediate owner Stop | Counts/tests are dialogue claims, not shown code/test evidence; owner Stop must override autonomous mode |\n| 20, 00:56–end | Conversational banter about owner decisions and assistant execution | Fluent turn-taking and consistent owner-selected personality | No pretending to hold unlimited power or claiming unexecuted work |
 | 21, 00:00–00:15 | Date/birthday conversation and digital cake | Owner-approved milestones, remembered preferences, contextual conversation and expressive presentation | Do not invent owner facts, dates, reminders or a human biography |
 | 21, ~00:15–00:43 | Owner says busy; dramatic hurt/uninstall/memory-deletion sequence | Busy/quiet preference should be respected; expressive animation is a benchmark | No guilt, threatened self-deletion, automatic uninstall, memory wipe or pairing reset |
 | 21, ~00:43–end | Staged shutdown/deletion graphics and promotional ending | Clear user-controlled privacy and lifecycle controls | Animation percentages are not evidence of real deletion or authority to delete data |
 
-The 00:26–00:56 dialogue in reference 20 and portions of reference 21 remain uncertain in
-ASR. No extra requirement is inferred from those words.
+The 00:26–00:56 audio in reference 20 and portions of reference 21 remain uncertain in
+ASR. Enlarged on-screen transcription at 28, 36, 44, 52 and 60 seconds corroborates the
+specific software-check/Stop observations above. It does not prove the claimed operations.
 
 ## Consolidated acceptance comparison
 
