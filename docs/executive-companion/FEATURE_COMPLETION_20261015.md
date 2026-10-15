@@ -38,5 +38,4 @@ Do not silently activate paused specialists/providers. Database evidence is not 
 No main merge, production change, shared-proxy restart, pairing reset, Android signing change,
 new purchase, installer publication or final physical PASS is authorized by this document.
 
-Broader browser automation, additional Android voice orchestration, final consolidated packaging
-and isolated staging/device acceptance remain separate project work.
+Governed browser click/fill/navigation is now implemented in the separate controlled-session scope documented in `BROWSER_AUTOMATION_20261015.md`. Additional Android voice orchestration, final consolidated packaging and isolated staging/device acceptance remain separate project work.

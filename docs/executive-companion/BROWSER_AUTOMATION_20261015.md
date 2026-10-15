@@ -37,8 +37,12 @@ click postcondition, exact navigation, password/ambiguous/commit rejection and S
 The fixture intercepts only its non-network `.invalid` origin in smoke mode; it is not an
 authorization bypass for normal runtime sessions.
 
-Fresh Windows CI/Electron and full backend regression must pass before calling this batch
-engineering-verified. Owner-selected website/device acceptance remains separate.
+Code commit `080fc16793b801f33c9c891db55da56cd4c259ba`:
+- Local backend browser tests: 10 passed, including approval/idempotency/grant revocation.
+- Fresh Windows CI job `116592484077`: SUCCESS; 24 runtime tests and 49 renderer tests passed, zero failures.
+- Real Electron evidence: `AK_CONTROLLED_BROWSER_SMOKE=PASS fill=readback click=postcondition navigation=exact stop=revoked private=blocked`; `AK_RUNTIME_SMOKE=PASS`.
+- CI run: https://github.com/AK-World0/ak-world-ai-os/actions/runs/38784382548 . Full API/Android combined jobs were still in progress when the Windows evidence was recorded; no whole-run success is inferred.
+- Owner-selected real website/device acceptance and isolated staging deployment are NOT TESTED.
 
 No main merge, shared proxy change, existing pairing reset, signing key change, provider
 activation, installer publication, production site action or new purchase was performed.
