@@ -11,3 +11,12 @@ counts = {key: int(root.attrib.get(key, '0')) for key in ('tests', 'failures', '
 if counts['tests'] < 1 or any(counts[key] for key in ('failures', 'errors', 'skipped')):
     raise SystemExit('Android voice orchestration tests did not all pass: ' + json.dumps(counts))
 print('ANDROID_VOICE_WORK_TESTS=' + json.dumps(counts, sort_keys=True))
+
+wake_report = report.with_name('TEST-com.akworld.companion.voice.VoiceWakeGateTest.xml')
+if not wake_report.is_file():
+    raise SystemExit('Android wake-name regression test report missing')
+wake = ElementTree.parse(wake_report).getroot()
+wake_counts = {key: int(wake.attrib.get(key, '0')) for key in ('tests', 'failures', 'errors', 'skipped')}
+if wake_counts['tests'] < 3 or any(wake_counts[key] for key in ('failures', 'errors', 'skipped')):
+    raise SystemExit('Android wake-name regression tests did not all pass: ' + json.dumps(wake_counts))
+print('ANDROID_WAKE_GATE_TESTS=' + json.dumps(wake_counts, sort_keys=True))
