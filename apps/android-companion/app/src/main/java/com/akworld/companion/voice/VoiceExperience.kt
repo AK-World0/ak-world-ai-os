@@ -435,44 +435,6 @@ private fun containsInternalText(
     }
 }
 
-private fun normalizeWakeText(
-    value: String,
-): String {
-    return value
-        .lowercase()
-        .replace(
-            Regex("[^\\p{L}\\p{M}\\p{N}\\s]"),
-            " ",
-        )
-        .replace(
-            Regex("\\s+"),
-            " ",
-        )
-        .trim()
-}
-
-private fun containsWakeName(
-    text: String,
-    wakeName: String,
-    assistantName: String,
-): Boolean {
-    val normalized =
-        normalizeWakeText(text)
-
-    return listOf(
-        wakeName,
-        assistantName,
-    )
-        .map(::normalizeWakeText)
-        .filter { it.length >= 2 }
-        .any { name ->
-            normalized == name ||
-                normalized.startsWith(
-                    "$name ",
-                ) ||
-                normalized.contains(
-                    " $name ",
-                )
-        }
-}
+private fun containsWakeName(text: String, wakeName: String, assistantName: String): Boolean =
+    VoiceWakeGate.addressed(text, listOf(wakeName, assistantName))
 

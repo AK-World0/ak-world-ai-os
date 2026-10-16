@@ -202,7 +202,11 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       "ر":"r","ڑ":"r","ز":"z","ژ":"z","س":"s","ش":"sh","ص":"s",
       "ض":"z","ط":"t","ظ":"z","ع":"","غ":"gh","ف":"f","ق":"q",
       "ک":"k","گ":"g","ل":"l","م":"m","ن":"n","ں":"n","و":"o",
-      "ہ":"h","ھ":"h","ء":"","ی":"i","ے":"e"
+      "ہ":"h","ھ":"h","ء":"","ی":"i","ے":"e",
+      "अ":"a","आ":"a","इ":"i","ई":"i","उ":"u","ऊ":"u","ए":"e","ऐ":"e","ओ":"o","औ":"o",
+      "क":"k","ख":"kh","ग":"g","घ":"gh","च":"ch","ज":"j","ट":"t","त":"t","द":"d","ड":"d",
+      "न":"n","प":"p","ब":"b","म":"m","य":"y","र":"r","ल":"l","व":"v","श":"sh","स":"s","ह":"h",
+      "ा":"a","ि":"i","ी":"i","ु":"u","ू":"u","े":"e","ै":"e","ो":"o","ौ":"o","्":"","ं":"n"
     };
 
     const raw = String(value || "");
@@ -227,7 +231,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       (name) =>
         normalized === name ||
         normalized.startsWith(`${name} `) ||
-        normalized.includes(` ${name} `),
+        normalized.includes(` ${name} `) ||
+        normalized.endsWith(` ${name}`),
     );
     if (direct) return true;
 
