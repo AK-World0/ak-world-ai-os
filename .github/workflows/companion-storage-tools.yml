@@ -1,0 +1,25 @@
+name: Companion Isolated Storage Guards
+on:
+  push:
+    branches: [feature/executive-companion-completion-checkpoint-20261015]
+    paths:
+      - scripts/companion_copy_brain.py
+      - scripts/companion_prepare_storage.py
+      - scripts/test_companion_copy_brain.py
+      - .github/workflows/companion-storage-tools.yml
+permissions:
+  contents: read
+jobs:
+  storage-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile guarded VPS scripts
+        run: python -m py_compile scripts/companion_copy_brain.py scripts/companion_prepare_storage.py
+      - name: Verify object isolation and integrity refusals
+        run: python -m unittest discover -s scripts -p 'test_companion_copy_brain.py' -v
+      - name: Record exact VPS bootstrap checksums
+        run: sha256sum scripts/companion_copy_brain.py scripts/companion_prepare_storage.py
