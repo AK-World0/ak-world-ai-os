@@ -29,3 +29,19 @@ Remaining implementation scope still includes Android continuous streaming and t
 reference comparison's broader planning/execution and milestone flow.
 Existing-key Android update, consolidated exact-source installer and one final physical
 acceptance remain required. No final product PASS is claimed.
+
+## Verified source engineering result
+Source d035dcf5c4e76da3ec65556a0d79abf8bc453c1c:
+combined engineering run 39019288687 completed SUCCESS.
+Full API: 694 passed, 3 warnings, 805.42 seconds. Alembic single head and disposable
+PostgreSQL migrations passed. Windows Electron/VRM, Android debug/unsigned release,
+existing relay compatibility and phonetic/provider-contract jobs all passed.
+The 13 additional fallback cases cover scope/history, current authorization, relay failure
+retry, bounded-batch fairness and send-vs-display semantics using intercepted HTTP only.
+
+The guarded VPS rollout builds that pinned API source over the verified local ed0db86 base,
+checks unchanged dependencies/schema, imports and hashes the actual new module, then
+preflights the actual isolated PostgreSQL query with relay sending disabled. It switches
+only isolated companion services and :8443, retains the previous API for rollback, and
+restores the previous companion worker on failure. Actual rollout output is still required.
+No FCM send/display, Android signing, final consolidated installer or physical PASS is inferred.
