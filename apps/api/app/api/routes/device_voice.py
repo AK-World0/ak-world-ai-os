@@ -1450,8 +1450,18 @@ _active_speech_devices: set[str] = set()
 
 @router.get("/capabilities")
 def speech_capabilities(db: DbSession, x_ak_device_secret: str | None = Header(default=None)) -> dict:
-    _authenticate_device(db, device_secret=x_ak_device_secret)
-    return {"streaming_asr": streaming_enabled(), "streaming_tts": streaming_enabled(), "pcm_rate": 16000,
+    device, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    _require_speech_owner(db, device)
+    grant = db.scalar(select(DeviceCapabilityGrant).where(
+        DeviceCapabilityGrant.tenant_id == device.tenant_id,
+        DeviceCapabilityGrant.device_id == device.id,
+        DeviceCapabilityGrant.capability == "device.microphone.use",
+    ))
+    enabled = streaming_enabled()
+    microphone = bool(grant is not None and grant.allowed and
+                      device.platform.lower() in {"windows", "android"})
+    return {"streaming_enabled": enabled, "microphone_granted": microphone,
+            "streaming_asr": enabled and microphone, "streaming_tts": enabled, "pcm_rate": 16000,
             "phonetic_alignment": bool(os.getenv("SPEECH_RHUBARB_BIN") and os.getenv("SPEECH_FFMPEG_BIN"))}
 
 
@@ -1470,7 +1480,7 @@ async def speech_stream(websocket: WebSocket) -> None:
                 DeviceCapabilityGrant.device_id == device.id,
                 DeviceCapabilityGrant.capability == "device.microphone.use",
             ))
-            if device.platform != "windows" or grant is None or not grant.allowed:
+            if device.platform.lower() not in {"windows", "android"} or grant is None or not grant.allowed:
                 raise HTTPException(status_code=403, detail="Streaming microphone permission required")
             return device.id
 

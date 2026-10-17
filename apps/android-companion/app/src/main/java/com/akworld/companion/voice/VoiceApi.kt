@@ -124,6 +124,14 @@ class VoiceApi {
         )
     }
 
+    fun capabilities(identity: StoredIdentity, secret: String): VoiceStreamCapabilities {
+        val data = get(identity, secret, "capabilities")
+        return VoiceStreamCapabilities(
+            data.optBoolean("streaming_enabled", data.optBoolean("streaming_asr", false)),
+            data.optBoolean("streaming_asr", false), data.optBoolean("streaming_tts", false),
+        )
+    }
+
     fun synthesize(identity: StoredIdentity, secret: String, text: String, language: String): String =
         post(identity, secret, "synthesize", JSONObject().put("text", text.take(3900)).put("preferred_language", language)).optString("audio_base64")
 
@@ -169,6 +177,7 @@ class VoiceApi {
         secret: String,
         text: String,
         preferredLanguage: String,
+        includeAudio: Boolean = true,
     ): VoiceTurnResult {
         val data = post(
             identity,
@@ -176,6 +185,7 @@ class VoiceApi {
             "turn",
             JSONObject()
                 .put("content", text)
+                .put("include_audio", includeAudio)
                 .put(
                     "preferred_language",
                     preferredLanguage,
@@ -222,3 +232,5 @@ data class VoiceTurnResult(
     val internalOutputFirewallTriggered: Boolean,
 )
 
+
+data class VoiceStreamCapabilities(val enabled: Boolean, val asr: Boolean, val tts: Boolean)

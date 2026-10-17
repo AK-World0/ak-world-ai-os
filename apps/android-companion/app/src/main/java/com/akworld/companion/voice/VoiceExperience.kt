@@ -92,6 +92,8 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
     val context = LocalContext.current
     val recorder = remember { PcmRecorder() }
     val api = remember { VoiceApi() }
+    val streaming = remember { VoiceStreamingApi() }
+    var streamCapabilities by remember { mutableStateOf(VoiceStreamCapabilities(false, false, false)) }
     val workApi = remember { CompanionWorkApi() }
     val captureLock = remember { Mutex() }
     val lifecycle = remember(context) { lifecycleFor(context) }
@@ -120,7 +122,7 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
 
     fun stopVoiceWork() {
         voiceEpoch++; voiceEnabled = false; conversationActiveUntil = 0L
-        recorder.cancel(); VoicePlayer.stop()
+        recorder.cancel(); streaming.cancelAll(); VoicePlayer.stop()
         val coordinator = work
         val ticket = coordinator?.revoke()
         if (coordinator != null && ticket != null) workStopScope.launch { coordinator.confirmStop(ticket) }
@@ -187,23 +189,38 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
         coordinator.resume()
         try {
             val profile = withContext(Dispatchers.IO) { api.profile(identity, initialSecret) }
+            val capabilities = withContext(Dispatchers.IO) { api.capabilities(identity, initialSecret) }
+            if (capabilities.enabled && !capabilities.asr) throw SpeechAuthorizationException()
+            streamCapabilities = capabilities
             if (!valid()) return@LaunchedEffect
             assistantName = profile.assistantName; wakeName = profile.wakeName
             preferredLanguage = profile.preferredLanguage; avatarScalePercent = profile.avatarScale
         } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: SpeechAuthorizationException) { stopVoiceWork(); error = "Enable microphone access for this paired phone in the owner dashboard, then resume voice."; state = VoiceVisualState.ERROR; return@LaunchedEffect }
         catch (_: Exception) { error = "Voice profile unavailable. Resume voice to retry."; state = VoiceVisualState.ERROR; return@LaunchedEffect }
         while (valid()) {
             try {
-                error = ""; state = VoiceVisualState.IDLE
-                val pcm = captureLock.withLock { withContext(Dispatchers.IO) { recorder.captureUtterance() } }
-                if (!valid()) break
-                if (pcm.isEmpty()) { delay(180); continue }
-                state = VoiceVisualState.THINKING
+                error = ""; state = VoiceVisualState.LISTENING
                 val primaryCode = speechCode(preferredLanguage)
-                var text = withContext(Dispatchers.IO) { api.transcribe(identity, initialSecret, pcm, primaryCode) }
+                val text = captureLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        if (!valid()) throw CancellationException()
+                        if (streamCapabilities.asr) {
+                            streaming.recognize(recorder, identity, initialSecret, primaryCode) { valid() }
+                        } else {
+                            val pcm = recorder.captureUtterance { valid() }
+                            if (!valid()) throw CancellationException()
+                            if (pcm.isEmpty()) "" else {
+                                var result = api.transcribe(identity, initialSecret, pcm, primaryCode)
+                                if (result.isBlank() && valid()) result = api.transcribe(identity, initialSecret, pcm,
+                                    if (primaryCode == "en-US") "ur-IN" else "en-US")
+                                result
+                            }
+                        }
+                    }
+                }
                 if (!valid()) break
-                if (text.isBlank()) text = withContext(Dispatchers.IO) { api.transcribe(identity, initialSecret, pcm, if (primaryCode == "en-US") "ur-IN" else "en-US") }
-                if (!valid()) break
+                state = VoiceVisualState.THINKING
                 if (text.isBlank()) continue
                 val addressed = containsWakeName(text, wakeName, assistantName)
                 if (System.currentTimeMillis() >= conversationActiveUntil && !addressed) continue
@@ -215,20 +232,28 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                 if (local != null) {
                     reply = local.text; workStatus = coordinator.status
                     if (local.stopVoice) {
-                        voiceEpoch++; voiceEnabled = false; recorder.cancel(); VoicePlayer.stop(); state = VoiceVisualState.IDLE
+                        voiceEpoch++; voiceEnabled = false; recorder.cancel(); streaming.cancelAll(); VoicePlayer.stop(); state = VoiceVisualState.IDLE
                         break
                     }
                     if (!containsInternalText(reply)) {
-                        val audio = withContext(Dispatchers.IO) { api.synthesize(identity, initialSecret, reply, preferredLanguage) }
-                        if (!valid()) break
-                        if (audio.isNotBlank()) { state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, audio) }
+                        if (streamCapabilities.tts) {
+                            state = VoiceVisualState.SPEAKING
+                            withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, reply, preferredLanguage) { valid() } }
+                        } else {
+                            val audio = withContext(Dispatchers.IO) { api.synthesize(identity, initialSecret, reply, preferredLanguage) }
+                            if (!valid()) break
+                            if (audio.isNotBlank()) { state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, audio) }
+                        }
                     }
                 } else {
-                    val turn = withContext(Dispatchers.IO) { api.turn(identity, initialSecret, text, preferredLanguage) }
+                    val turn = withContext(Dispatchers.IO) { api.turn(identity, initialSecret, text, preferredLanguage, includeAudio = !streamCapabilities.tts) }
                     if (!valid()) break
                     if (turn.internalOutputFirewallTriggered || containsInternalText(turn.text)) { reply = ""; continue }
                     reply = turn.text
-                    if (turn.audioBase64.isNotBlank() && turn.text.isNotBlank()) {
+                    if (streamCapabilities.tts && turn.text.isNotBlank()) {
+                        state = VoiceVisualState.SPEAKING
+                        withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, turn.text, preferredLanguage) { valid() } }
+                    } else if (turn.audioBase64.isNotBlank() && turn.text.isNotBlank()) {
                         state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, turn.audioBase64)
                     }
                 }
@@ -236,6 +261,7 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                 conversationActiveUntil = System.currentTimeMillis() + 15000L
                 state = VoiceVisualState.LISTENING
             } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: SpeechAuthorizationException) { stopVoiceWork(); error = "Paired microphone access was revoked. Review device permissions before resuming."; break }
             catch (_: SecurityException) { stopVoiceWork(); error = "Microphone permission revoked. Resume only after restoring permission."; break }
             catch (_: Exception) {
                 if (!valid()) break

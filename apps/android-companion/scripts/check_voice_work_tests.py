@@ -20,3 +20,12 @@ wake_counts = {key: int(wake.attrib.get(key, '0')) for key in ('tests', 'failure
 if wake_counts['tests'] < 3 or any(wake_counts[key] for key in ('failures', 'errors', 'skipped')):
     raise SystemExit('Android wake-name regression tests did not all pass: ' + json.dumps(wake_counts))
 print('ANDROID_WAKE_GATE_TESTS=' + json.dumps(wake_counts, sort_keys=True))
+
+stream_report = report.with_name('TEST-com.akworld.companion.voice.VoiceStreamProtocolTest.xml')
+if not stream_report.is_file():
+    raise SystemExit('Android streaming protocol test report missing')
+stream = ElementTree.parse(stream_report).getroot()
+stream_counts = {key: int(stream.attrib.get(key, '0')) for key in ('tests', 'failures', 'errors', 'skipped')}
+if stream_counts['tests'] < 13 or any(stream_counts[key] for key in ('failures', 'errors', 'skipped')):
+    raise SystemExit('Android streaming protocol tests did not all pass: ' + json.dumps(stream_counts))
+print('ANDROID_STREAM_PROTOCOL_TESTS=' + json.dumps(stream_counts, sort_keys=True))

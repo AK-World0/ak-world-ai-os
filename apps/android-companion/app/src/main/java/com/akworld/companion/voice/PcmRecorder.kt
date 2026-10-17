@@ -8,6 +8,7 @@ import java.util.ArrayDeque
 import kotlin.math.sqrt
 
 class PcmRecorder {
+    private val cancellation = java.util.concurrent.atomic.AtomicLong()
     @Volatile
     private var cancelRequested = false
 
@@ -15,12 +16,20 @@ class PcmRecorder {
     private var recorder: AudioRecord? = null
 
     fun cancel() {
+        cancellation.incrementAndGet()
         cancelRequested = true
         runCatching { recorder?.stop() }
     }
 
-    fun captureUtterance(): ByteArray {
+    fun captureUtterance(valid: () -> Boolean = { true }): ByteArray = capture(null, null, valid).first
+
+    fun captureStreaming(onStart: () -> Unit, onFrame: (ByteArray) -> Unit, valid: () -> Boolean): Boolean =
+        capture(onStart, onFrame, valid).second
+
+    private fun capture(onStart: (() -> Unit)?, onFrame: ((ByteArray) -> Unit)?, valid: () -> Boolean): Pair<ByteArray, Boolean> {
+        val token = cancellation.get()
         cancelRequested = false
+        if (!valid() || token != cancellation.get()) return Pair(ByteArray(0), false)
 
         val min = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -40,6 +49,18 @@ class PcmRecorder {
 
         val buffer = ByteArray(maxOf(min, 2048))
         val output = ByteArrayOutputStream()
+        var emitted = 0
+        fun emit(data: ByteArray, length: Int) {
+            var offset = 0
+            val available = minOf(length - length % 2, MAX_BYTES - emitted)
+            while (offset < available) {
+                val size = minOf(6400, available - offset)
+                if (onFrame == null) output.write(data, offset, size)
+                else onFrame(data.copyOfRange(offset, offset + size))
+                emitted += size
+                offset += size
+            }
+        }
         val preRoll = ArrayDeque<ByteArray>()
         var noiseFloor = 0.008
         var loudFrames = 0
@@ -49,12 +70,14 @@ class PcmRecorder {
         val captureStartedAt = System.currentTimeMillis()
 
         try {
+            if (!valid() || token != cancellation.get()) return Pair(ByteArray(0), false)
             active.startRecording()
 
-            while (!cancelRequested &&
+            while (!cancelRequested && valid() && token == cancellation.get() &&
                 System.currentTimeMillis() - captureStartedAt < MAX_WAIT_MS
             ) {
                 val n = active.read(buffer, 0, buffer.size)
+                if (n < 0 && !cancelRequested) throw java.io.IOException("Microphone capture unavailable.")
                 if (n <= 0) continue
 
                 val now = System.currentTimeMillis()
@@ -74,13 +97,15 @@ class PcmRecorder {
                         speechStarted = true
                         speechStartedAt = now
                         lastLoudAt = now
-                        preRoll.forEach { output.write(it) }
+                        onStart?.invoke()
+                        preRoll.forEach { emit(it, it.size) }
                         preRoll.clear()
                     }
                     continue
                 }
 
-                if (output.size() < MAX_BYTES) output.write(buffer, 0, n)
+                emit(buffer, n)
+                if (emitted >= MAX_BYTES) break
                 if (loud) lastLoudAt = now
 
                 val speechDuration = now - speechStartedAt
@@ -98,7 +123,8 @@ class PcmRecorder {
             recorder = null
         }
 
-        return if (speechStarted && !cancelRequested) output.toByteArray() else ByteArray(0)
+        val captured = speechStarted && !cancelRequested && valid() && token == cancellation.get() && emitted > 0
+        return Pair(if (captured && onFrame == null) output.toByteArray() else ByteArray(0), captured)
     }
 
     private fun rms(data: ByteArray, length: Int): Double {
@@ -126,6 +152,6 @@ class PcmRecorder {
         private const val END_SILENCE_MS = 900L
         private const val MAX_UTTERANCE_MS = 16_000L
         private const val MAX_WAIT_MS = 30_000L
-        private const val MAX_BYTES = 6_000_000
+        private const val MAX_BYTES = 512_000
     }
 }
