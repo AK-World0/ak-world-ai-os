@@ -143,6 +143,29 @@ def main():
         "r=httpx.get(s.fcm_relay_url.rstrip('/')+'/health',timeout=10); r.raise_for_status(); "
         "print('EXISTING_FCM_RELAY_TRANSPORT=READY')")
     guard.run(["docker","exec",API,"python","-c",check],timeout=30,log=WORK/"fcm-transport.private.log")
+    # A separate interpreter validates the actual PostgreSQL query, with sending disabled.
+    query_probe = """from datetime import UTC,datetime
+from app.core.config import get_settings
+from app.core.database import SessionLocal
+from app.services.companion_delivery import DeliveryScope,process_companion_fallbacks
+from app.services import device_push
+import json
+def forbidden_send(*args,**kwargs):
+    raise RuntimeError('Probe must never send')
+device_push.send_fcm_delivery=forbidden_send
+scope_values=json.loads(open('/run/ak-delivery-scope.json').read())
+now=datetime.now(UTC)
+scope=DeliveryScope(scope_values['tenant_id'],scope_values['owner_user_id'],now)
+settings=get_settings().model_copy(update={'fcm_fallback_after_seconds':30})
+with SessionLocal() as db:
+    assert process_companion_fallbacks(db,scope,settings=settings,now=now)==0
+print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
+"""
+    # Pass the scope over stdin; no IDs or credentials in process arguments/output.
+    inline_probe=query_probe.replace("scope_values=json.loads(open('/run/ak-delivery-scope.json').read())",
+        "import sys; scope_values=json.load(sys.stdin)")
+    guard.run(["docker","exec","-i",API,"python","-c",inline_probe],
+        payload=json.dumps(plan).encode(),timeout=30,log=WORK/"query-probe.private.log")
     guard.run(["docker","create","--name",WORKER,"--env-file",str(WORK/"worker.private.env"),
         "--memory","512m","--cpus","0.5","--no-healthcheck",*common,*mounts,
         image["image"],"python","-m","app.companion_worker"])
