@@ -34,14 +34,66 @@ def git(*args):
     return run(["sudo", "-Hu", "akadmin", "env", "GIT_TERMINAL_PROMPT=0",
         "git", "-C", "/opt/ak-world-ai-os/current", *args], timeout=180)
 
-def main():
+
+def dockerfile_text(base):
+    # Inherited packaging artifacts may be root-owned; only the image build uses root.
+    return ("FROM "+base+"\nUSER root\nWORKDIR /app/apps/api\n"
+        "COPY --chown=999:999 apps/api/ /app/apps/api/\n"
+        "RUN chmod -R a+rX /app/apps/api\nUSER akworld\n")
+
+def legacy_dockerfile_text(base):
+    return ("FROM "+base+"\nWORKDIR /app/apps/api\n"
+        "COPY --chown=999:999 apps/api/ /app/apps/api/\n"
+        "RUN chmod -R a+rX /app/apps/api\nUSER akworld\n")
+
+def verify_source_context(context, archive):
+    expected = {}
+    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+        for member in source.getmembers():
+            relative = Path(member.name)
+            if relative.is_absolute() or ".." in relative.parts or member.issym() or member.islnk():
+                raise ValueError("Unexpected archive member in protected build context")
+            if member.isfile():
+                expected[relative.as_posix()] = source.extractfile(member).read()
+            elif not member.isdir():
+                raise ValueError("Unexpected special archive member")
+    actual = set()
+    for item in context.rglob("*"):
+        if item.is_symlink():
+            raise ValueError("Symlink in protected build context")
+        if item.is_file():
+            relative = item.relative_to(context).as_posix()
+            if relative != "Dockerfile":
+                actual.add(relative)
+                if relative not in expected or item.read_bytes() != expected[relative]:
+                    raise ValueError("Prepared source changed; permission-only recovery refused")
+        elif not item.is_dir():
+            raise ValueError("Special file in protected build context")
+    if actual != set(expected):
+        raise ValueError("Prepared source set differs from tested archive")
+
+def main(*, resume_permission_failure=False):
     os.umask(0o077)
     if os.geteuid()!=0 or socket.gethostname()!="srv1909543":
         raise ValueError("Existing VPS root terminal required")
     if ROOT.is_symlink() or ROOT.stat().st_uid!=0 or ROOT.stat().st_mode & 0o077:
         raise ValueError("Protected preparation folder changed")
-    if WORK.exists() or WORK.is_symlink():
+    resuming = WORK.exists()
+    if WORK.is_symlink() or (resuming and not resume_permission_failure):
         raise ValueError("Image preparation already exists; nothing overwritten")
+    if resume_permission_failure and not resuming:
+        raise ValueError("Confirmed failed preparation required for targeted recovery")
+    if resuming:
+        if WORK.stat().st_uid!=0 or WORK.stat().st_mode & 0o077:
+            raise ValueError("Protected failed preparation folder changed")
+        if any((WORK/name).exists() for name in ("image-ready.private.json","offline.private.log","rollout")):
+            raise ValueError("Preparation advanced beyond confirmed permission failure; recovery refused")
+        log=WORK/"build.private.log"
+        if not log.is_file() or log.is_symlink():
+            raise ValueError("Confirmed private build failure evidence missing")
+        evidence=log.read_bytes()
+        if b"chmod" not in evidence or b"Operation not permitted" not in evidence:
+            raise ValueError("Build failure differs from confirmed chmod permission error")
     ready=json.loads((ROOT/"isolated-runtime/runtime-ready.private.json").read_text())
     if ready.get("isolated_https_routing") is not True or ready.get("protected_runtime_unchanged") is not True:
         raise ValueError("Verified isolated runtime required")
@@ -71,18 +123,29 @@ def main():
     expected=hashlib.sha256(git("show",SOURCE+":apps/api/app/services/companion_delivery.py")).hexdigest()
     shared=Path("/opt/ak-shared-edge/Caddyfile")
     shared_hash=hashlib.sha256(shared.read_bytes()).hexdigest()
-    WORK.mkdir(mode=0o700)
-    (WORK/"baseline.private.json").write_text(json.dumps(before,indent=2))
     context=WORK/"context"
-    context.mkdir(mode=0o700)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-        source.extractall(context,filter="data")
     dockerfile=context/"Dockerfile"
-    dockerfile.write_text("FROM "+base+"\n"
-        "WORKDIR /app/apps/api\n"
-        "COPY --chown=999:999 apps/api/ /app/apps/api/\n"
-        "RUN chmod -R a+rX /app/apps/api\n"
-        "USER akworld\n")
+    if resuming:
+        saved=json.loads((WORK/"baseline.private.json").read_text())
+        if set(saved)!=set(before) or any(fingerprint(saved[name])!=fingerprint(value) for name,value in before.items()):
+            raise ValueError("Active runtime changed since failed build; recovery refused")
+        if context.is_symlink() or dockerfile.is_symlink() or not context.is_dir():
+            raise ValueError("Protected failed build context changed")
+        verify_source_context(context,archive)
+        if dockerfile.read_text()!=legacy_dockerfile_text(base):
+            raise ValueError("Failed Dockerfile differs from confirmed baseline")
+        with (WORK/"Dockerfile.before-permission-fix").open("xb") as handle:
+            handle.write(dockerfile.read_bytes())
+        with (WORK/"build.before-permission-fix.private.log").open("xb") as handle:
+            handle.write((WORK/"build.private.log").read_bytes())
+        print("FAILED_BUILD_SOURCE_AND_RUNTIME_BASELINE=VERIFIED",flush=True)
+    else:
+        WORK.mkdir(mode=0o700)
+        (WORK/"baseline.private.json").write_text(json.dumps(before,indent=2))
+        context.mkdir(mode=0o700)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as source:
+            source.extractall(context,filter="data")
+    dockerfile.write_text(dockerfile_text(base))
     print("SCOPED_FCM_CANDIDATE_IMAGE=BUILDING (active services stay online)",flush=True)
     run(["docker","build","--network","none","--label","ak.source="+SOURCE,
          "-t",IMAGE,str(context)],timeout=300,log=WORK/"build.private.log")

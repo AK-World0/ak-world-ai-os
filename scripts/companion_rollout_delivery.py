@@ -27,14 +27,14 @@ CREATED=False
 OLD_WORKER_STOPPED=False
 SUCCESS=False
 
-def main():
+def main(*, resume_permission_failure=False):
     global CREATED, OLD_WORKER_STOPPED, SUCCESS
     os.umask(0o077)
     if os.geteuid()!=0 or socket.gethostname()!="srv1909543":
         raise ValueError("Existing owner VPS required")
-    if build.WORK.exists():
+    if build.WORK.exists() and not resume_permission_failure:
         raise ValueError("Delivery preparation exists; nothing overwritten; targeted resume required")
-    build.main()
+    build.main(resume_permission_failure=resume_permission_failure)
     print('SCOPED_FCM_ROLLOUT=STARTING',flush=True)
     image=json.loads((build.WORK/"image-ready.private.json").read_text())
     old_api,old_worker=guard.inspect(build.API),guard.inspect(build.WORKER)
@@ -228,8 +228,11 @@ print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
     print("ACTUAL_PUSH_DISPLAY=NOT_TESTED PHYSICAL_ACCEPTANCE=NOT_TESTED FINAL_INSTALLER=NOT_RELEASED")
 
 if __name__=="__main__":
+    import sys
+    if sys.argv[1:] not in ([],["--resume-permission-failure"]):
+        raise SystemExit("STOP: Unsupported recovery arguments")
     try:
-        main()
+        main(resume_permission_failure=bool(sys.argv[1:]))
     except Exception as error:
         if CREATED and not SUCCESS:
             for name in (WORKER,API):
