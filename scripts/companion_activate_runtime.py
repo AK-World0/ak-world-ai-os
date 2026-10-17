@@ -362,7 +362,7 @@ def main():
             json.dump(evidence, handle, indent=2)
     def rollback_route():
         run(["docker", "restart", OLD_PROXY], timeout=60, log=WORK / "rollback.private.log")
-        restored = (run(["docker", "exec", OLD_PROXY, "cat", "/etc/caddy/Caddyfile"]) == original)
+        restored = (run(["docker", "exec", OLD_PROXY, "cat", config_runtime]) == original)
         restored = restored and health("https://staging.akworldservice.com:8443/api/v1/health/ready", attempts=8)
         print("ISOLATED_ROUTING_ROLLBACK=" + ("RESTORED_AND_READY" if restored else "BLOCKED"), flush=True)
         if not restored:
