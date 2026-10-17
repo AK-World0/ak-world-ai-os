@@ -44,4 +44,4 @@ jobs:
       - name: Actual PostgreSQL role boundaries and isolated configuration tests
         run: python -m unittest discover -s scripts -p 'test_companion_runtime_policy.py' -v
       - name: Record exact activation bootstrap checksums
-        run: sha256sum scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py
+        run: sha256sum scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py scripts/companion_rollout_delivery.py
