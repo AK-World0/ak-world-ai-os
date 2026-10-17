@@ -160,3 +160,15 @@ def test_delivery_requires_explicit_valid_scope_and_disabled_is_noop(context):
     settings.fcm_relay_enabled=False
     assert process_companion_fallbacks(db, scope_for(tenant, owner), settings=settings)==0
     assert sends==[]
+
+def test_refused_old_item_does_not_starve_a_new_authorized_reminder(context):
+    db, tenant, owner, device, settings, sends, _ = context
+    old=reminder(db, tenant, owner, device, minutes_ago=3)
+    old_job=db.get(JobRun, old.source_id)
+    db.get(WorkTask, old_job.run_metadata["task_id"]).status="done"
+    db.commit()
+    reminder(db, tenant, owner, device)
+    scope=scope_for(tenant, owner)
+    assert process_companion_fallbacks(db, scope, settings=settings, limit=1)==0
+    assert process_companion_fallbacks(db, scope, settings=settings, limit=1)==1
+    assert len(sends)==1

@@ -96,11 +96,15 @@ def process_companion_fallbacks(db, scope, *, settings=None, now=None, limit=25)
         JobRun.owner_type == "user", JobRun.owner_id == scope.owner_user_id,
         JobRun.queue_name == "executive-companion-v1",
         JobRun.handler_key == "companion.reminder", JobRun.status == "completed",
-    ).order_by(OperatingNotification.created_at).limit(limit)
+    ).order_by(OperatingNotification.notification_metadata["companion_fallback_checked_at"].as_string().asc().nulls_first(),
+               OperatingNotification.created_at).limit(limit)
       .with_for_update(of=OperatingNotification, skip_locked=True)).all()
     changed = 0
     broker = device_push.get_device_presence_broker()
     for notification in notifications:
+        # Rotate refused/deferred items too, so a bounded batch cannot starve newer work.
+        notification.notification_metadata = {**(notification.notification_metadata or {}),
+            "companion_fallback_checked_at": current.isoformat()}
         job = db.get(JobRun, notification.source_id)
         if job is None or not _authorized(db, job, scope):
             continue
