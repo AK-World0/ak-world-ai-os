@@ -46,6 +46,42 @@ class PolicyTests(unittest.TestCase):
             write_inplace(path, b"long original content")
             self.assertEqual(path.read_bytes(), b"long original content")
             self.assertEqual(path.stat().st_ino, before)
+    def test_failed_route_activation_restores_previous_bytes_and_inode(self):
+        from companion_activate_runtime import guarded_route_switch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"Caddyfile"
+            path.write_bytes(b"old")
+            inode = path.stat().st_ino
+            calls = []
+            def activate():
+                self.assertEqual(path.read_bytes(), b"new")
+                calls.append("activate")
+                raise RuntimeError("synthetic failed public probe")
+            def rollback():
+                self.assertEqual(path.read_bytes(), b"old")
+                calls.append("rollback")
+            with self.assertRaisesRegex(RuntimeError, "prior route restored and ready"):
+                guarded_route_switch(path, b"old", b"new", activate, rollback)
+            self.assertEqual(calls, ["activate", "rollback"])
+            self.assertEqual(path.stat().st_ino, inode)
+    def test_concurrent_proxy_change_is_never_overwritten(self):
+        from companion_activate_runtime import guarded_route_switch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"Caddyfile"
+            path.write_bytes(b"someone-else")
+            with self.assertRaises(ValueError):
+                guarded_route_switch(path, b"old", b"new",
+                                     lambda: self.fail("Must not activate"),
+                                     lambda: self.fail("Must not rollback"))
+            self.assertEqual(path.read_bytes(), b"someone-else")
+    def test_successful_route_activation_keeps_new_bytes(self):
+        from companion_activate_runtime import guarded_route_switch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)/"Caddyfile"
+            path.write_bytes(b"old")
+            guarded_route_switch(path, b"old", b"new", lambda: None,
+                                 lambda: self.fail("Unexpected rollback"))
+            self.assertEqual(path.read_bytes(), b"new")
     def test_only_exact_isolated_upstream_changes(self):
         old = "# isolated\n:8443 {\n    reverse_proxy ak-companion-api-candidate-3a316e3:8000\n}\n"
         new = replace_upstream(old)

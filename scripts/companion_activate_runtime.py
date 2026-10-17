@@ -67,6 +67,17 @@ def write_inplace(path, data):
         handle.flush()
         os.fsync(handle.fileno())
 
+def guarded_route_switch(path, original, updated, activate, rollback):
+    if path.read_bytes() != original:
+        raise ValueError("Isolated proxy changed before route switch")
+    try:
+        write_inplace(path, updated)
+        activate()
+    except Exception:
+        write_inplace(path, original)
+        rollback()
+        raise RuntimeError("Isolated HTTPS activation failed; prior route restored and ready")
+
 def health(url, attempts=1):
     for _ in range(attempts):
         try:
@@ -163,6 +174,11 @@ def main():
         raise ValueError("Verified isolated database changed")
     if database["HostConfig"].get("PortBindings"):
         raise ValueError("Isolated database unexpectedly has public ports")
+    expected_guard = read_env(ROOT / "isolated-db/copy.private.env")["AK_DEST_GUARD"]
+    actual_guard = run(["docker", "exec", PG, "psql", "-At", "-U", "ak_companion_stage",
+                        "-d", DATABASE, "-c", "SELECT token FROM public._ak_companion_staging_guard"]).decode().strip()
+    if actual_guard != expected_guard:
+        raise ValueError("Isolated database guard no longer matches verified copy")
     net = json.loads(run(["docker", "network", "inspect", NETWORK]))[0]
     if not net.get("Internal"):
         raise ValueError("Database network must remain internal")
@@ -327,8 +343,7 @@ def main():
         or fingerprint(inspect(OLD_PROXY)) != fingerprint(oldproxy)):
         raise ValueError("Protected runtime or isolated proxy changed concurrently")
     print("ISOLATED_HTTPS_CONFIG_VALIDATION=PASS", flush=True)
-    try:
-        write_inplace(config, updated)
+    def activate_route():
         mounted = run(["docker", "exec", OLD_PROXY, "cat", "/etc/caddy/Caddyfile"])
         if mounted != updated:
             raise ValueError("Isolated config bind did not retain expected contents")
@@ -351,13 +366,14 @@ def main():
             "physical_acceptance": "NOT_TESTED"}
         with (WORK / "runtime-ready.private.json").open("x") as handle:
             json.dump(evidence, handle, indent=2)
-    except Exception:
-        write_inplace(config, original)
+    def rollback_route():
         run(["docker", "restart", OLD_PROXY], timeout=60, log=WORK / "rollback.private.log")
         restored = (run(["docker", "exec", OLD_PROXY, "cat", "/etc/caddy/Caddyfile"]) == original)
-        print("ISOLATED_ROUTING_ROLLBACK=" + ("CONFIG_RESTORED" if restored else "BLOCKED"), flush=True)
-        raise RuntimeError("Isolated HTTPS activation failed; prior route restored" if restored else
-                           "Isolated HTTPS rollback verification failed")
+        restored = restored and health("https://staging.akworldservice.com:8443/api/v1/health/ready", attempts=8)
+        print("ISOLATED_ROUTING_ROLLBACK=" + ("RESTORED_AND_READY" if restored else "BLOCKED"), flush=True)
+        if not restored:
+            raise RuntimeError("Isolated HTTPS rollback verification failed")
+    guarded_route_switch(config, original, updated, activate_route, rollback_route)
     print("ISOLATED_API_AND_COMPANION_WORKER=PASS")
     print("DATABASE_REDIS_STORAGE_CLAMAV_READINESS=PASS")
     print("EXISTING_PAIRING_COPY_AND_SIGNING_KEY=UNCHANGED")
