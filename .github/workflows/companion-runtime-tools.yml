@@ -25,6 +25,7 @@ jobs:
           --health-cmd "pg_isready -U fixture_admin -d ak_companion_ed0db86"
           --health-interval 5s --health-timeout 5s --health-retries 15
     env:
+      AK_RUNTIME_DOCKER_TEST: "1"
       AK_RUNTIME_TEST_DSN: postgresql://fixture_admin:disposable-ci-only@127.0.0.1:5432/ak_companion_ed0db86
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,8 @@ jobs:
         run: |
           python -m py_compile scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py
           PYTHONPATH=scripts python -c "import companion_activate_runtime as d; [compile(getattr(d,n),n,'exec') for n in ('DEFINITION_COPY','ROLE_PROBE','WORKER_PROBE')]"
+      - name: Prepare disposable directory-bind fixture image
+        run: docker pull busybox:1.36
       - name: Actual PostgreSQL role boundaries and isolated configuration tests
         run: python -m unittest discover -s scripts -p 'test_companion_runtime_policy.py' -v
       - name: Record exact activation bootstrap checksums

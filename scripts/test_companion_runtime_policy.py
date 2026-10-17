@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import secrets
 import unittest
-from companion_runtime_policy import runtime_environment, role_sql, replace_upstream
+from companion_runtime_policy import runtime_environment, role_sql, replace_upstream, proxy_config_location, validation_mounts
 
 RELAY = "https://stream-7eb1d87---ak-world-speech-relay-3tbpwfaoda-el.a.run.app"
 class PolicyTests(unittest.TestCase):
@@ -89,6 +89,75 @@ class PolicyTests(unittest.TestCase):
         for content in ("reverse_proxy api:8000\n", old+old, old.replace("reverse_proxy", "# reverse_proxy")):
             with self.assertRaises(ValueError):
                 replace_upstream(content)
+
+
+class ProxyMountTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp.name) / "https"
+        self.folder.mkdir()
+        self.config = self.folder / "Caddyfile"
+        self.config.write_text("original")
+        self.proxy = {"Config": {"Cmd": ["run", "--config", "/candidate/Caddyfile", "--adapter", "caddyfile"]},
+            "Mounts": [{"Type": "bind", "Source": str(self.folder), "Destination": "/candidate", "RW": False},
+                {"Type": "bind", "Source": str(self.folder/"caddy.no-file-capabilities"),
+                 "Destination": "/usr/bin/caddy", "RW": False}]}
+    def tearDown(self):
+        self.temp.cleanup()
+    def test_actual_vps_directory_bind_is_resolved(self):
+        path, runtime = proxy_config_location(self.proxy, self.folder)
+        self.assertEqual(path, self.config)
+        self.assertEqual(runtime, "/candidate/Caddyfile")
+    def test_file_bind_is_also_resolved(self):
+        self.proxy["Config"]["Cmd"] = ["run", "--config=/etc/caddy/Caddyfile"]
+        self.proxy["Mounts"] = [{"Type": "bind", "Source": str(self.config),
+                                "Destination": "/etc/caddy/Caddyfile", "RW": False}]
+        self.assertEqual(proxy_config_location(self.proxy, self.folder),
+                         (self.config, "/etc/caddy/Caddyfile"))
+    def test_candidate_overlay_preserves_parent_certificates_and_binary_mount(self):
+        args = validation_mounts(self.proxy["Mounts"], "/root/private-check/Caddyfile", "/candidate/Caddyfile")
+        self.assertEqual(args, ["--mount", "type=bind,src="+str(self.folder)+",dst=/candidate,readonly",
+            "--mount", "type=bind,src="+str(self.folder/"caddy.no-file-capabilities")+",dst=/usr/bin/caddy,readonly",
+            "--mount", "type=bind,src=/root/private-check/Caddyfile,dst=/candidate/Caddyfile,readonly"])
+    def test_file_bind_is_replaced_without_duplicate_destination(self):
+        mounts = [{"Type": "bind", "Source": str(self.config), "Destination": "/candidate/Caddyfile", "RW": False}]
+        args = validation_mounts(mounts, "/new/Caddyfile", "/candidate/Caddyfile")
+        self.assertEqual(args, ["--mount", "type=bind,src=/new/Caddyfile,dst=/candidate/Caddyfile,readonly"])
+    def test_writable_or_unmounted_config_refused(self):
+        self.proxy["Mounts"][0]["RW"] = True
+        with self.assertRaises(ValueError):
+            proxy_config_location(self.proxy, self.folder)
+        self.proxy["Mounts"] = []
+        with self.assertRaises(ValueError):
+            proxy_config_location(self.proxy, self.folder)
+    def test_symlink_escape_and_ambiguous_command_refused(self):
+        outside = Path(self.temp.name)/"outside"
+        outside.write_text("outside")
+        self.config.unlink()
+        self.config.symlink_to(outside)
+        with self.assertRaises(ValueError):
+            proxy_config_location(self.proxy, self.folder)
+        self.config.unlink()
+        self.config.write_text("original")
+        self.proxy["Config"]["Cmd"] += ["--config", "/other"]
+        with self.assertRaises(ValueError):
+            proxy_config_location(self.proxy, self.folder)
+    @unittest.skipUnless(os.environ.get("AK_RUNTIME_DOCKER_TEST") == "1", "Requires disposable Docker fixture")
+    def test_real_docker_directory_overlay_never_changes_original_file(self):
+        import subprocess
+        candidate = Path(self.temp.name)/"new-Caddyfile"
+        candidate.write_text("candidate")
+        fixture = Path(self.temp.name)/"fixture"
+        fixture.mkdir()
+        (fixture/"Caddyfile").write_text("original")
+        mounts = [{"Type": "bind", "Source": str(fixture), "Destination": "/candidate", "RW": False}]
+        args = validation_mounts(mounts, candidate, "/candidate/Caddyfile")
+        result = subprocess.run(["docker", "run", "--rm", "--network", "none",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+            *args, "busybox:1.36", "cat", "/candidate/Caddyfile"],
+            capture_output=True, text=True, timeout=30, check=True)
+        self.assertEqual(result.stdout, "candidate")
+        self.assertEqual((fixture/"Caddyfile").read_text(), "original")
 
 @unittest.skipUnless(os.environ.get("AK_RUNTIME_TEST_DSN"), "Requires disposable CI PostgreSQL")
 class RuntimeRoleTests(unittest.TestCase):

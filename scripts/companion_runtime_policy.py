@@ -1,5 +1,6 @@
 """Policies shared by the isolated VPS runtime driver and disposable CI tests."""
 import re
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 ROLE = "ak_companion_runtime"
@@ -86,3 +87,60 @@ def replace_upstream(content):
     index = indexes[0]
     lines[index] = lines[index].replace(old, API + ":8000")
     return "".join(lines)
+
+def proxy_config_location(proxy, allowed):
+    """Resolve the actual --config path through a read-only bind file or directory."""
+    args = proxy["Config"].get("Cmd") or []
+    values = []
+    for index, value in enumerate(args):
+        if value in ("--config", "-c"):
+            if index + 1 >= len(args):
+                raise ValueError("Missing isolated Caddy config argument")
+            values.append(args[index + 1])
+        elif value.startswith("--config="):
+            values.append(value.split("=", 1)[1])
+    if len(values) != 1:
+        raise ValueError("Exactly one explicit isolated Caddy config required")
+    runtime = PurePosixPath(values[0])
+    if not runtime.is_absolute() or ".." in runtime.parts:
+        raise ValueError("Invalid isolated Caddy config path")
+    candidates = []
+    for mount in proxy["Mounts"]:
+        destination = PurePosixPath(mount["Destination"])
+        if runtime == destination or runtime.is_relative_to(destination):
+            candidates.append(mount)
+    if not candidates:
+        raise ValueError("Isolated Caddy config has no bind mount")
+    mount = max(candidates, key=lambda item: len(PurePosixPath(item["Destination"]).parts))
+    if mount["Type"] != "bind" or mount.get("RW") is not False:
+        raise ValueError("Isolated Caddy config must use a read-only bind")
+    source = Path(mount["Source"])
+    relative = runtime.relative_to(PurePosixPath(mount["Destination"]))
+    host = source if str(relative) == "." else source.joinpath(*relative.parts)
+    allowed = Path(allowed).resolve(strict=True)
+    if host.is_symlink() or not host.resolve(strict=True).is_relative_to(allowed):
+        raise ValueError("Isolated Caddy config outside expected HTTPS folder")
+    if not host.is_file():
+        raise ValueError("Isolated Caddy config is not a regular file")
+    return host, str(runtime)
+
+def validation_mounts(mounts, candidate, runtime):
+    """Keep certificate/binary paths, overlay only the candidate config, all read-only."""
+    result = []
+    replaced = False
+    for mount in mounts:
+        if mount["Type"] not in ("bind", "volume"):
+            raise ValueError("Unexpected isolated HTTPS mount type")
+        if mount["Destination"] == runtime:
+            kind, source = "bind", str(candidate)
+            replaced = True
+        else:
+            kind = mount["Type"]
+            source = mount["Name"] if kind == "volume" else mount["Source"]
+        if any("," in value or "\\n" in value for value in (source, mount["Destination"])):
+            raise ValueError("Invalid isolated validation mount path")
+        result += ["--mount", "type=" + kind + ",src=" + source +
+                   ",dst=" + mount["Destination"] + ",readonly"]
+    if not replaced:
+        result += ["--mount", "type=bind,src=" + str(candidate) + ",dst=" + runtime + ",readonly"]
+    return result

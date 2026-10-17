@@ -7,12 +7,13 @@ import secrets
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 from urllib.request import build_opener, ProxyHandler
 from urllib.error import HTTPError
 from companion_runtime_policy import (
     API, WORKER, REDIS, CLAM, ROLE, DATABASE, QUEUE, KEY, BRAIN_ROOT,
-    role_sql, runtime_environment, replace_upstream,
+    role_sql, runtime_environment, replace_upstream, proxy_config_location, validation_mounts,
 )
 
 SOURCE = "ed0db86d5e2bf31fd22f11060f4a1c1fd12be82a"
@@ -198,13 +199,8 @@ def main():
     if not any(v.get("HostPort") == "8443" for bindings in
                (oldproxy["HostConfig"].get("PortBindings") or {}).values() for v in (bindings or [])):
         raise ValueError("Existing isolated HTTPS port mismatch")
-    config_mount = [m for m in oldproxy["Mounts"] if m["Destination"] == "/etc/caddy/Caddyfile"]
-    if len(config_mount) != 1 or config_mount[0]["Type"] != "bind":
-        raise ValueError("Expected isolated HTTPS config bind missing")
-    config = Path(config_mount[0]["Source"])
-    allowed = Path("/home/akadmin/AK_COMPANION_CANDIDATE_3a316e3/https").resolve()
-    if config.is_symlink() or not config.resolve().is_relative_to(allowed):
-        raise ValueError("Isolated proxy config outside expected folder")
+    config, config_runtime = proxy_config_location(oldproxy,
+        "/home/akadmin/AK_COMPANION_CANDIDATE_3a316e3/https")
     original = config.read_bytes()
     updated = replace_upstream(original.decode()).encode()
     image = prepared["image"]
@@ -238,6 +234,18 @@ def main():
     original_env = read_env(ROOT / "runtime.private.env")
     if original_env.get("FCM_RELAY_HMAC_FILE") != "/run/secrets/ak_fcm_relay_hmac":
         raise ValueError("Existing relay secret destination mismatch")
+    # Validate against the actual directory bind before any persistent runtime creation.
+    with tempfile.TemporaryDirectory(prefix="ak-companion-caddy-check-", dir="/root") as temporary:
+        candidate_config = Path(temporary) / "Caddyfile"
+        candidate_config.write_bytes(updated)
+        candidate_config.chmod(0o644)
+        validation = ["docker", "run", "--rm", "--network", "none", "--read-only",
+                      "--tmpfs", "/tmp:rw,nosuid,size=16m", "--cap-drop", "ALL",
+                      "--security-opt", "no-new-privileges:true", "--entrypoint", "/usr/bin/caddy"]
+        validation += validation_mounts(oldproxy["Mounts"], candidate_config, config_runtime)
+        validation += [oldproxy["Image"], "validate", "--config", config_runtime, "--adapter", "caddyfile"]
+        run(validation)
+    print("ISOLATED_HTTPS_CONFIG_PREFLIGHT=PASS", flush=True)
     password, redis_password = secrets.token_urlsafe(36), secrets.token_urlsafe(36)
     env = runtime_environment(original_env, password, redis_password)
     WORK.mkdir(mode=0o700)
@@ -322,20 +330,6 @@ def main():
             or set(value["NetworkSettings"]["Networks"]) != {NETWORK, FRONT}):
             raise ValueError("New runtime identity or network isolation mismatch")
     print("ISOLATED_COMPANION_WORKER_HEARTBEAT=PASS", flush=True)
-    # Validate with the same capability-free Caddy binary and existing certificates,
-    # without touching the running proxy or mounting any certificate writable.
-    validation = ["docker", "run", "--rm", "--network", "none", "--read-only",
-                  "--tmpfs", "/tmp:rw,nosuid,size=16m", "--cap-drop", "ALL",
-                  "--security-opt", "no-new-privileges:true", "--entrypoint", "/usr/bin/caddy"]
-    for mount in oldproxy["Mounts"]:
-        if mount["Type"] not in ("bind", "volume"):
-            raise ValueError("Unexpected isolated HTTPS mount type")
-        src = str(newconfig) if mount["Destination"] == "/etc/caddy/Caddyfile" else (
-            mount["Name"] if mount["Type"] == "volume" else mount["Source"])
-        validation += ["--mount", "type=" + mount["Type"] + ",src=" + src +
-                       ",dst=" + mount["Destination"] + ",readonly"]
-    validation += [oldproxy["Image"], "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
-    run(validation, log=WORK / "proxy-validation.private.log")
     def protected_unchanged():
         return (all(fingerprint(value) == fingerprint(inspect(name)) for name, value in protected.items())
                 and hashlib.sha256(SHARED_CONFIG.read_bytes()).hexdigest() == shared_hash)
@@ -344,7 +338,7 @@ def main():
         raise ValueError("Protected runtime or isolated proxy changed concurrently")
     print("ISOLATED_HTTPS_CONFIG_VALIDATION=PASS", flush=True)
     def activate_route():
-        mounted = run(["docker", "exec", OLD_PROXY, "cat", "/etc/caddy/Caddyfile"])
+        mounted = run(["docker", "exec", OLD_PROXY, "cat", config_runtime])
         if mounted != updated:
             raise ValueError("Isolated config bind did not retain expected contents")
         run(["docker", "restart", OLD_PROXY], timeout=60, log=WORK / "proxy-restart.private.log")
