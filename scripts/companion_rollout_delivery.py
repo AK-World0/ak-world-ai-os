@@ -35,6 +35,7 @@ def main():
     if build.WORK.exists():
         raise ValueError("Delivery preparation exists; nothing overwritten; targeted resume required")
     build.main()
+    print('SCOPED_FCM_ROLLOUT=STARTING',flush=True)
     image=json.loads((build.WORK/"image-ready.private.json").read_text())
     old_api,old_worker=guard.inspect(build.API),guard.inspect(build.WORKER)
     baseline=json.loads((ROOT/"isolated-runtime/protected-baseline.private.json").read_text())
@@ -137,6 +138,7 @@ def main():
     guard.run(["docker","start",API])
     if not guard.health("http://127.0.0.1:18083/api/v1/health/ready",attempts=20):
         raise ValueError("New isolated API not ready; existing route retained")
+    print("SCOPED_FCM_API_READINESS=PASS",flush=True)
     check=("import httpx; from pathlib import Path; from app.core.config import get_settings; "
         "s=get_settings(); assert s.fcm_relay_enabled; "
         "assert len(Path(s.fcm_relay_hmac_file).read_bytes().strip())>=32; "
@@ -166,6 +168,7 @@ print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
         "import sys; scope_values=json.load(sys.stdin)")
     guard.run(["docker","exec","-i",API,"python","-c",inline_probe],
         payload=json.dumps(plan).encode(),timeout=30,log=WORK/"query-probe.private.log")
+    print("SCOPED_FCM_POSTGRES_QUERY=PASS NO_TEST_PUSH_SENT=YES",flush=True)
     guard.run(["docker","create","--name",WORKER,"--env-file",str(WORK/"worker.private.env"),
         "--memory","512m","--cpus","0.5","--no-healthcheck",*common,*mounts,
         image["image"],"python","-m","app.companion_worker"])
@@ -182,6 +185,7 @@ print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
         time.sleep(1)
     else:
         raise ValueError("Scoped companion worker heartbeat not ready")
+    print('SCOPED_FCM_WORKER_HEARTBEAT=PASS',flush=True)
     for name in (API,WORKER):
         value=guard.inspect(name)
         if (value["Image"]!=image["image_id"] or not value["State"]["Running"]
@@ -213,6 +217,7 @@ print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
         if (guard.run(["docker","exec",PROXY,"cat",runtime])!=original or
             not guard.health("https://staging.akworldservice.com:8443/api/v1/health/ready",attempts=8)):
             raise RuntimeError("Isolated route rollback verification failed")
+    print('ISOLATED_HTTPS_ROLLOUT=RUNNING',flush=True)
     guard.guarded_route_switch(config,original,updated,activate,rollback)
     SUCCESS=True
     print("ISOLATED_SCOPED_FCM_RUNTIME=ACTIVE")
