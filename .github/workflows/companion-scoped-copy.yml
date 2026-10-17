@@ -1,0 +1,40 @@
+name: Companion Scoped Database Copy Guards
+on:
+  push:
+    branches: [feature/executive-companion-completion-checkpoint-20261015]
+    paths:
+      - scripts/companion_scoped_clone.py
+      - scripts/companion_create_isolated_db.py
+      - scripts/test_companion_scoped_clone.py
+      - .github/workflows/companion-scoped-copy.yml
+permissions:
+  contents: read
+jobs:
+  postgres-copy-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: isolated-ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      AK_CLONE_TEST_URL: postgresql+psycopg://postgres:isolated-ci@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "SQLAlchemy>=2.0,<2.1" "psycopg[binary]>=3.2,<4"
+      - name: Compile exact deployment and copy source
+        run: python -m py_compile scripts/companion_scoped_clone.py scripts/companion_create_isolated_db.py
+      - name: Real PostgreSQL scoped copy, rollback and read-only enforcement
+        run: python -m unittest discover -s scripts -p test_companion_scoped_clone.py -v
+      - name: Record verified deployment script checksums
+        run: sha256sum scripts/companion_scoped_clone.py scripts/companion_create_isolated_db.py
