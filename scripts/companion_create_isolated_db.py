@@ -50,6 +50,10 @@ def main():
         raise ValueError("Existing owner VPS root terminal required")
     if ROOT.is_symlink() or ROOT.stat().st_uid != 0 or ROOT.stat().st_mode & 0o077:
         raise ValueError("Protected preparation folder changed")
+    available = next((int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
+                      if line.startswith("MemAvailable:")), 0)
+    if available < 2 * 1024**3:
+        raise ValueError("At least 2 GiB available RAM is required for bounded reversible copy")
     if WORK.exists() or WORK.is_symlink():
         raise ValueError("Isolated database work folder exists; nothing overwritten")
     prepared = json.loads((ROOT / "prepared.json").read_text())
