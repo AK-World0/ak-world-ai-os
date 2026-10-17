@@ -45,3 +45,20 @@ internal object StreamWav {
         return pcm
     }
 }
+
+internal fun speechTextChunks(text: String): List<String> {
+    require(text.isNotBlank() && text.length <= 16000)
+    val result = mutableListOf<String>()
+    var offset = 0
+    while (offset < text.length) {
+        var end = minOf(offset + 256, text.length)
+        if (end < text.length) {
+            if (Character.isHighSurrogate(text[end - 1])) end--
+            val space = text.lastIndexOf(' ', end - 1)
+            if (space >= offset + 128) end = space + 1
+        }
+        result.add(text.substring(offset, end))
+        offset = end
+    }
+    return result
+}

@@ -70,6 +70,7 @@ class VoiceStreamProtocolTest {
         val f = Fixture()
         f.listener.onClosing(f.socket, 4403, "private provider text")
         assertThrows(SpeechAuthorizationException::class.java) { f.wire.transcript() }
+        assertThrows(SpeechAuthorizationException::class.java) { f.wire.pcm(byteArrayOf(0, 0)) }
     }
     @Test fun pre_ready_buffer_and_whole_utterance_are_bounded() {
         val f = Fixture()
@@ -188,5 +189,13 @@ class VoiceStreamProtocolTest {
             assertThrows(java.util.concurrent.ExecutionException::class.java) { result.get(2, java.util.concurrent.TimeUnit.SECONDS) }
             assertTrue(cancelled.get() && socket.cancelled)
         } finally { executor.shutdownNow() }
+    }
+
+    @Test fun long_speech_chunks_preserve_all_text_and_unicode_boundaries() {
+        val text = "Owner report ".repeat(100) + "😀".repeat(400)
+        val parts = speechTextChunks(text)
+        assertEquals(text, parts.joinToString(""))
+        assertTrue(parts.all { it.length <= 256 && !Character.isHighSurrogate(it.last()) })
+        assertThrows(IllegalArgumentException::class.java) { speechTextChunks("x".repeat(16001)) }
     }
 }

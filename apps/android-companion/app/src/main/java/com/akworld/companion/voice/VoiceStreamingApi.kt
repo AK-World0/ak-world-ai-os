@@ -79,6 +79,13 @@ internal class VoiceStreamingApi(
         }
     }
     fun speak(identity: StoredIdentity, secret: String, text: String, language: String, valid: () -> Boolean) {
+        for (part in speechTextChunks(text)) {
+            if (part.isBlank()) continue
+            if (!valid()) return
+            speakPart(identity, secret, part, language, valid)
+        }
+    }
+    private fun speakPart(identity: StoredIdentity, secret: String, text: String, language: String, valid: () -> Boolean) {
         require(text.isNotBlank() && text.length <= 3900)
         val token = synchronized(lock) { epoch }
         if (!valid()) return
@@ -197,7 +204,8 @@ internal class VoiceWire(request: Request, factory: VoiceSocketFactory, private 
         }
     }
     fun pcm(frame: ByteArray) = synchronized(lock) {
-        check(recognition && !cancelled && !finishRequested)
+        if (cancelled) throw (failure ?: IOException("Speech cancelled."))
+        check(recognition && !finishRequested)
         budget.accept(frame)
         if (ready) {
             check(socket!!.queueSize() <= 128000 && socket!!.send(frame.toByteString()))
@@ -208,13 +216,15 @@ internal class VoiceWire(request: Request, factory: VoiceSocketFactory, private 
         }
     }
     fun finishRecognition() = synchronized(lock) {
-        check(recognition && !cancelled && !finishRequested && budget.total > 0)
+        if (cancelled) throw (failure ?: IOException("Speech cancelled."))
+        check(recognition && !finishRequested && budget.total > 0)
         finishRequested = true
         if (ready) drain(socket!!)
     }
     fun transcript(): String = try { result.get(30, TimeUnit.SECONDS) }
         catch (failure: java.util.concurrent.ExecutionException) { throw (failure.cause ?: failure) }
     fun sendText(text: String) = synchronized(lock) {
+        if (cancelled) throw (failure ?: IOException("Speech cancelled."))
         check(!cancelled && socket!!.queueSize() <= 128000 && socket!!.send(text))
     }
     fun credit() = synchronized(lock) {
