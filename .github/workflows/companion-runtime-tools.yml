@@ -5,6 +5,7 @@ on:
     paths:
       - scripts/companion_runtime_policy.py
       - scripts/companion_activate_runtime.py
+      - scripts/companion_prepare_delivery_image.py
       - scripts/test_companion_runtime_policy.py
       - .github/workflows/companion-runtime-tools.yml
 permissions:
@@ -35,11 +36,11 @@ jobs:
       - run: python -m pip install "psycopg[binary]>=3.2,<4"
       - name: Compile activation driver and embedded probes
         run: |
-          python -m py_compile scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py
+          python -m py_compile scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py
           PYTHONPATH=scripts python -c "import companion_activate_runtime as d; [compile(getattr(d,n),n,'exec') for n in ('DEFINITION_COPY','ROLE_PROBE','WORKER_PROBE')]"
       - name: Prepare disposable directory-bind fixture image
         run: docker pull busybox:1.36
       - name: Actual PostgreSQL role boundaries and isolated configuration tests
         run: python -m unittest discover -s scripts -p 'test_companion_runtime_policy.py' -v
       - name: Record exact activation bootstrap checksums
-        run: sha256sum scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py
+        run: sha256sum scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py
