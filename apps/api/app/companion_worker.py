@@ -5,17 +5,21 @@ import time
 
 from app.core.database import SessionLocal  # noqa: E402
 from app.services.companion_queue import run_companion_cycle  # noqa: E402
+from app.services.companion_delivery import DeliveryScope, process_companion_fallbacks
 
 
 def main():
     # Accidental invocation cannot start work. No provider/agent is enabled here.
     if os.getenv("COMPANION_WORKER_ENABLED") != "1":
         raise SystemExit("Companion worker requires explicit staging configuration.")
+    delivery_scope = DeliveryScope.from_environment(os.environ)
     worker = os.getenv("WORKER_KEY", f"companion-{socket.gethostname()}-{os.getpid()}")
     while True:
         try:
             with SessionLocal() as db:
                 result = run_companion_cycle(db, worker)
+                if delivery_scope is not None:
+                    process_companion_fallbacks(db, delivery_scope)
             if result is None:
                 time.sleep(1)
         except KeyboardInterrupt:
