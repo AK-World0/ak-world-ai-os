@@ -1,0 +1,30 @@
+name: Companion VPS Tool Guards
+on:
+  push:
+    branches: [feature/executive-companion-completion-checkpoint-20261015]
+    paths:
+      - scripts/companion_isolation_plan.py
+      - scripts/test_companion_isolation_plan.py
+      - scripts/prepare_companion_vps.py
+      - scripts/test_prepare_companion_vps.py
+      - .github/workflows/companion-vps-tools.yml
+permissions:
+  contents: read
+jobs:
+  guard-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile scripts and isolated database probe
+        run: |
+          python -m py_compile scripts/companion_isolation_plan.py scripts/prepare_companion_vps.py
+          python -c "import runpy; d=runpy.run_path('scripts/companion_isolation_plan.py'); compile(d['READONLY_PROBE'],'readonly-probe','exec')"
+      - name: Existing preparation and pairing-scope refusal tests
+        run: |
+          python -m unittest discover -s scripts -p 'test_prepare_companion_vps.py' -v
+          python -m unittest discover -s scripts -p 'test_companion_isolation_plan.py' -v
+      - name: Record bootstrap checksum
+        run: sha256sum scripts/companion_isolation_plan.py
