@@ -163,3 +163,33 @@ def test_annual_requires_explicit_bounded_owner_schedule(client,auth_headers):
         {'frequency':'daily','kind':'birthday','leap_day_policy':'march_1'},
         {'frequency':'yearly','kind':'birthday','leap_day_policy':'march_1','auto_delete':True}):
         assert client.post('/api/v1/device-voice/reminders',headers=headers,json={**payload,'recurrence':recurrence}).status_code==422
+
+
+def test_annual_successor_failure_rolls_back_notification_and_allows_clean_retry(client,auth_headers,monkeypatch):
+    import pytest
+    headers,_=setup_owner(client,auth_headers)
+    now=datetime(2028,1,1,tzinfo=UTC)
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return now
+    monkeypatch.setattr(companion_reminders,'datetime',Clock)
+    response=client.post('/api/v1/device-voice/reminders',headers=headers,json={
+        'title':'Annual company review','due_at':'2028-01-02T09:00:00+00:00','timezone':'UTC','idempotency_key':'annual_atomic_0001',
+        'recurrence':{'frequency':'yearly','kind':'milestone','leap_day_policy':'march_1'}})
+    assert response.status_code==200,response.text
+    now=datetime(2028,1,2,9,0,2,tzinfo=UTC)
+    original=companion_reminders.schedule_next_occurrence
+    def fail_after_successor(*args):
+        original(*args)
+        raise ValueError('Injected successor failure')
+    monkeypatch.setattr(companion_reminders,'schedule_next_occurrence',fail_after_successor)
+    with SessionLocal() as db:
+        job=db.get(JobRun,response.json()['id'])
+        with pytest.raises(ValueError,match='Injected'):
+            companion_reminders.deliver_reminder(db,job)
+        db.commit() # The worker also commits its retry status after a handler error.
+        assert db.scalar(select(OperatingNotification).where(OperatingNotification.source_id==job.id)) is None
+        assert len(db.scalars(select(JobRun).where(JobRun.handler_key==companion_reminders.HANDLER)).all())==1
+        monkeypatch.setattr(companion_reminders,'schedule_next_occurrence',original)
+        companion_reminders.deliver_reminder(db,job);db.commit()
+        assert len(db.scalars(select(JobRun).where(JobRun.handler_key==companion_reminders.HANDLER)).all())==2

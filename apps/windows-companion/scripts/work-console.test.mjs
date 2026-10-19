@@ -4,11 +4,11 @@ import {mountWorkConsole,localInputTime,reminderTime} from '../src/renderer/work
 function element(tag='div'){return {tag,children:[],textContent:'',value:'',disabled:false,selectedOptions:[],events:{},
  append(...items){this.children.push(...items);},replaceChildren(){this.children=[];},
  addEventListener(name,fn){this.events[name]=fn;},async fire(name){await this.events[name]?.();}};}
-function fixture(t,handler){
+function fixture(t,handler,confirm=()=>true){
  const old=globalThis.document;globalThis.document={hidden:false,createElement:element};
  const controls=new Map();const q=id=>{if(!controls.has(id))controls.set(id,element());return controls.get(id);};
  const calls=[];const api={workAPI:async(action,payload)=>{calls.push({action,payload});return handler?.(action,payload)||{plans:[],reminders:[]};}};
- const console=mountWorkConsole(api,{q,paired:()=>true,visible:()=>true,confirm:()=>true});
+ const console=mountWorkConsole(api,{q,paired:()=>true,visible:()=>true,confirm});
  t.after(()=>{console.dispose();globalThis.document=old;});return {q,calls,console};
 }
 test('actual work console previews without dispatch, then submits only the confirmed unchanged plan',async t=>{
@@ -55,4 +55,12 @@ test('annual milestone is explicitly proposed and cancelling from a completed oc
  await console.refresh();const row=q('companion-reminder-results').children[0];
  const stop=row.children.find(c=>c.textContent==='Stop annual reminders');assert.ok(stop);await stop.fire('click');
  assert.ok(calls.some(c=>c.action==='cancel-reminder'&&c.payload.id==='annual'));
+});
+test('declining the annual confirmation creates no reminder or personal-date memory',async t=>{
+ let prompt='';const {q,calls}=fixture(t,null,text=>{prompt=text;return false;});
+ q('companion-reminder-title').value='Birthday';q('companion-reminder-due').value=localInputTime(Date.now()+3600000);
+ q('companion-reminder-repeat').value='birthday';q('companion-reminder-leap').value='february_28';
+ await q('companion-reminder-save').fire('click');
+ assert.match(prompt,/Repeat every year/);assert.match(prompt,/february_28/);
+ assert.equal(calls.filter(c=>c.action==='create-reminder').length,0);
 });

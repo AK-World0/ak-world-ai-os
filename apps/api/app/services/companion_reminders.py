@@ -67,6 +67,12 @@ def serialize_reminder(db,job):
 
 
 def deliver_reminder(db,job):
+    # The worker records errors in its outer transaction. Keep each occurrence atomic.
+    with db.begin_nested():
+        return _deliver_reminder(db,job)
+
+
+def _deliver_reminder(db,job):
     meta=job.run_metadata or {};user=db.get(User,job.owner_id);tenant=db.get(Tenant,job.tenant_id)
     device=db.get(ExecutiveDevice,meta.get('requested_from_device'))
     if job.owner_type!='user' or meta.get('requested_by_user_id')!=job.owner_id or user is None or not user.is_active or tenant is None or tenant.status!='active' or device is None or device.tenant_id!=job.tenant_id or device.owner_user_id!=job.owner_id or device.status!='trusted' or device.revoked_at is not None:raise ValueError('Reminder owner/device authorization revoked')
@@ -96,7 +102,7 @@ def reminder_action(db,job,action):
     task=db.get(WorkTask,(job.run_metadata or {}).get('task_id'))
     if action=='cancel':
         series=series_task(db,job,lock=True)
-        if series is not None and series.task_metadata.get('recurrence_active'):
+        if series is not None:
             series.task_metadata={**series.task_metadata,'recurrence_active':False}
             pending=db.scalars(select(JobRun).where(JobRun.tenant_id==job.tenant_id,JobRun.owner_id==job.owner_id,JobRun.handler_key==HANDLER,JobRun.status.in_(['scheduled','queued']))).all()
             for occurrence in pending:
