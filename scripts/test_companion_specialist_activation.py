@@ -40,3 +40,18 @@ class SpecialistActivationBoundaries(unittest.TestCase):
         with self.assertRaises(ValueError):policy.verify_change_paths({'apps/api/pyproject.toml'})
         self.assertFalse(rollout.AGENTS_ACTIVATION_ATTEMPTED)
         for name in ('PROVIDER_PROBE','AGENT_PROBE'):compile(getattr(activation,name),name,'exec')
+
+class SpecialistBootstrapBoundaries(unittest.TestCase):
+    def test_all_deployment_modules_are_pinned_before_execution(self):
+        import hashlib
+        from pathlib import Path
+        import companion_install_specialist_upgrade as driver
+        self.assertEqual(driver.COMMIT,'ec7f4f7e7500d7c2999fc2046b44ccdde27c6285')
+        expected={'companion_specialist_activation.py','companion_specialist_upgrade_policy.py','companion_prepare_specialist_image.py','companion_rollout_specialists.py','companion_streaming_upgrade_policy.py','companion_runtime_policy.py','companion_activate_runtime.py','companion_prepare_delivery_image.py'}
+        self.assertEqual(set(driver.FILES),expected)
+        # Actual source bytes, not hand-built fixture hashes.
+        import importlib
+        sources={name:Path(importlib.import_module(name[:-3]).__file__).read_bytes() for name in expected}
+        driver.verify_sources(sources)
+        sources['companion_rollout_specialists.py']+=b'changed'
+        with self.assertRaises(ValueError):driver.verify_sources(sources)
