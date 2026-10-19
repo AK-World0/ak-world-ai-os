@@ -5,6 +5,18 @@ from urllib.error import HTTPError
 import companion_sign_android_delivery as delivery
 
 class DeliveryBoundaryTests(unittest.TestCase):
+    def test_existing_https_remote_fallback_is_repository_scoped_and_private(self):
+        from types import SimpleNamespace
+        def response(text,code=0): return SimpleNamespace(stdout=text,returncode=code)
+        for remote in ("https://other.invalid/AK-World0/ak-world-ai-os.git",
+                       "https://user:private_token@github.com/other/repository.git"):
+            with patch.object(delivery.subprocess,"run",side_effect=[response("",1),response(remote)]):
+                with self.assertRaises(ValueError) as error: delivery.credential()
+                self.assertNotIn("private_token",str(error.exception))
+        with patch.object(delivery.subprocess,"run",side_effect=[response("",1),
+            response("https://user:private_token@github.com/AK-World0/ak-world-ai-os.git")]):
+            self.assertEqual(delivery.credential(),"private_token")
+
     def config(self):
         return "AK_ANDROID_KEYSTORE_PASSWORD='literal with spaces'\nAK_ANDROID_KEY_PASSWORD='other # value'\nAK_ANDROID_KEY_ALIAS=existing\n"
 

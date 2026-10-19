@@ -9,7 +9,7 @@ import socket
 import subprocess
 import sys
 from urllib.error import HTTPError
-from urllib.parse import urlparse, quote
+from urllib.parse import urlparse, quote, unquote
 from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
 
 REPO = "AK-World0/ak-world-ai-os"
@@ -89,9 +89,19 @@ def credential():
         input="protocol=https\nhost=github.com\npath=AK-World0/ak-world-ai-os.git\n\n",
         capture_output=True,text=True,timeout=20)
     values = dict(line.split("=",1) for line in result.stdout.splitlines() if "=" in line)
-    if result.returncode or not values.get("password"):
-        raise ValueError("Existing GitHub credential cannot download private draft; no token printed")
-    return values["password"]
+    if result.returncode==0 and values.get("password"):
+        return values["password"]
+    # Some existing checkouts keep the HTTPS credential in their protected remote URL.
+    # Capture it privately and accept only this exact repository on github.com.
+    remote=subprocess.run(["sudo","-Hu","akadmin","env","GIT_TERMINAL_PROMPT=0",
+        "git","-C","/opt/ak-world-ai-os/current","remote","get-url","origin"],
+        capture_output=True,text=True,timeout=15)
+    url=urlparse(remote.stdout.strip())
+    if (remote.returncode==0 and url.scheme=="https" and url.hostname=="github.com"
+        and url.path.rstrip("/") in ("/"+REPO,"/"+REPO+".git")
+        and url.password and not url.query and not url.fragment and url.port in (None,443)):
+        return unquote(url.password)
+    raise ValueError("Existing GitHub credential cannot download private draft; no token printed")
 
 def checked(args):
     result = subprocess.run(args,capture_output=True,text=True,timeout=120)
