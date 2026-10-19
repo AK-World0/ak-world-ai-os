@@ -46,14 +46,14 @@ def verify_protected_snapshot(baseline, current, boot):
             if previous >= boot or not 0 <= (started-boot).total_seconds() <= 120:
                 raise ValueError("Protected restart differs from confirmed host boot")
 
-def verify_active(record, api, worker):
-    if (record.get("source_commit") != PRIOR_SOURCE or record.get("fcm_enabled") is not True
+def verify_active(record, api, worker, *, expected_source=PRIOR_SOURCE):
+    if (record.get("source_commit") != expected_source or record.get("fcm_enabled") is not True
         or record.get("replays_copied_history") is not False
         or record.get("api_id") != api["Id"] or record.get("worker_id") != worker["Id"]):
         raise ValueError("Verified active scoped-delivery checkpoint changed")
     for value in (api, worker):
         if (not value["State"]["Running"] or
-            value["Config"].get("Labels", {}).get("ak.source") != PRIOR_SOURCE):
+            value["Config"].get("Labels", {}).get("ak.source") != expected_source):
             raise ValueError("Active scoped runtime source or running state changed")
 
 def continuing_environment(record, api_env, worker_env, plan, key):
