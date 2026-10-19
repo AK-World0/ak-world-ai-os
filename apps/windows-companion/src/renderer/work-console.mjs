@@ -45,15 +45,17 @@ export function mountWorkConsole(api,{q,paired,visible,confirm=window.confirm.bi
   });
   q('companion-reminder-zone').value=Intl.DateTimeFormat().resolvedOptions().timeZone;
   const resetReminder=()=>{editing=null;reminderKey=crypto.randomUUID().replaceAll('-','');q('companion-reminder-save').textContent='Create reminder';};
-  for(const id of ['companion-reminder-title','companion-reminder-due'])q(id).addEventListener('input',()=>{reminderKey=crypto.randomUUID().replaceAll('-','');});
-  q('companion-reminder-new').addEventListener('click',()=>{resetReminder();q('companion-reminder-title').value='';q('companion-reminder-due').value='';});
+  for(const id of ['companion-reminder-title','companion-reminder-due','companion-reminder-repeat','companion-reminder-leap'])q(id)?.addEventListener('input',()=>{reminderKey=crypto.randomUUID().replaceAll('-','');});
+  q('companion-reminder-new').addEventListener('click',()=>{resetReminder();q('companion-reminder-title').value='';q('companion-reminder-due').value='';if(q('companion-reminder-repeat'))q('companion-reminder-repeat').value='none';});
   q('companion-reminder-save').addEventListener('click',async()=>{
     const save=q('companion-reminder-save');save.disabled=true;
     try{
       if(!paired())throw Error('Pair the companion first.');
       const payload={title:q('companion-reminder-title').value.trim(),due_at:reminderTime(q('companion-reminder-due').value),timezone:q('companion-reminder-zone').value};
+      const repeat=q('companion-reminder-repeat')?.value||'none';
+      if(!editing&&repeat!=='none')payload.recurrence={frequency:'yearly',kind:repeat,leap_day_policy:q('companion-reminder-leap').value};
       if(!payload.title)throw Error('Enter the task to be reminded about.');
-      if(!confirm(`Save reminder for ${new Date(payload.due_at).toLocaleString()} (${payload.timezone})?\n${payload.title}`))return;
+      if(!confirm(`Save reminder for ${new Date(payload.due_at).toLocaleString()} (${payload.timezone})?\n${payload.title}${payload.recurrence?`\nRepeat every year (${repeat}); Feb 29 policy: ${payload.recurrence.leap_day_policy}. Future reminders continue until cancelled.`:''}`))return;
       const result=await api.workAPI(editing?'edit-reminder':'create-reminder',editing?{id:editing,...payload}:{...payload,idempotency_key:reminderKey});
       feedback(`Reminder ${result.status}. Your actual task remains separate from notification delivery.`);resetReminder();await refresh();
     }catch(error){feedback(error.message||'Reminder save unconfirmed; retry keeps the same request key.');}finally{save.disabled=false;}
@@ -91,8 +93,10 @@ export function mountWorkConsole(api,{q,paired,visible,confirm=window.confirm.bi
           if(item.source!=='verified_tenant_database')continue;
           const row=make('article');row.className='workforce-job';row.append(make('h4',item.title),make('p',`${new Date(item.due_at).toLocaleString()} · ${item.timezone}`),
             make('p',`Reminder: ${item.status} · Task: ${item.task_status} · ${item.delivery_confirmed?'Device receipt confirmed':'Device receipt pending'}`));
+          if(item.recurrence)row.append(make('p',`${item.recurrence.kind} · Annual series ${item.series_active?'active':'stopped'} · Feb 29: ${item.recurrence.leap_day_policy}`));
+          if(item.can_cancel_series)row.append(button('Stop annual reminders',async()=>{if(confirm('Stop all future occurrences in this annual series? Existing delivery receipts remain.'))await api.workAPI('cancel-reminder',{id:item.id});}));
           if(item.can_edit)row.append(button('Edit reminder',()=>{editing=item.id;q('companion-reminder-title').value=item.title;q('companion-reminder-due').value=localInputTime(item.due_at);q('companion-reminder-save').textContent='Save reminder changes';}));
-          if(item.can_cancel)row.append(button('Cancel reminder',()=>api.workAPI('cancel-reminder',{id:item.id})));
+          if(item.can_cancel&&!item.recurrence)row.append(button('Cancel reminder',()=>api.workAPI('cancel-reminder',{id:item.id})));
           if(item.notification_status==='open')row.append(button('I have seen this',()=>api.workAPI('ack-reminder',{id:item.id})));
           if(item.task_status!=='done')row.append(button('Mark my task done',async()=>{
             if(confirm('Mark this task done based on your confirmation? This does not claim the agent performed it.'))await api.workAPI('complete-reminder',{id:item.id});
@@ -107,3 +111,4 @@ export function mountWorkConsole(api,{q,paired,visible,confirm=window.confirm.bi
   const timer=setInterval(()=>{if(!document.hidden&&visible())void refresh();},10000);
   return {refresh,dispose:()=>clearInterval(timer)};
 }
+

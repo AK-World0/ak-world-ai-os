@@ -45,3 +45,14 @@ test('reminder retry keeps its request key and device receipt remains separate f
 test('invalid/past dates are rejected before any reminder dispatch',()=>{
  assert.throws(()=>reminderTime('not-a-time'));assert.throws(()=>reminderTime('2001-01-01T10:00'));
 });
+
+test('annual milestone is explicitly proposed and cancelling from a completed occurrence stops its series',async t=>{
+ const {q,calls,console}=fixture(t,action=>action==='create-reminder'?{status:'scheduled'}:action==='list-reminders'?{reminders:[{id:'annual',source:'verified_tenant_database',title:'Company anniversary',due_at:new Date().toISOString(),timezone:'UTC',status:'completed',task_status:'todo',recurrence:{kind:'milestone',leap_day_policy:'march_1'},series_active:true,can_cancel_series:true}]}:null);
+ q('companion-reminder-title').value='Company anniversary';q('companion-reminder-due').value=localInputTime(Date.now()+3600000);
+ q('companion-reminder-repeat').value='milestone';q('companion-reminder-leap').value='march_1';
+ await q('companion-reminder-save').fire('click');
+ const save=calls.find(c=>c.action==='create-reminder');assert.deepEqual(save.payload.recurrence,{frequency:'yearly',kind:'milestone',leap_day_policy:'march_1'});
+ await console.refresh();const row=q('companion-reminder-results').children[0];
+ const stop=row.children.find(c=>c.textContent==='Stop annual reminders');assert.ok(stop);await stop.fire('click');
+ assert.ok(calls.some(c=>c.action==='cancel-reminder'&&c.payload.id==='annual'));
+});

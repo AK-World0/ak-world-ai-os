@@ -176,6 +176,8 @@
           <div id="companion-plan-results" aria-label="Verified specialist plan results"></div>
           <h3>Tasks &amp; durable reminders</h3><p>Scheduled by the backend and delivered through existing paired-device notifications. A reminder firing does not complete your actual task.</p>
           <div class="form-grid"><label>Task<input id="companion-reminder-title" maxlength="220" placeholder="Review tomorrow's meeting notes" /></label><label>Remind at<input id="companion-reminder-due" type="datetime-local" /></label><label>Device timezone<input id="companion-reminder-zone" readonly /></label></div>
+          <div class="form-grid"><label>Repeat<select id="companion-reminder-repeat"><option value="none">Once</option><option value="birthday">Birthday — every year</option><option value="milestone">Milestone — every year</option></select></label><label>February 29 in other years<select id="companion-reminder-leap"><option value="february_28">February 28</option><option value="march_1">March 1</option></select></label></div>
+          <p>Annual dates use this device timezone. Missed years are skipped; a missing daylight-saving time moves forward by the clock gap. Cancel an annual series to stop future occurrences. No personal date is inferred or saved without your confirmation.</p>
           <div class="test-row"><button id="companion-reminder-save" class="button primary" type="button">Create reminder</button><button id="companion-reminder-new" class="button ghost" type="button">New reminder</button></div>
           <div id="companion-reminder-results" aria-label="Persistent owner reminders"></div>
         </article>
@@ -223,6 +225,7 @@
   <script type="module" src="./dashboard.js"></script>
 </body>
 </html>
+
 
 
 

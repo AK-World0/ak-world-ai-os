@@ -150,8 +150,16 @@ def session(action:Literal['start','stop','renew'],payload:WorkSession,db:DbSess
     return {'session_id':payload.session_id,'active':action!='stop'}
 
 
+class AnnualRecurrence(BaseModel):
+    model_config={'extra':'forbid'}
+    frequency:Literal['yearly']
+    kind:Literal['birthday','milestone']
+    leap_day_policy:Literal['february_28','march_1']
+
+
 class ReminderRequest(BaseModel):
     model_config={'extra':'forbid'}
+    recurrence:AnnualRecurrence|None=None
     title:str=Field(min_length=1,max_length=220)
     due_at:datetime
     timezone:str=Field(min_length=1,max_length=80)
@@ -182,7 +190,7 @@ def create_reminder_route(payload:ReminderRequest,db:DbSession,x_ak_device_secre
     try:
         try:job,duplicate=create_reminder(db,**args);db.commit()
         except IntegrityError:db.rollback();job,duplicate=create_reminder(db,**args);db.commit()
-        record_audit_event(db,tenant_id=device.tenant_id,actor_user_id=device.owner_user_id,action='companion.reminder.created',resource_type='job_run',resource_id=job.id,metadata={'duplicate':duplicate,'due_at':payload.due_at.isoformat()})
+        record_audit_event(db,tenant_id=device.tenant_id,actor_user_id=device.owner_user_id,action='companion.reminder.created',resource_type='job_run',resource_id=job.id,metadata={'duplicate':duplicate,'due_at':payload.due_at.isoformat(),'recurrence':payload.recurrence.model_dump() if payload.recurrence else None})
         db.commit();return {**serialize_reminder(db,job),'duplicate':duplicate}
     except (ValueError,KeyError) as exc:db.rollback();raise HTTPException(422,str(exc)) from exc
 
@@ -201,6 +209,7 @@ def edit_reminder_route(reminder_id:str,payload:ReminderEdit,db:DbSession,x_ak_d
     from app.services.companion_reminders import validate_reminder,serialize_reminder
     device,_=owner(db,x_ak_device_secret,{'notifications.manage','jobs.manage','projects.manage'})
     job=owned_reminder(db,device,reminder_id)
+    if (job.run_metadata or {}).get('recurrence'):raise HTTPException(409,'Cancel the annual series and create a newly confirmed schedule to change it')
     if job.status!='scheduled':raise HTTPException(409,'Only pending reminders can be edited')
     try:
         title,due=validate_reminder(payload.title,payload.due_at,payload.timezone)
@@ -223,3 +232,4 @@ def reminder_action_route(reminder_id:str,action:Literal['cancel','acknowledge',
         record_audit_event(db,tenant_id=device.tenant_id,actor_user_id=device.owner_user_id,action=f'companion.reminder.{action}',resource_type='job_run',resource_id=job.id)
         db.commit();return result
     except ValueError as exc:db.rollback();raise HTTPException(409,str(exc)) from exc
+

@@ -98,3 +98,68 @@ def test_companion_worker_does_not_execute_default_queue_or_materialize_other_sc
     reserved=client.post('/api/v1/workspaces/ak-world/jobs',headers=auth_headers,json={
         'job_key':'reserved-queue','name':'Unrelated job','handler_key':'internal.workspace_snapshot','queue_name':'executive-companion-v1'})
     assert reserved.status_code==400,reserved.text
+
+
+
+def test_annual_reminder_occurrences_retry_and_cancel_entire_series(client,auth_headers,monkeypatch):
+    import pytest
+    headers,_=setup_owner(client,auth_headers)
+    now=datetime(2028,1,1,tzinfo=UTC)
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return now
+    monkeypatch.setattr(companion_reminders,'datetime',Clock)
+    payload={'title':'Owner approved birthday','due_at':'2028-02-29T09:00:00+05:00','timezone':'Asia/Karachi',
+        'idempotency_key':'annual_confirmed_0001','recurrence':{'frequency':'yearly','kind':'birthday','leap_day_policy':'february_28'}}
+    response=client.post('/api/v1/device-voice/reminders',headers=headers,json=payload)
+    assert response.status_code==200,response.text
+    root=response.json();assert root['series_active'] and not root['can_edit']
+    again=client.post('/api/v1/device-voice/reminders',headers=headers,json=payload)
+    assert again.json()['duplicate']
+    changed=client.post('/api/v1/device-voice/reminders',headers=headers,json={**payload,'recurrence':{**payload['recurrence'],'kind':'milestone'}})
+    assert changed.status_code==422
+    edited=client.patch('/api/v1/device-voice/reminders/'+root['id'],headers=headers,json={k:v for k,v in payload.items() if k not in {'recurrence','idempotency_key'}})
+    assert edited.status_code==409
+    now=datetime(2028,2,29,4,0,2,tzinfo=UTC)
+    with SessionLocal() as db:
+        job=db.get(JobRun,root['id'])
+        first=companion_reminders.deliver_reminder(db,job)
+        retry=companion_reminders.deliver_reminder(db,job)
+        assert first['notification_id']==retry['notification_id']
+        job.status='completed';db.commit()
+        jobs=db.scalars(select(JobRun).where(JobRun.handler_key==companion_reminders.HANDLER)).all()
+        assert len(jobs)==2
+        successor=next(j for j in jobs if j.id!=root['id'])
+        assert successor.next_run_at.replace(tzinfo=UTC)==datetime(2029,2,28,4,tzinfo=UTC)
+        assert successor.run_metadata['series_task_id']==job.run_metadata['task_id']
+        successor_id=successor.id
+    cancelled=client.post('/api/v1/device-voice/reminders/'+root['id']+'/cancel',headers=headers)
+    assert cancelled.status_code==200,cancelled.text
+    assert not cancelled.json()['series_active'] and cancelled.json()['task_status']=='todo'
+    with SessionLocal() as db:
+        successor=db.get(JobRun,successor_id);assert successor.status=='cancelled'
+        now=datetime(2029,2,28,4,0,2,tzinfo=UTC)
+        with pytest.raises(ValueError,match='cancelled'):
+            companion_reminders.deliver_reminder(db,successor)
+        assert len(db.scalars(select(OperatingNotification).where(OperatingNotification.category=='companion_reminder')).all())==1
+
+
+def test_annual_wall_clock_leap_anchor_dst_gap_and_missed_years():
+    from zoneinfo import ZoneInfo
+    next_due=companion_reminders.next_annual_due
+    anchor=datetime(2028,2,29,9,tzinfo=ZoneInfo('Asia/Karachi'))
+    assert next_due(anchor,'Asia/Karachi','march_1',datetime(2028,3,1,tzinfo=UTC))==datetime(2029,3,1,4,tzinfo=UTC)
+    assert next_due(anchor,'Asia/Karachi','february_28',datetime(2031,3,1,tzinfo=UTC))==datetime(2032,2,29,4,tzinfo=UTC)
+    gap_anchor=datetime(2023,3,10,2,30,tzinfo=ZoneInfo('America/New_York'))
+    assert next_due(gap_anchor,'America/New_York','march_1',datetime(2024,1,1,tzinfo=UTC))==datetime(2024,3,10,7,30,tzinfo=UTC)
+    assert next_due(gap_anchor,'America/New_York','march_1',datetime(2025,1,1,tzinfo=UTC))==datetime(2025,3,10,6,30,tzinfo=UTC)
+
+
+def test_annual_requires_explicit_bounded_owner_schedule(client,auth_headers):
+    headers,_=setup_owner(client,auth_headers)
+    payload={'title':'A date','due_at':(datetime.now(UTC)+timedelta(days=3)).replace(second=0,microsecond=0).isoformat(),
+        'timezone':'UTC','idempotency_key':'annual_invalid_001'}
+    for recurrence in ({'frequency':'yearly','kind':'birthday'},
+        {'frequency':'daily','kind':'birthday','leap_day_policy':'march_1'},
+        {'frequency':'yearly','kind':'birthday','leap_day_policy':'march_1','auto_delete':True}):
+        assert client.post('/api/v1/device-voice/reminders',headers=headers,json={**payload,'recurrence':recurrence}).status_code==422
