@@ -41,7 +41,7 @@ jobs:
           tag="companion-consolidated-${GITHUB_SHA:0:12}"
           mkdir -p candidate
           git archive --format=tar.gz --prefix=ak-companion/ HEAD > candidate/AK-Companion-Staging-Source.tar.gz
-          printf '%s\n' "Source: $GITHUB_SHA" "Engineering gates: successful for this exact source." "Windows: installer is not Authenticode signed." "Android: unsigned release only; existing protected owner signer required." "Staging: source prepared; VPS deployment NOT performed." "Physical acceptance: NOT TESTED." "Do not uninstall Android, reset pairing, or replace signing identity." > candidate/STATUS.txt
+          printf '%s\n' "Source: $GITHUB_SHA" "Engineering gates: successful for this exact source." "Windows: installer is not Authenticode signed." "Android: unsigned release only; existing protected owner signer required." "Staging backend: owner-confirmed isolated source 58944e785ad688d934984e98e5d0c64ccc58d8af active on :8443; this client draft is not installed." "Product acceptance: remaining reference gaps are tracked; this draft is not final acceptance." "Physical acceptance: NOT TESTED." "Do not uninstall Android, reset pairing, or replace signing identity." > candidate/STATUS.txt
           (cd candidate && sha256sum AK-Companion-Staging-Source.tar.gz STATUS.txt > STAGING-SHA256SUMS.txt)
           gh release create "$tag" candidate/* --target "$GITHUB_SHA" --draft --prerelease --title "AK World Companion — Consolidated Acceptance Candidate" --notes-file candidate/STATUS.txt
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -102,7 +102,7 @@ jobs:
           python3 scripts/check_voice_work_tests.py
           python3 -m unittest discover -s scripts -p 'test_existing_android_signer.py'
           mkdir -p release
-          cp app/build/outputs/apk/release/app-release-unsigned.apk release/AK-World-Companion-0.4.2-UNSIGNED-NOT-INSTALLABLE.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk release/AK-World-Companion-0.4.3-UNSIGNED-NOT-INSTALLABLE.apk
           cp scripts/sign_existing_android.py release/
           cp scripts/test_existing_android_signer.py release/
           cd release
