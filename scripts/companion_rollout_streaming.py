@@ -11,7 +11,9 @@ import subprocess
 import tempfile
 
 import companion_prepare_streaming_image as build
-from companion_streaming_upgrade_policy import verify_active, continuing_environment
+from companion_streaming_upgrade_policy import (
+    verify_active, continuing_environment, verify_protected_snapshot, host_boot_time,
+)
 import companion_activate_runtime as guard
 from companion_runtime_policy import proxy_config_location, validation_mounts
 
@@ -43,8 +45,7 @@ def main():
     verify_active(record,old_api,old_worker)
     baseline=json.loads((ROOT/"isolated-runtime/protected-baseline.private.json").read_text())
     protected={name:guard.inspect(name) for name in baseline}
-    if any(guard.fingerprint(protected[name])!=guard.fingerprint(value) for name,value in baseline.items()):
-        raise ValueError("Protected original runtime changed")
+    verify_protected_snapshot(baseline,protected,host_boot_time())
     shared_hash=hashlib.sha256(guard.SHARED_CONFIG.read_bytes()).hexdigest()
     proxy=guard.inspect(PROXY)
     if (not proxy["State"]["Running"] or

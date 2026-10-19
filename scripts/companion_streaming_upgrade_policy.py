@@ -1,7 +1,50 @@
 """Fail-closed continuity checks for the already-active scoped FCM runtime."""
 from datetime import datetime
+import json
+from pathlib import Path
 
 PRIOR_SOURCE = "d035dcf5c4e76da3ec65556a0d79abf8bc453c1c"
+RETIRED_CANDIDATE = "ak-companion-api-candidate-3a316e3"
+CONFIRMED_BOOT = datetime.fromisoformat("2026-10-17T20:59:39+00:00")
+
+def host_boot_time():
+    from datetime import timezone
+    for line in Path("/proc/stat").read_text().splitlines():
+        if line.startswith("btime "):
+            return datetime.fromtimestamp(int(line.split()[1]), timezone.utc)
+    raise ValueError("Verified host boot timestamp unavailable")
+
+def verify_protected_snapshot(baseline, current, boot):
+    """Accept only the owner-observed reboot, not new images/settings or arbitrary restarts."""
+    if boot != CONFIRMED_BOOT or set(baseline) != set(current):
+        raise ValueError("Protected reboot checkpoint differs from observed evidence")
+    for name, old in baseline.items():
+        now = current[name]
+        if any(now.get(key) != old.get(key) for key in ("Id", "Image", "Config")):
+            raise ValueError("Protected identity, image or configuration changed")
+        def host_config(value):
+            result = dict(value["HostConfig"])
+            for key in ("Dns", "DnsOptions", "DnsSearch"):
+                if result.get(key) is None:
+                    result[key] = []
+            return result
+        if host_config(now) != host_config(old):
+            raise ValueError("Protected host settings changed beyond empty DNS normalization")
+        def mounts(value):
+            return sorted(json.dumps(m, sort_keys=True) for m in value.get("Mounts", []))
+        if mounts(now) != mounts(old):
+            raise ValueError("Protected mounts changed beyond ordering")
+        if set(now["NetworkSettings"]["Networks"]) != set(old["NetworkSettings"]["Networks"]):
+            raise ValueError("Protected network membership changed")
+        state = now["State"]
+        retired = name == RETIRED_CANDIDATE and state.get("Status") == "exited"
+        if state.get("OOMKilled") or (not state.get("Running") and not retired):
+            raise ValueError("Protected service unavailable")
+        if state["StartedAt"] != old["State"]["StartedAt"]:
+            started = datetime.fromisoformat(state["StartedAt"].replace("Z", "+00:00"))
+            previous = datetime.fromisoformat(old["State"]["StartedAt"].replace("Z", "+00:00"))
+            if previous >= boot or not 0 <= (started-boot).total_seconds() <= 120:
+                raise ValueError("Protected restart differs from confirmed host boot")
 
 def verify_active(record, api, worker):
     if (record.get("source_commit") != PRIOR_SOURCE or record.get("fcm_enabled") is not True

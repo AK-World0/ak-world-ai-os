@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import tarfile
 from companion_prepare_delivery_image import dockerfile_text, verify_source_context
-from companion_streaming_upgrade_policy import verify_active
+from companion_streaming_upgrade_policy import (
+    verify_active, verify_protected_snapshot, host_boot_time, RETIRED_CANDIDATE,
+)
 
 SOURCE = "58944e785ad688d934984e98e5d0c64ccc58d8af"
 ROOT = Path("/home/akadmin/AK_COMPANION_PREPARED_ed0db86")
@@ -50,10 +52,9 @@ def main():
     protected=json.loads((ROOT/"isolated-runtime/protected-baseline.private.json").read_text())
     names=list(protected)+[API,WORKER,"ak-companion-https-candidate-3a316e3-execfix"]
     before={name:inspect(name) for name in names}
-    if any(fingerprint(before[name])!=fingerprint(old) for name,old in protected.items()):
-        raise ValueError("Protected original runtime changed")
+    verify_protected_snapshot(protected,{name:before[name] for name in protected},host_boot_time())
     verify_active(ready,before[API],before[WORKER])
-    if any(not value["State"]["Running"] for value in before.values()):
+    if any(not value["State"]["Running"] for name,value in before.items() if name!=RETIRED_CANDIDATE):
         raise ValueError("Expected running service unavailable")
     base="ak-companion-api-candidate:d035dcf"
     if inspect(base)["Id"]!=before[API]["Image"]:
@@ -74,6 +75,14 @@ def main():
     context=WORK/"context"
     dockerfile=context/"Dockerfile"
     WORK.mkdir(mode=0o700)
+    (WORK/"reboot-continuity.private.json").write_text(json.dumps({
+        "host_boot":host_boot_time().isoformat(),
+        "original_baseline_sha256":hashlib.sha256(
+            (ROOT/"isolated-runtime/protected-baseline.private.json").read_bytes()).hexdigest(),
+        "original_baseline_overwritten":False,
+        "retired_candidate_restarted":False,
+        "allowed_differences":["confirmed_boot_start_time","null_empty_dns","mount_order"],
+    },indent=2))
     (WORK/"baseline.private.json").write_text(json.dumps(before,indent=2))
     context.mkdir(mode=0o700)
     with tarfile.open(fileobj=io.BytesIO(archive)) as source:

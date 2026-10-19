@@ -2,6 +2,79 @@
 import copy
 import unittest
 from companion_streaming_upgrade_policy import PRIOR_SOURCE, verify_active, continuing_environment
+from companion_streaming_upgrade_policy import (
+    verify_protected_snapshot, CONFIRMED_BOOT, RETIRED_CANDIDATE,
+)
+
+class ConfirmedRebootTests(unittest.TestCase):
+    def setUp(self):
+        old={"Id":"same-container","Image":"same-image","Config":{"User":"akworld"},
+            "HostConfig":{"Dns":None,"DnsOptions":None,"DnsSearch":None,
+                          "ReadonlyRootfs":True,"CapDrop":["ALL"]},
+            "Mounts":[{"Destination":"/app","Source":"existing","RW":False},
+                      {"Destination":"/data","Source":"existing-volume","RW":True}],
+            "NetworkSettings":{"Networks":{"original":{}}},
+            "State":{"StartedAt":"2026-09-28T06:04:58.134114285Z","Running":True,
+                     "Status":"running","OOMKilled":False}}
+        self.before={"protected-api":old,RETIRED_CANDIDATE:copy.deepcopy(old)}
+        self.now=copy.deepcopy(self.before)
+        for name,value in self.now.items():
+            value["HostConfig"].update(Dns=[],DnsOptions=[],DnsSearch=[])
+            value["Mounts"].reverse()
+            if name!=RETIRED_CANDIDATE:
+                value["State"]["StartedAt"]="2026-10-17T20:59:54.349604909Z"
+        self.now[RETIRED_CANDIDATE]["State"].update(Running=False,Status="exited")
+
+    def verify(self):
+        verify_protected_snapshot(self.before,self.now,CONFIRMED_BOOT)
+
+    def test_observed_reboot_null_empty_dns_mount_order_and_retired_exit_accepted(self):
+        saved=copy.deepcopy((self.before,self.now))
+        self.verify()
+        self.assertEqual((self.before,self.now),saved)
+
+    def test_real_dns_change_refused_for_each_dns_field(self):
+        host=self.now["protected-api"]["HostConfig"]
+        for key in ("Dns","DnsOptions","DnsSearch"):
+            host[key]=["unexpected-change"]
+            with self.assertRaises(ValueError): self.verify()
+            host[key]=[]
+
+    def test_image_identity_or_application_configuration_change_refused(self):
+        for key,value in (("Id","replacement"),("Image","new-image"),("Config",{"User":"root"})):
+            original=self.now["protected-api"][key]
+            self.now["protected-api"][key]=value
+            with self.assertRaises(ValueError): self.verify()
+            self.now["protected-api"][key]=original
+
+    def test_mount_security_or_network_change_refused(self):
+        original=copy.deepcopy(self.now)
+        for change in (
+            lambda: self.now["protected-api"]["Mounts"][0].update(RW=False),
+            lambda: self.now["protected-api"]["HostConfig"].update(ReadonlyRootfs=False),
+            lambda: self.now["protected-api"]["NetworkSettings"]["Networks"].update(other={}),
+        ):
+            change()
+            with self.assertRaises(ValueError): self.verify()
+            self.now=copy.deepcopy(original)
+
+    def test_later_restart_or_unknown_host_boot_refused(self):
+        from datetime import timedelta
+        with self.assertRaises(ValueError):
+            verify_protected_snapshot(self.before,self.now,CONFIRMED_BOOT+timedelta(days=1))
+        self.now["protected-api"]["State"]["StartedAt"]="2026-10-19T07:00:00Z"
+        with self.assertRaises(ValueError): self.verify()
+
+    def test_protected_service_shutdown_or_oom_refused(self):
+        for update in ({"Running":False,"Status":"exited"},{"OOMKilled":True}):
+            original=copy.deepcopy(self.now["protected-api"]["State"])
+            self.now["protected-api"]["State"].update(update)
+            with self.assertRaises(ValueError): self.verify()
+            self.now["protected-api"]["State"]=original
+
+    def test_missing_protected_container_refused(self):
+        del self.now[RETIRED_CANDIDATE]
+        with self.assertRaises(ValueError): self.verify()
 
 class StreamingUpgradeContinuityTests(unittest.TestCase):
     def setUp(self):
