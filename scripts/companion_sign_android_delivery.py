@@ -84,6 +84,9 @@ def request(url, token=None, *, data=None, accept="application/vnd.github+json",
         return body
 
 def credential():
+    browser_token=cli_credential()
+    if browser_token:
+        return browser_token
     result = subprocess.run(["sudo","-Hu","akadmin","env","GIT_TERMINAL_PROMPT=0",
         "git","-C","/opt/ak-world-ai-os/current","credential","fill"],
         input="protocol=https\nhost=github.com\npath=AK-World0/ak-world-ai-os.git\n\n",
@@ -102,6 +105,22 @@ def credential():
         and url.password and not url.query and not url.fragment and url.port in (None,443)):
         return unquote(url.password)
     raise ValueError("Existing GitHub credential cannot download private draft; no token printed")
+
+def cli_credential():
+    if os.geteuid()!=0:
+        return None
+    root=Path("/root/ak-world-github-cli")
+    binary=root/"bin/gh"
+    if not binary.exists():
+        return None
+    for path in (root,root/"bin",root/"config",binary):
+        if path.is_symlink() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
+            raise ValueError("Private GitHub browser-login permissions changed")
+    result=subprocess.run([str(binary),"auth","token","--hostname","github.com"],
+        env=dict(os.environ,GH_CONFIG_DIR=str(root/"config")),capture_output=True,text=True,timeout=15)
+    if result.returncode or not re.fullmatch(r"[A-Za-z0-9_]+",result.stdout.strip()):
+        raise ValueError("GitHub browser authorization incomplete; no token printed")
+    return result.stdout.strip()
 
 def checked(args):
     result = subprocess.run(args,capture_output=True,text=True,timeout=120)

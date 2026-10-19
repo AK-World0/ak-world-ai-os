@@ -5,6 +5,10 @@ from urllib.error import HTTPError
 import companion_sign_android_delivery as delivery
 
 class DeliveryBoundaryTests(unittest.TestCase):
+    def test_authorized_private_cli_used_without_git_credential_changes(self):
+        with patch.object(delivery,"cli_credential",return_value="browser_token"), patch.object(delivery.subprocess,"run") as run:
+            self.assertEqual(delivery.credential(),"browser_token")
+            run.assert_not_called()
     def test_existing_https_remote_fallback_is_repository_scoped_and_private(self):
         from types import SimpleNamespace
         def response(text,code=0): return SimpleNamespace(stdout=text,returncode=code)
