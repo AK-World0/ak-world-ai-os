@@ -52,3 +52,22 @@ class AnnualDeploymentBoundary(unittest.TestCase):
         self.assertFalse(rollout.SUCCESS)
 
 if __name__=='__main__':unittest.main()
+
+class BootstrapBoundary(unittest.TestCase):
+    def test_bootstrap_sources_are_hashed_before_any_write(self):
+        import hashlib
+        from unittest.mock import patch
+        import companion_install_milestone_upgrade as driver
+        sources={'fixture.py':b'checked'}
+        with patch.object(driver,'FILES',{'fixture.py':hashlib.sha256(b'checked').hexdigest()}):
+            driver.verify_sources(sources)
+            with self.assertRaises(ValueError):driver.verify_sources({'fixture.py':b'changed'})
+            with self.assertRaises(ValueError):driver.verify_sources({'extra.py':b'checked'})
+
+    def test_configuration_probe_is_read_only_and_does_not_execute_agents(self):
+        import companion_install_milestone_upgrade as driver
+        compile(driver.PROBE,'scope-probe','exec')
+        self.assertIn('SET TRANSACTION READ ONLY',driver.PROBE)
+        self.assertIn('PROVIDER_LIVE_ANALYSIS=NOT_TESTED',driver.PROBE)
+        self.assertNotIn('create_plan(',driver.PROBE)
+        self.assertNotIn('send_fcm',driver.PROBE)

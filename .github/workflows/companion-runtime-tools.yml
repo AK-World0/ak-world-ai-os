@@ -15,6 +15,7 @@ on:
       - scripts/test_companion_streaming_upgrade.py
       - scripts/companion_sign_android_delivery.py
       - scripts/test_companion_android_delivery.py
+      - scripts/companion_install_milestone_upgrade.py
       - scripts/companion_milestone_upgrade_policy.py
       - scripts/companion_prepare_milestone_image.py
       - scripts/companion_rollout_milestones.py
@@ -52,7 +53,7 @@ jobs:
       - run: python -m pip install "psycopg[binary]>=3.2,<4"
       - name: Compile activation driver and embedded probes
         run: |
-          python -m py_compile scripts/companion_milestone_upgrade_policy.py scripts/companion_prepare_milestone_image.py scripts/companion_rollout_milestones.py scripts/companion_github_login.py scripts/companion_sign_android_delivery.py scripts/companion_streaming_upgrade_policy.py scripts/companion_prepare_streaming_image.py scripts/companion_rollout_streaming.py scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py scripts/companion_rollout_delivery.py
+          python -m py_compile scripts/companion_install_milestone_upgrade.py scripts/companion_milestone_upgrade_policy.py scripts/companion_prepare_milestone_image.py scripts/companion_rollout_milestones.py scripts/companion_github_login.py scripts/companion_sign_android_delivery.py scripts/companion_streaming_upgrade_policy.py scripts/companion_prepare_streaming_image.py scripts/companion_rollout_streaming.py scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py scripts/companion_rollout_delivery.py
           PYTHONPATH=scripts python -c "import companion_activate_runtime as d; [compile(getattr(d,n),n,'exec') for n in ('DEFINITION_COPY','ROLE_PROBE','WORKER_PROBE')]"
       - name: Prepare disposable directory-bind fixture image
         run: docker pull busybox:1.36
@@ -66,5 +67,5 @@ jobs:
           python -m unittest discover -s scripts -p 'test_companion_milestone_upgrade.py' -v
           python -m unittest discover -s apps/android-companion/scripts -p 'test_existing_android_signer.py' -v
       - name: Record exact activation bootstrap checksums
-        run: sha256sum scripts/companion_milestone_upgrade_policy.py scripts/companion_prepare_milestone_image.py scripts/companion_rollout_milestones.py scripts/companion_github_login.py scripts/companion_sign_android_delivery.py apps/android-companion/scripts/sign_existing_android.py scripts/companion_streaming_upgrade_policy.py scripts/companion_prepare_streaming_image.py scripts/companion_rollout_streaming.py scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py scripts/companion_rollout_delivery.py
+        run: sha256sum scripts/companion_install_milestone_upgrade.py scripts/companion_milestone_upgrade_policy.py scripts/companion_prepare_milestone_image.py scripts/companion_rollout_milestones.py scripts/companion_github_login.py scripts/companion_sign_android_delivery.py apps/android-companion/scripts/sign_existing_android.py scripts/companion_streaming_upgrade_policy.py scripts/companion_prepare_streaming_image.py scripts/companion_rollout_streaming.py scripts/companion_runtime_policy.py scripts/companion_activate_runtime.py scripts/companion_prepare_delivery_image.py scripts/companion_rollout_delivery.py
 
