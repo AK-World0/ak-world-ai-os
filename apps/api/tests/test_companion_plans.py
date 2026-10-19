@@ -119,3 +119,48 @@ def test_android_voice_owner_plan_preview_dispatch_status_and_stop_use_real_back
         job=execute_job_once(db,plan['steps'][0]['job_id'],'android-voice-stop-test')
         assert job.status=='cancelled'
     assert client.get('/api/v1/device-voice/workforce/plans/'+plan['id'],headers=phone).json()['status']=='cancelled'
+
+
+
+def test_owner_plan_provider_gate_does_not_require_enabling_background_schedule(client,auth_headers):
+    from app.models import JobSchedule
+    from app.services.operating_agent_provider_execution import _owner_enabled_for_agent
+    headers,sid=setup_owner(client,auth_headers);enable_agents()
+    made=client.post('/api/v1/device-voice/workforce/plans',headers=headers,json={
+        'session_id':sid,'objective':'Owner requested isolated review','reviews':['operations'],
+        'idempotency_key':'provider_schedule_off_001'})
+    assert made.status_code==200,made.text
+    with SessionLocal() as db:
+        job=db.get(JobRun,made.json()['steps'][0]['job_id'])
+        schedules=db.scalars(select(JobSchedule).where(JobSchedule.tenant_id==job.tenant_id)).all()
+        assert schedules and not any(s.enabled for s in schedules)
+        args=dict(tenant_id=job.tenant_id,agent_key='ak-operations-manager')
+        assert not _owner_enabled_for_agent(db,**args)
+        assert _owner_enabled_for_agent(db,**args,job_id=job.id)
+        assert not _owner_enabled_for_agent(db,tenant_id=job.tenant_id,agent_key='ak-sales-crm',job_id=job.id)
+        assert not _owner_enabled_for_agent(db,**args,job_id=str(uuid4()))
+        assert not any(s.enabled for s in schedules)
+    assert client.post('/api/v1/device-voice/workforce/session/stop',headers=headers,json={'session_id':sid}).status_code==200
+    with SessionLocal() as db:
+        job=db.get(JobRun,made.json()['steps'][0]['job_id'])
+        assert not _owner_enabled_for_agent(db,tenant_id=job.tenant_id,agent_key='ak-operations-manager',job_id=job.id)
+
+
+def test_owner_plan_provider_gate_rechecks_lease_agent_and_plan_cancellation(client,auth_headers):
+    from app.models import AIEmployee,ExecutiveDevice
+    from datetime import UTC,datetime,timedelta
+    from app.services.operating_agent_provider_execution import _owner_enabled_for_agent
+    headers,sid=setup_owner(client,auth_headers);enable_agents()
+    made=client.post('/api/v1/device-voice/workforce/plans',headers=headers,json={
+        'session_id':sid,'objective':'Provider authorization regression','reviews':['operations'],
+        'idempotency_key':'provider_gate_recheck_001'})
+    assert made.status_code==200,made.text
+    with SessionLocal() as db:
+        job=db.get(JobRun,made.json()['steps'][0]['job_id'])
+        args=dict(tenant_id=job.tenant_id,agent_key='ak-operations-manager',job_id=job.id)
+        agent=db.get(AIEmployee,job.owner_id);agent.is_active=False;db.commit()
+        assert not _owner_enabled_for_agent(db,**args)
+        agent.is_active=True;db.commit()
+        device=db.get(ExecutiveDevice,job.run_metadata['requested_from_device'])
+        device.device_metadata={**device.device_metadata,'companion_work_expires_at':(datetime.now(UTC)-timedelta(seconds=1)).isoformat()};db.commit()
+        assert not _owner_enabled_for_agent(db,**args)

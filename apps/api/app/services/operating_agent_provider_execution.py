@@ -36,11 +36,25 @@ class ProviderAgentExecutionError(RuntimeError):
     pass
 
 
-def _owner_enabled_for_agent(db: Session, *, tenant_id: str, agent_key: str) -> bool:
+def _owner_enabled_for_agent(db: Session, *, tenant_id: str, agent_key: str, job_id: str | None = None) -> bool:
     agent = db.query(AIEmployee).filter(
         AIEmployee.tenant_id == tenant_id,
         AIEmployee.agent_key == agent_key,
     ).one_or_none()
+    if agent is None or not agent.is_active or agent.status in {"paused", "disabled", "inactive"}:
+        return False
+    if job_id is not None:
+        job = db.get(JobRun, job_id)
+        if job is None:
+            return False
+        if (job.run_metadata or {}).get("companion_plan_id"):
+            # An explicit, leased owner plan authorizes this run independently of
+            # recurring schedules. Never enable background schedules to run a plan.
+            if (job.tenant_id != tenant_id or job.owner_type != "ai_employee"
+                or job.owner_id != agent.id or job.handler_key != "internal.agent_operational_review"):
+                return False
+            from app.services.companion_work import companion_job_allowed
+            return companion_job_allowed(db, job)
     schedules = db.query(JobSchedule).filter(
         JobSchedule.tenant_id == tenant_id,
         JobSchedule.handler_key == "internal.agent_operational_review",
@@ -199,7 +213,7 @@ def execute_provider_backed_operating_review(
 
     provider_enabled = provider_agent_execution_enabled()
     owner_enabled = provider_enabled and _owner_enabled_for_agent(
-        db, tenant_id=tenant.id, agent_key=agent_key
+        db, tenant_id=tenant.id, agent_key=agent_key, job_id=job_id
     )
 
     if not provider_enabled or not owner_enabled:
@@ -471,4 +485,5 @@ def execute_provider_backed_operating_review(
         estimated_max_cost_microusd=estimated_max_cost,
         governor=governor_metadata,
     )
+
 
