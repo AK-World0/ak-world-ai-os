@@ -128,14 +128,47 @@ def checked(args):
         raise ValueError("Existing signing tool operation failed; private diagnostics withheld")
     return result.stdout
 
-def main():
+def sdk_wrappers(work,image,names):
+    result={}
+    for tool in ("aapt","apksigner"):
+        args=["docker","run","--rm","--network","none","--pull","never","--read-only",
+            "--user","0:0","--cap-drop","ALL","--security-opt","no-new-privileges:true",
+            "--tmpfs","/tmp:rw,nosuid,size=64m","--memory","768m","--cpus","1",
+            "--mount",f"type=bind,src={work},dst={work}",
+            "--mount",f"type=bind,src={KEY},dst={KEY},readonly"]
+        for name in names:
+            args.extend(["--env",name])
+        shell='tool=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk-linux}}/build-tools" -type f -name "$1" | sort -V | tail -n 1); shift; test -n "$tool" || exit 1; exec "$tool" "$@"'
+        args.extend(["--entrypoint","/bin/sh",image,"-c",shell,"sh",tool])
+        result[tool]="#!/bin/sh\nexec "+shlex.join(args)+' "$@"\n'
+    return result
+
+def verify_cached_work(work,reference,wrappers):
+    if (work.is_symlink() or not work.is_dir() or work.stat().st_uid!=os.geteuid()
+        or work.stat().st_mode & 0o077):
+        raise ValueError("Protected failed signing context changed")
+    expected={"unsigned.apk","reference.apk",*wrappers}
+    if {p.name for p in work.iterdir()}!=expected:
+        raise ValueError("Signing context advanced or contains unexpected files")
+    for p in work.iterdir():
+        if p.is_symlink() or not p.is_file() or p.stat().st_uid!=os.geteuid() or p.stat().st_mode & 0o077:
+            raise ValueError("Protected signing input permissions changed")
+    if hashlib.sha256((work/"unsigned.apk").read_bytes()).hexdigest()!=APK_SHA:
+        raise ValueError("Cached unsigned APK differs from pinned draft")
+    if (work/"reference.apk").read_bytes()!=reference.read_bytes():
+        raise ValueError("Historical owner reference APK changed")
+    for tool,text in wrappers.items():
+        if (work/tool).read_text()!=text:
+            raise ValueError("Cached SDK wrapper or image differs")
+
+def main(*,resume_debug_reference=False):
     os.umask(0o077)
     if os.geteuid()!=0 or socket.gethostname()!="srv1909543":
         raise ValueError("Existing owner VPS root terminal required")
     for path in (KEY, CONFIG):
         if path.is_symlink() or not path.is_file() or path.stat().st_uid!=0 or path.stat().st_mode & 0o077:
             raise ValueError("Existing protected signing files required")
-    if not REFERENCE.is_file() or REFERENCE.is_symlink() or WORK.exists() or WORK.is_symlink():
+    if not REFERENCE.is_file() or REFERENCE.is_symlink() or WORK.is_symlink() or (WORK.exists() != resume_debug_reference):
         raise ValueError("Existing reference APK and new delivery folder required")
     secrets = read_config(CONFIG.read_text())
     original = {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in (KEY,CONFIG)}
@@ -147,35 +180,32 @@ def main():
     if any(a.get("name")==signed_name for a in release.get("assets",[])):
         raise ValueError("Signed delivery asset already exists; nothing overwritten")
     image = json.loads(checked(["docker","image","inspect","ghcr.io/cirruslabs/android-sdk:36"]))[0]["Id"]
-    apk = request(f"https://api.github.com/repos/{REPO}/releases/assets/{ASSET}",token,accept="application/octet-stream")
-    if hashlib.sha256(apk).hexdigest()!=APK_SHA:
-        raise ValueError("Pinned Android APK checksum mismatch")
-    WORK.mkdir(mode=0o700)
-    unsigned = WORK / "unsigned.apk"
-    unsigned.write_bytes(apk)
-    reference = WORK / "reference.apk"
-    reference.write_bytes(REFERENCE.read_bytes())
-    # Static wrappers invoke the already-present SDK image, offline, with minimal mounts.
-    for tool in ("aapt","apksigner"):
-        args=["docker","run","--rm","--network","none","--pull","never","--read-only",
-            "--user","0:0","--cap-drop","ALL","--security-opt","no-new-privileges:true",
-            "--tmpfs","/tmp:rw,nosuid,size=64m","--memory","768m","--cpus","1",
-            "--mount",f"type=bind,src={WORK},dst={WORK}",
-            "--mount",f"type=bind,src={KEY},dst={KEY},readonly"]
-        for name in secrets:
-            args.extend(["--env",name])
-        shell='tool=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk-linux}}/build-tools" -type f -name "$1" | sort -V | tail -n 1); shift; test -n "$tool" || exit 1; exec "$tool" "$@"'
-        args.extend(["--entrypoint","/bin/sh",image,"-c",shell,"sh",tool])
-        wrapper = WORK / tool
-        wrapper.write_text("#!/bin/sh\nexec "+shlex.join(args)+' "$@"\n')
-        wrapper.chmod(0o700)
+    unsigned=WORK/"unsigned.apk"
+    reference=WORK/"reference.apk"
+    if not resume_debug_reference:
+        apk=request(f"https://api.github.com/repos/{REPO}/releases/assets/{ASSET}",token,accept="application/octet-stream")
+        if hashlib.sha256(apk).hexdigest()!=APK_SHA:
+            raise ValueError("Pinned Android APK checksum mismatch")
+        WORK.mkdir(mode=0o700)
+        unsigned.write_bytes(apk)
+        reference.write_bytes(REFERENCE.read_bytes())
+    wrappers=sdk_wrappers(WORK,image,secrets)
+    if resume_debug_reference:
+        verify_cached_work(WORK,REFERENCE,wrappers)
+        print("PINNED_FAILED_REFERENCE_CONTEXT=VERIFIED",flush=True)
+    else:
+        for tool,text in wrappers.items():
+            wrapper=WORK/tool
+            wrapper.write_text(text)
+            wrapper.chmod(0o700)
     import sign_existing_android as signer
     previous = {name:os.environ.get(name) for name in secrets}
     try:
         os.environ.update(secrets)
         output = WORK / signed_name
         version = signer.sign_update(unsigned,reference,output,aapt=str(WORK/"aapt"),
-            apksigner=str(WORK/"apksigner"),keystore=str(KEY))
+            apksigner=str(WORK/"apksigner"),keystore=str(KEY),
+            allow_debug_reference=resume_debug_reference)
         if version!=8:
             raise ValueError("Expected Android versionCode 8 required")
     finally:
@@ -200,8 +230,10 @@ def main():
     print("REFERENCE_APK_VERIFIED=YES CURRENT_PHONE_VERSION=NOT_OBSERVED PHYSICAL_ACCEPTANCE=NOT_TESTED")
 
 if __name__=="__main__":
+    if sys.argv[1:] not in ([],["--resume-debug-reference"]):
+        raise SystemExit("STOP: Unsupported signing recovery arguments")
     try:
-        main()
+        main(resume_debug_reference=bool(sys.argv[1:]))
     except Exception as error:
         print("STOP="+(str(error) if isinstance(error,ValueError) else type(error).__name__))
         raise SystemExit(1)

@@ -5,6 +5,30 @@ from urllib.error import HTTPError
 import companion_sign_android_delivery as delivery
 
 class DeliveryBoundaryTests(unittest.TestCase):
+    def test_failed_context_resume_requires_exact_inputs_and_no_output(self):
+        import hashlib
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);work=root/"work";work.mkdir(mode=0o700)
+            reference=root/"historical.apk";reference.write_bytes(b"historical")
+            (work/"reference.apk").write_bytes(reference.read_bytes())
+            unsigned=work/"unsigned.apk";unsigned.write_bytes(b"pinned-apk")
+            wrappers=delivery.sdk_wrappers(work,"sha256:existing-image",("AK_ANDROID_STORE_PASSWORD",))
+            for name,text in wrappers.items(): (work/name).write_text(text)
+            for p in work.iterdir(): p.chmod(0o600)
+            digest=hashlib.sha256(unsigned.read_bytes()).hexdigest()
+            with patch.object(delivery,"APK_SHA",digest):
+                delivery.verify_cached_work(work,reference,wrappers)
+                unsigned.write_bytes(b"changed")
+                with self.assertRaises(ValueError): delivery.verify_cached_work(work,reference,wrappers)
+                unsigned.write_bytes(b"pinned-apk")
+                (work/"aapt").write_text("changed executable")
+                with self.assertRaises(ValueError): delivery.verify_cached_work(work,reference,wrappers)
+                (work/"aapt").write_text(wrappers["aapt"])
+                (work/"signed.apk").write_bytes(b"existing-output")
+                with self.assertRaises(ValueError): delivery.verify_cached_work(work,reference,wrappers)
+
     def test_authorized_private_cli_used_without_git_credential_changes(self):
         with patch.object(delivery,"cli_credential",return_value="browser_token"), patch.object(delivery.subprocess,"run") as run:
             self.assertEqual(delivery.credential(),"browser_token")

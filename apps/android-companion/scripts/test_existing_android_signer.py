@@ -7,6 +7,53 @@ import sign_existing_android as signer
 
 
 class ExistingSignerTests(unittest.TestCase):
+    def exercise_historical_reference(self, *, candidate_debug=False, output_debug=False,
+                                      allow_reference=True):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            unsigned,reference,key=[root/name for name in ("unsigned.apk","reference.apk","key.jks")]
+            for p in (unsigned,reference,key): p.write_bytes(b"unchanged-input")
+            output=root/"signed.apk"
+            signed_calls=[]
+            def tool(args):
+                if args[0]=="aapt":
+                    apk=Path(args[-1])
+                    old=apk==reference
+                    debug=old or (candidate_debug if apk==unsigned else output_debug)
+                    return f"package: name='{signer.PACKAGE}' versionCode='{4 if old else 8}'\n"+("application-debuggable" if debug else "")
+                if args[1]=="verify":
+                    return "Signer #1 certificate SHA-256 digest: "+signer.CERTIFICATE
+                signed_calls.append(args)
+                Path(args[args.index("--out")+1]).write_bytes(b"new-signed-release")
+                return ""
+            env={"AK_ANDROID_STORE_PASSWORD":"never-in-arguments",
+                 "AK_ANDROID_KEY_PASSWORD":"never-in-arguments","AK_ANDROID_KEY_ALIAS":"owner"}
+            with patch.dict(os.environ,env),patch.object(signer,"run_tool",side_effect=tool):
+                if candidate_debug or output_debug or not allow_reference:
+                    with self.assertRaises(ValueError):
+                        signer.sign_update(unsigned,reference,output,keystore=key,
+                            allow_debug_reference=allow_reference)
+                    self.assertFalse(output.exists())
+                    if candidate_debug or not allow_reference: self.assertFalse(signed_calls)
+                else:
+                    self.assertEqual(signer.sign_update(unsigned,reference,output,keystore=key,
+                        allow_debug_reference=True),8)
+                    self.assertEqual(output.read_bytes(),b"new-signed-release")
+            for p in (unsigned,reference,key): self.assertEqual(p.read_bytes(),b"unchanged-input")
+            self.assertNotIn("never-in-arguments",str(signed_calls))
+
+    def test_historical_debug_reference_opt_in_accepts_only_new_release(self):
+        self.exercise_historical_reference()
+
+    def test_historical_debug_reference_remains_rejected_by_default(self):
+        self.exercise_historical_reference(allow_reference=False)
+
+    def test_debug_candidate_refused_even_with_historical_reference_opt_in(self):
+        self.exercise_historical_reference(candidate_debug=True)
+
+    def test_debug_signed_output_never_published(self):
+        self.exercise_historical_reference(output_debug=True)
+
     def test_wrong_certificate_is_rejected(self):
         with patch.object(signer, "run_tool", return_value="Signer #1 certificate SHA-256 digest: " + "b" * 64):
             with self.assertRaises(ValueError):

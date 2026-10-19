@@ -26,17 +26,18 @@ def certificate(apksigner, apk):
         raise ValueError("Signing certificate does not match the existing owner identity.")
 
 
-def manifest(aapt, apk):
+def manifest(aapt, apk, *, allow_debug=False):
     output = run_tool([aapt, "dump", "badging", str(apk)])
     match = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", output, re.M)
     if not match or match.group(1) != PACKAGE:
         raise ValueError("APK package does not match the existing Companion.")
-    if "application-debuggable" in output:
+    if "application-debuggable" in output and not allow_debug:
         raise ValueError("Debug APKs cannot be accepted as stable release updates.")
     return int(match.group(2))
 
 
-def sign_update(unsigned, installed, output, *, aapt="aapt", apksigner="apksigner", keystore=KEYSTORE):
+def sign_update(unsigned, installed, output, *, aapt="aapt", apksigner="apksigner", keystore=KEYSTORE,
+                allow_debug_reference=False):
     unsigned, installed, output, keystore = map(Path, (unsigned, installed, output, keystore))
     if not unsigned.is_file() or not installed.is_file() or not keystore.is_file():
         raise ValueError("Existing APKs and existing protected keystore are required.")
@@ -48,7 +49,9 @@ def sign_update(unsigned, installed, output, *, aapt="aapt", apksigner="apksigne
         if not os.environ.get(name):
             raise ValueError("Protected signing environment is not configured.")
     certificate(apksigner, installed)
-    current = manifest(aapt, installed)
+    # A historical owner-signed debug build may prove the existing identity/version.
+    # New input/output APKs always retain the strict non-debug release requirement.
+    current = manifest(aapt, installed, allow_debug=allow_debug_reference)
     candidate = manifest(aapt, unsigned)
     if candidate <= current:
         raise ValueError("Update versionCode must exceed the installed versionCode.")
