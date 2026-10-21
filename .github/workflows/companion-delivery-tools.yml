@@ -1,0 +1,34 @@
+name: Companion Delivery Tools
+on:
+  push:
+    branches: [feature/executive-companion-completion-checkpoint-20261015]
+    paths:
+      - scripts/companion_finalization_manifest.json
+      - scripts/companion_complete_delivery.py
+      - scripts/companion_finalize_delivery.py
+      - scripts/companion_prepare_project_image.py
+      - scripts/companion_rollout_projects.py
+      - scripts/companion_project_upgrade_policy.py
+      - scripts/companion_project_qualification.py
+      - scripts/test_companion_finalize_delivery.py
+      - scripts/test_companion_project_upgrade.py
+      - .github/workflows/companion-delivery-tools.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guarded-delivery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate source, signing payload and isolated rollout guards without deployment
+        env:
+          PYTHONPATH: scripts:apps/android-companion/scripts
+        run: |
+          python -m py_compile scripts/companion_complete_delivery.py scripts/companion_finalize_delivery.py scripts/companion_prepare_project_image.py scripts/companion_rollout_projects.py scripts/companion_project_qualification.py
+          python -m unittest discover -s scripts -p 'test_companion_finalize_delivery.py' -v
+          python -m unittest discover -s scripts -p 'test_companion_project_upgrade.py' -v
+          python -m unittest discover -s scripts -p 'test_companion_streaming_upgrade.py' -v

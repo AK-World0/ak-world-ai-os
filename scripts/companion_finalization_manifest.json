@@ -1,0 +1,54 @@
+{
+  "entrypoint": "companion_complete_delivery.py",
+  "files": {
+    "companion_activate_runtime.py": {
+      "path": "scripts/companion_activate_runtime.py",
+      "sha256": "32136c5d370aaf80a15936c87f07bfecb4f2cabd426c8b564cef5744a8e8dd2d"
+    },
+    "companion_complete_delivery.py": {
+      "path": "scripts/companion_complete_delivery.py",
+      "sha256": "6005a6fdf4db75e95a6d9bce07ce372c9f013b0280939d6f7558b77ffe8c39d4"
+    },
+    "companion_finalize_delivery.py": {
+      "path": "scripts/companion_finalize_delivery.py",
+      "sha256": "378ffc412427dc89ec5ab45b2ca4c0e3c745a25c54eac42b6859b5edea758984"
+    },
+    "companion_prepare_delivery_image.py": {
+      "path": "scripts/companion_prepare_delivery_image.py",
+      "sha256": "e3b99d40a9ff2a55599bf92bf47fa7e4c881c84fb2b801b63832c706d02b8740"
+    },
+    "companion_prepare_project_image.py": {
+      "path": "scripts/companion_prepare_project_image.py",
+      "sha256": "f2c43e2a108a154c6c25896d5c0441d76d714803c8e0f160a8b929fc914ae6eb"
+    },
+    "companion_project_qualification.py": {
+      "path": "scripts/companion_project_qualification.py",
+      "sha256": "86b38a0b6c658023b9bc426919a4f744d445da1b2b9cbff880ad7640488e45dd"
+    },
+    "companion_project_upgrade_policy.py": {
+      "path": "scripts/companion_project_upgrade_policy.py",
+      "sha256": "218ab23a29a4ffa01be6da652accd1cce3d6168c5098043ac697ff9f2bbeed94"
+    },
+    "companion_rollout_projects.py": {
+      "path": "scripts/companion_rollout_projects.py",
+      "sha256": "559e136463e2e2617cf68b78ef7e83ec5a51f5dd4b30f1987139ffd9aafe68fc"
+    },
+    "companion_runtime_policy.py": {
+      "path": "scripts/companion_runtime_policy.py",
+      "sha256": "ab0006ca0c06fda104e1ee5bdfbeb181dfb39dd1e2ec8c7d817b417266d37771"
+    },
+    "companion_sign_android_delivery.py": {
+      "path": "scripts/companion_sign_android_delivery.py",
+      "sha256": "3f9b319ee478c351cdd70071b956729255a79d512ae1e17026f588f9de6b6cd2"
+    },
+    "companion_streaming_upgrade_policy.py": {
+      "path": "scripts/companion_streaming_upgrade_policy.py",
+      "sha256": "570553595269bd2dd5c07c65abfc6fdcfb307a54380fa2d244598d8f50b82fe4"
+    },
+    "sign_existing_android.py": {
+      "path": "apps/android-companion/scripts/sign_existing_android.py",
+      "sha256": "25e7d48d24e68a6e297b9e6211303ff1f5a508d07c8b7458bf8536d6ec63aeeb"
+    }
+  },
+  "schema": 1
+}

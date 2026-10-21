@@ -1,0 +1,47 @@
+import hashlib
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import zipfile
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"apps/android-companion/scripts"))
+import companion_finalize_delivery as delivery
+
+
+class FinalDeliveryTests(unittest.TestCase):
+    def test_signed_payload_comparison_excludes_only_signature_metadata(self):
+        with tempfile.TemporaryDirectory() as folder:
+            unsigned=Path(folder)/"unsigned.apk";signed=Path(folder)/"signed.apk"
+            for path,signature in [(unsigned,False),(signed,True)]:
+                with zipfile.ZipFile(path,"w") as z:
+                    z.writestr("classes.dex",b"same compiled source")
+                    z.writestr("META-INF/library.kotlin_module",b"must remain")
+                    if signature:z.writestr("META-INF/SIGNER.RSA",b"certificate block")
+            self.assertEqual(delivery.apk_payload(unsigned),delivery.apk_payload(signed))
+            with zipfile.ZipFile(signed,"a") as z:z.writestr("classes2.dex",b"unexpected code")
+            self.assertNotEqual(delivery.apk_payload(unsigned),delivery.apk_payload(signed))
+
+    def test_asset_digest_is_required_before_reusing_or_downloading(self):
+        for asset in [{},{"digest":"md5:123"},{"digest":"sha256:"+"G"*64}]:
+            with self.assertRaises(ValueError):delivery.require_digest(asset)
+        self.assertEqual(delivery.require_digest({"digest":"sha256:"+"a"*64}),"a"*64)
+
+    def test_existing_private_asset_is_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/"candidate.apk";p.write_bytes(b"verified")
+            latest={"draft":True,"tag_name":"pinned-tag","assets":[{"name":p.name,"digest":"sha256:"+"a"*64}]}
+            import json
+            with patch.object(delivery.transport,"request",return_value=json.dumps(latest).encode()) as request:
+                with self.assertRaises(ValueError):delivery.upload(p,{"id":1,"tag_name":"pinned-tag"},"fixture")
+                self.assertEqual(request.call_count,1)
+
+    def test_published_release_is_refused(self):
+        import json
+        latest={"draft":False,"tag_name":"pinned-tag","assets":[]}
+        with patch.object(delivery.transport,"request",return_value=json.dumps(latest).encode()):
+            with self.assertRaises(ValueError):delivery.upload(Path("unused.apk"),{"id":1,"tag_name":"pinned-tag"},"fixture")
+
+
+if __name__=="__main__":unittest.main()
