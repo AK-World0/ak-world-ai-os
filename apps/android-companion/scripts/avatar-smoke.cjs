@@ -31,7 +31,10 @@ if(!process.versions.electron){
         if(diagnostic.loaded===family&&!diagnostic.pending)break;
         await delay(250);
       }
-      if(diagnostic.loaded!==family||!diagnostic.inView||diagnostic.bones<10||diagnostic.skinnedMeshes<1)throw Error('Android shared renderer failed '+JSON.stringify(diagnostic));
+      const rigged=family==='robot'
+        ? diagnostic.expressive===true&&diagnostic.animations>0
+        : diagnostic.vrm===true&&diagnostic.bones>=10&&diagnostic.texturedMaterials>0;
+      if(diagnostic.loaded!==family||!diagnostic.inView||!rigged||diagnostic.skinnedMeshes<1)throw Error('Android shared renderer failed '+JSON.stringify(diagnostic));
       if(family!=='robot'){
         await win.webContents.executeJavaScript('window.companionAvatar.update('+JSON.stringify({family,state:'speaking',viseme:{aa:.95},level:.5})+')');await delay(80);
         const mouth=await win.webContents.executeJavaScript('window.companionAvatar.diagnostics().phoneticMouthWeight');
