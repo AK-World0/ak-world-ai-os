@@ -19,7 +19,7 @@ from companion_runtime_policy import proxy_config_location, validation_mounts
 
 SOURCE=build.SOURCE
 ROOT=build.ROOT
-WORK=build.WORK/"recovery-openai-20261021"
+WORK=build.WORK/"recovery-openai-v2-20261021"
 FAILED=build.WORK/"rollout"
 ROUTE_ATTEMPTED=False
 API="ak-companion-api-9e62adb"
@@ -280,6 +280,13 @@ def require_private(path):
 
 def preflight_existing_image():
     for folder in (ROOT,build.WORK,FAILED):require_private(folder)
+    prior=build.WORK/'recovery-openai-20261021'
+    require_private(prior)
+    log=prior/'route-inspect.private.log'
+    require_private(log)
+    if ('Expected disabled missing-key specialist route changed' not in log.read_text(errors='replace')
+        or any((prior/name).exists() for name in ('route.before.private.json','route-activation.private.log','agents.before.private.json','runtime-ready.private.json'))):
+        raise ValueError('Previous recovery is not the verified pre-activation failure')
     for filename in ('image-ready.private.json','baseline.private.json'):
         require_private(build.WORK/filename)
     ready=json.loads((build.WORK/'image-ready.private.json').read_text())
@@ -379,8 +386,10 @@ with SessionLocal() as db:
     if not proof or str(proof.output_text or '').strip().strip('"')!='AK_COMPANION_READY' or not 0<=proof.cost_microusd<=10000:
         raise ValueError('Actual successful bounded qualification record required')
     old=db.get(AIModelCatalog,route.primary_model_id);old_provider=db.get(AIProvider,old.provider_id) if old else None
-    if not old or not old_provider or old.status!='disabled' or old_provider.adapter_type!='bluesminds_chat_completions' or settings.bluesminds_api_key:
-        raise ValueError('Expected disabled missing-key specialist route changed')
+    already_qualified=route.primary_model_id==target.id
+    old_disabled=(old and old_provider and old.status=='disabled' and old_provider.adapter_type=='bluesminds_chat_completions' and not settings.bluesminds_api_key)
+    if not already_qualified and not old_disabled:
+        raise ValueError('Route is neither the qualified target nor the expected disabled provider')
     if mode=='inspect':
         db.rollback();print(json.dumps({'route':current,'target_id':target.id,'proof_id':proof.id}));raise SystemExit(0)
     before=request['before']

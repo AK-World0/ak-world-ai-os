@@ -93,3 +93,20 @@ def test_revoked_owner_and_wrong_database_refused(monkeypatch):
     monkeypatch.setattr(config,'get_settings',lambda:settings)
     with pytest.raises(ValueError,match='Isolated limited database'):
         rpc(monkeypatch,{'mode':'inspect','scope':scope})
+
+
+def test_already_qualified_target_is_accepted_and_restore_preserves_it(monkeypatch):
+    scope,rid,_,target,_=setup_route(monkeypatch)
+    with SessionLocal() as db:db.get(AIRoutePolicy,rid).primary_model_id=target;db.commit()
+    before=json.loads(rpc(monkeypatch,{'mode':'inspect','scope':scope}))
+    assert before['route']['primary_model_id']==target
+    assert 'PASS' in rpc(monkeypatch,{'mode':'activate','scope':scope,'before':before})
+    assert 'ALREADY_ORIGINAL' in rpc(monkeypatch,{'mode':'restore','scope':scope,'before':before})
+    with SessionLocal() as db:assert db.get(AIRoutePolicy,rid).primary_model_id==target
+
+
+def test_unrelated_active_primary_is_not_accepted(monkeypatch):
+    scope,rid,old,_,_=setup_route(monkeypatch)
+    with SessionLocal() as db:db.get(AIModelCatalog,old).status='active';db.commit()
+    with pytest.raises(ValueError,match='neither the qualified target'):
+        rpc(monkeypatch,{'mode':'inspect','scope':scope})
