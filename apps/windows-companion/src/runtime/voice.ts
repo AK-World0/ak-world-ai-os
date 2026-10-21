@@ -3,7 +3,7 @@ import type { StoredIdentity } from "./types";
 export async function deviceVoiceRequest(
   identity: StoredIdentity,
   secret: string,
-  route: `workforce/plans/${string}` | `workforce/session/${string}` | `reminders/${string}` | "workforce/plans" | "reminders" | "gui/permissions" | "gui/workflows" | "capabilities" | "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
+  route: "projects/permissions" | "projects/propose" | `workforce/plans/${string}` | `workforce/session/${string}` | `reminders/${string}` | "workforce/plans" | "reminders" | "gui/permissions" | "gui/workflows" | "capabilities" | "profile" | "transcribe" | "synthesize" | "turn" | "briefing" | "workforce" | "workforce/jobs",
   method: "GET" | "PUT" | "POST" | "PATCH",
   payload?: unknown,
   signal?: AbortSignal,
