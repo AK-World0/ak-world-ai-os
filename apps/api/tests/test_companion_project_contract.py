@@ -1,4 +1,5 @@
 import json
+import pytest
 from types import SimpleNamespace
 from uuid import uuid4
 from sqlalchemy import select
@@ -37,14 +38,15 @@ def test_project_permission_revocation_precedes_provider_call(client,auth_header
     assert len(called)==1
 
 
-def test_project_real_job_records_bounded_repairs_and_idempotency(client,auth_headers,monkeypatch):
+@pytest.mark.parametrize("daily_budget", [10000000, 100000])
+def test_project_real_job_records_bounded_repairs_and_idempotency(client,auth_headers,monkeypatch,daily_budget):
     from app.core.config import get_settings
     import app.services.ai_gateway as gateway
     import app.services.agent_spend_governor as governor
     settings=get_settings().model_copy(update={"ai_agent_provider_execution_enabled":True,
         "ai_agent_spend_governor_enabled":True,"ai_agent_max_total_cost_microusd":1000000,
         "ai_agent_global_daily_budget_microusd":10000000,"ai_agent_global_monthly_budget_microusd":10000000,
-        "ai_agent_per_agent_daily_budget_microusd":10000000,"ai_agent_min_paid_run_interval_seconds":0,
+        "ai_agent_per_agent_daily_budget_microusd":daily_budget,"ai_agent_min_paid_run_interval_seconds":0,
         "ai_agent_skip_unchanged_evidence":False})
     monkeypatch.setattr("app.core.config.get_settings",lambda:settings)
     monkeypatch.setattr(governor,"get_settings",lambda:settings)
@@ -78,4 +80,7 @@ def test_project_real_job_records_bounded_repairs_and_idempotency(client,auth_he
         job=db.get(JobRun,parent)
         assert job.status=="completed" and job.result["files_modified"] is False and job.result["tests_executed"] is False
         assert job.run_metadata["ai_spend_governor"]["reservation_recorded"] is True
-    assert all(c["request_cost_ceiling_microusd"]==250000 for c in calls)
+    assert all(0 < c["request_cost_ceiling_microusd"] <= min(250000,daily_budget) for c in calls)
+    if daily_budget==100000:
+        assert [c["request_cost_ceiling_microusd"] for c in calls]==[100000,99990,99980]
+        assert all(c["max_output_tokens"] < 4096 for c in calls)

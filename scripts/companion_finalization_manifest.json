@@ -50,5 +50,6 @@
       "sha256": "25e7d48d24e68a6e297b9e6211303ff1f5a508d07c8b7458bf8536d6ec63aeeb"
     }
   },
-  "schema": 1
+  "schema": 1,
+  "budget_policy": "Project reservations and provider output limits fit unchanged remaining daily and monthly governor budgets."
 }

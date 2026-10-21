@@ -106,6 +106,31 @@ Do not remove or weaken failing assertions. Preserve unrelated behavior and exis
 """
 
 
+def project_request_budget(settings, policy, model, snapshot, input_tokens, calculate_cost):
+    """Fit the provider's worst-case output inside unchanged remaining budgets."""
+    ceiling = min(250000, settings.ai_agent_max_total_cost_microusd, policy.max_cost_microusd,
+        settings.ai_agent_global_daily_budget_microusd - snapshot.global_daily_spend_microusd,
+        settings.ai_agent_global_monthly_budget_microusd - snapshot.global_monthly_spend_microusd,
+        settings.ai_agent_per_agent_daily_budget_microusd - snapshot.agent_daily_spend_microusd)
+    maximum = min(4096, policy.max_output_tokens, model.max_output_tokens)
+    if ceiling <= 0 or maximum < 256 or min(model.input_cost_microusd_per_1k, model.output_cost_microusd_per_1k) < 0:
+        raise ValueError("Project proposal has insufficient remaining budget or output capacity")
+    def cost(tokens):
+        return calculate_cost(input_tokens=input_tokens, output_tokens=tokens,
+            input_rate_per_1k=model.input_cost_microusd_per_1k,
+            output_rate_per_1k=model.output_cost_microusd_per_1k)
+    if cost(256) > ceiling:
+        raise ValueError("Project proposal exceeds the remaining spend limit; use a smaller source folder")
+    low, high = 256, maximum
+    while low < high:
+        middle = (low + high + 1) // 2
+        if cost(middle) <= ceiling:
+            low = middle
+        else:
+            high = middle - 1
+    return ceiling, low
+
+
 def execute_project_proposal(db, *, tenant_id, user_id, device_id, request: ProjectRequest):
     from datetime import UTC, datetime
     from uuid import uuid5, NAMESPACE_URL
@@ -152,13 +177,6 @@ def execute_project_proposal(db, *, tenant_id, user_id, device_id, request: Proj
     if not provider.external_execution:
         raise ValueError("A qualified external provider route is required; mock output is refused")
     prompt = json.dumps(evidence, ensure_ascii=False)
-    output_limit = min(4096, policy.max_output_tokens, model.max_output_tokens)
-    estimated = calculate_cost_microusd(input_tokens=estimate_tokens(prompt + PROJECT_INSTRUCTION),
-        output_tokens=output_limit, input_rate_per_1k=model.input_cost_microusd_per_1k,
-        output_rate_per_1k=model.output_cost_microusd_per_1k)
-    ceiling = min(250000, settings.ai_agent_max_total_cost_microusd, policy.max_cost_microusd)
-    if output_limit < 1 or ceiling <= 0 or estimated > ceiling:
-        raise ValueError("Project proposal exceeds the existing spend limit; use a smaller source folder")
     job = JobRun(id=job_id, tenant_id=tenant_id, queue_name="companion-local-proposal",
         job_key="companion-project:"+job_id, handler_key="internal.companion_static_project",
         name="Owner-approved static website source proposal", owner_type="user", owner_id=user_id,
@@ -168,6 +186,10 @@ def execute_project_proposal(db, *, tenant_id, user_id, device_id, request: Proj
             "ai_spend_manual_override":bool(request.repair_of), "execution_kind":"proposal_only",
             "external_actions":False})
     db.add(job); db.flush()
+    preliminary = evaluate_agent_spend_policy(db, tenant_id=tenant_id, job_id=job.id,
+        agent_key="companion_static_project", evidence=evidence, estimated_run_cost_microusd=0)
+    ceiling, output_limit = project_request_budget(settings, policy, model, preliminary.snapshot,
+        estimate_tokens(prompt + PROJECT_INSTRUCTION), calculate_cost_microusd)
     decision = evaluate_agent_spend_policy(db, tenant_id=tenant_id, job_id=job.id,
         agent_key="companion_static_project", evidence=evidence, estimated_run_cost_microusd=ceiling)
     persist_agent_spend_decision(db, tenant_id=tenant_id, actor_user_id=user_id, job_id=job.id,
