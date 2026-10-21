@@ -1,0 +1,14 @@
+import { build } from 'vite';
+import { execFileSync } from 'node:child_process';
+import { dirname,resolve,join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { mkdir,copyFile,writeFile } from 'node:fs/promises';
+const script=dirname(fileURLToPath(import.meta.url));
+const root=resolve(script,'../../..');
+execFileSync(process.execPath,[join(root,'apps/windows-companion/scripts/install-cc0-avatars.mjs')],{stdio:'inherit'});
+const out=join(root,'apps/android-companion/app/build/generated/avatarAssets/avatar');
+await build({root:join(root,'apps/android-companion/avatar'),base:'./',build:{outDir:out,emptyOutDir:true,assetsInlineLimit:0,target:'chrome90'},logLevel:'info'});
+await mkdir(join(out,'licenses'),{recursive:true});
+for(const name of ['GodotRobot.LICENSE','RobotExpressive.LICENSE.txt'])await copyFile(join(root,'apps/windows-companion/src/renderer/assets',name),join(out,'licenses',name));
+await writeFile(join(out,'licenses/CC0-VRoid.txt'),'VRoid HairSample male/female: CC0. Pinned original assets and integrity verification: apps/windows-companion/scripts/install-cc0-avatars.mjs. https://github.com/madjin/vrm-samples/tree/e16eb187100149a315ad92c3c9968f1d5baa6c7d/vroid/beta\n');
+console.log('ANDROID_SHARED_RIGGED_AVATAR_ASSETS=READY');

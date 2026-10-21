@@ -8,6 +8,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.compose.material3.Button
 import androidx.compose.runtime.key
 import com.akworld.companion.network.CompanionWorkApi
+import kotlinx.coroutines.Job
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import androidx.compose.material3.FilterChip
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -96,9 +100,10 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
     var streamCapabilities by remember { mutableStateOf(VoiceStreamCapabilities(false, false, false)) }
     val workApi = remember { CompanionWorkApi() }
     val captureLock = remember { Mutex() }
+    val workCommandLock = remember { Mutex() }
     val lifecycle = remember(context) { lifecycleFor(context) }
     var foreground by remember { mutableStateOf(lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true) }
-    var voiceEnabled by remember { mutableStateOf(true) }
+    var voiceEnabled by remember { mutableStateOf(false) }
     var voiceEpoch by remember { mutableStateOf(0) }
     var work by remember { mutableStateOf<VoiceWorkCoordinator?>(null) }
     var workStatus by remember { mutableStateOf("No voice work requested.") }
@@ -110,6 +115,11 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
     var assistantName by remember { mutableStateOf("Executive Companion") }
     var wakeName by remember { mutableStateOf("Astra") }
     var avatarScalePercent by remember { mutableStateOf(100) }
+    val avatarPreferences = remember(identity.deviceId, identity.tenantId) {
+        context.getSharedPreferences("companion-avatar-${identity.tenantId}-${identity.deviceId}", Context.MODE_PRIVATE)
+    }
+    var avatarFamily by remember { mutableStateOf(avatarPreferences.getString("family", "female") ?: "female") }
+    var movementLevel by remember { mutableStateOf("normal") }
     var conversationActiveUntil by remember { mutableStateOf(0L) }
     var micGranted by remember {
         mutableStateOf(
@@ -141,8 +151,8 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (!micGranted) permission.launch(Manifest.permission.RECORD_AUDIO)
+    LaunchedEffect(voiceEnabled) {
+        if (voiceEnabled && !micGranted) permission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     DisposableEffect(lifecycle) {
@@ -195,18 +205,30 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
             if (!valid()) return@LaunchedEffect
             assistantName = profile.assistantName; wakeName = profile.wakeName
             preferredLanguage = profile.preferredLanguage; avatarScalePercent = profile.avatarScale
+            movementLevel = profile.movementLevel
+            if (!avatarPreferences.contains("family")) avatarFamily = if (profile.avatarId.contains("_male_")) "male" else "female"
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: SpeechAuthorizationException) { stopVoiceWork(); error = "Enable microphone access for this paired phone in the owner dashboard, then resume voice."; state = VoiceVisualState.ERROR; return@LaunchedEffect }
         catch (_: Exception) { error = "Voice profile unavailable. Resume voice to retry."; state = VoiceVisualState.ERROR; return@LaunchedEffect }
+        val replyGeneration = AtomicLong()
+        val activeReply = AtomicReference<Job?>()
+        fun interruptReply() {
+            replyGeneration.incrementAndGet()
+            activeReply.getAndSet(null)?.cancel()
+            streaming.cancelPlayback(); VoicePlayer.stop()
+        }
+        try {
         while (valid()) {
             try {
-                error = ""; state = VoiceVisualState.LISTENING
+                error = ""
+                if (activeReply.get()?.isActive != true) state = VoiceVisualState.LISTENING
+                if (!streamCapabilities.tts && activeReply.get()?.isActive == true) { delay(50); continue }
                 val primaryCode = speechCode(preferredLanguage)
                 val text = captureLock.withLock {
                     withContext(Dispatchers.IO) {
                         if (!valid()) throw CancellationException()
                         if (streamCapabilities.asr) {
-                            streaming.recognize(recorder, identity, initialSecret, primaryCode) { valid() }
+                            streaming.recognize(recorder, identity, initialSecret, primaryCode, { valid() }, { interruptReply(); state = VoiceVisualState.LISTENING })
                         } else {
                             val pcm = recorder.captureUtterance { valid() }
                             if (!valid()) throw CancellationException()
@@ -220,46 +242,59 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                     }
                 }
                 if (!valid()) break
-                state = VoiceVisualState.THINKING
                 if (text.isBlank()) continue
                 val addressed = containsWakeName(text, wakeName, assistantName)
                 if (System.currentTimeMillis() >= conversationActiveUntil && !addressed) continue
                 conversationActiveUntil = System.currentTimeMillis() + 15000L
+                interruptReply()
+                val turnToken = replyGeneration.get()
+                fun replyValid() = valid() && replyGeneration.get() == turnToken
+                val job = launch {
+                try {
+                state = VoiceVisualState.THINKING
                 // Keep the previous language on short confirmations.
                 if (VoiceWorkCoordinator.commandWords(text, listOf(wakeName, assistantName)) !in setOf("haan", "han", "haan confirm karo", "yes", "confirm", "confirm karo", "cancel", "cancel karo", "ہاں", "हाँ")) preferredLanguage = inferLanguage(text, preferredLanguage)
-                val local = withContext(Dispatchers.IO) { coordinator.handle(text, listOf(wakeName, assistantName)) }
-                if (!valid()) break
+                val local = workCommandLock.withLock { withContext(Dispatchers.IO) {
+                    if (!replyValid()) throw CancellationException()
+                    coordinator.handle(text, listOf(wakeName, assistantName))
+                } }
+                if (!replyValid()) return@launch
                 if (local != null) {
                     reply = local.text; workStatus = coordinator.status
                     if (local.stopVoice) {
                         voiceEpoch++; voiceEnabled = false; recorder.cancel(); streaming.cancelAll(); VoicePlayer.stop(); state = VoiceVisualState.IDLE
-                        break
+                        return@launch
                     }
                     if (!containsInternalText(reply)) {
                         if (streamCapabilities.tts) {
                             state = VoiceVisualState.SPEAKING
-                            withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, reply, preferredLanguage) { valid() } }
+                            withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, reply, preferredLanguage) { replyValid() } }
                         } else {
                             val audio = withContext(Dispatchers.IO) { api.synthesize(identity, initialSecret, reply, preferredLanguage) }
-                            if (!valid()) break
+                            if (!replyValid()) return@launch
                             if (audio.isNotBlank()) { state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, audio) }
                         }
                     }
                 } else {
                     val turn = withContext(Dispatchers.IO) { api.turn(identity, initialSecret, text, preferredLanguage, includeAudio = !streamCapabilities.tts) }
-                    if (!valid()) break
-                    if (turn.internalOutputFirewallTriggered || containsInternalText(turn.text)) { reply = ""; continue }
+                    if (!replyValid()) return@launch
+                    if (turn.internalOutputFirewallTriggered || containsInternalText(turn.text)) { reply = ""; return@launch }
                     reply = turn.text
                     if (streamCapabilities.tts && turn.text.isNotBlank()) {
                         state = VoiceVisualState.SPEAKING
-                        withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, turn.text, preferredLanguage) { valid() } }
+                        withContext(Dispatchers.IO) { streaming.speak(identity, initialSecret, turn.text, preferredLanguage) { replyValid() } }
                     } else if (turn.audioBase64.isNotBlank() && turn.text.isNotBlank()) {
                         state = VoiceVisualState.SPEAKING; VoicePlayer.play(context, turn.audioBase64)
                     }
                 }
-                if (!valid()) break
+                if (!replyValid()) return@launch
                 conversationActiveUntil = System.currentTimeMillis() + 15000L
                 state = VoiceVisualState.LISTENING
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: SpeechAuthorizationException) { if (replyValid()) { stopVoiceWork(); error = "Paired voice permission revoked." } }
+                catch (_: Exception) { if (replyValid()) { state = VoiceVisualState.ERROR; error = "Reply could not be verified. Saved Work shows actual results." } }
+                }
+                activeReply.set(job)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: SpeechAuthorizationException) { stopVoiceWork(); error = "Paired microphone access was revoked. Review device permissions before resuming."; break }
             catch (_: SecurityException) { stopVoiceWork(); error = "Microphone permission revoked. Resume only after restoring permission."; break }
@@ -269,33 +304,9 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                 state = VoiceVisualState.ERROR; delay(1800)
             }
         }
+        } finally { interruptReply() }
     }
 
-    val transition = rememberInfiniteTransition(label = "executive-avatar")
-    val floatY by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = -9f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "float-y",
-    )
-    val swayX by transition.animateFloat(
-        initialValue = -4f,
-        targetValue = 5f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4200),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "sway-x",
-    )
-
-    val scale = when (state) {
-        VoiceVisualState.SPEAKING -> 1.018f
-        VoiceVisualState.THINKING -> 1.008f
-        else -> 1f
-    }
     val glow = when (state) {
         VoiceVisualState.LISTENING -> Color(0xFF4CD59B)
         VoiceVisualState.THINKING -> Color(0xFF34A2FF)
@@ -338,20 +349,13 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
                     ),
                 contentAlignment = Alignment.BottomCenter,
             ) {
-                Image(
-                    painter = painterResource(R.drawable.executive_companion_avatar),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(455.dp)
-                        .graphicsLayer {
-                            translationX = swayX
-                            translationY = floatY
-                            scaleX = scale * (avatarScalePercent / 100f)
-                            scaleY = scale * (avatarScalePercent / 100f)
-                        },
-                )
+                if (voiceEnabled && foreground) {
+                    CompanionAvatar(avatarFamily, state, avatarScalePercent, movementLevel,
+                        Modifier.fillMaxWidth().height(455.dp))
+                } else {
+                    Text("Choose your companion, then Make Live. Microphone stays off until you enable voice.",
+                        color = Color(0xFF9BB0C8), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                }
 
                 Row(
                     modifier = Modifier
@@ -369,8 +373,15 @@ private fun VoiceExperienceSession(identity: StoredIdentity) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { stopVoiceWork() }) { Text("Stop voice and work") }
-                Button(enabled = foreground && (!voiceEnabled || state == VoiceVisualState.ERROR), onClick = { stopVoiceWork(); voiceEnabled = true; error = "" }) { Text("Resume voice · new session") }
+                for (family in listOf("female", "male", "robot")) {
+                    FilterChip(selected = avatarFamily == family, onClick = {
+                        avatarFamily = family; avatarPreferences.edit().putString("family", family).apply()
+                    }, label = { Text(family.replaceFirstChar { it.uppercase() }) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(enabled = voiceEnabled, onClick = { stopVoiceWork() }) { Text("Stop voice and work") }
+                Button(enabled = foreground && (!voiceEnabled || state == VoiceVisualState.ERROR), onClick = { stopVoiceWork(); voiceEnabled = true; error = "" }) { Text("Make Live · start voice") }
             }
             Text(workStatus, color = Color(0xFF9BB0C8), modifier = Modifier.fillMaxWidth())
             Text("Project/sales review bolein, specialist preview sunein, phir haan confirm ya cancel kahein. Work status se actual result poochhein. Background mein voice work rukta hai; resume manual hai.", color = Color(0xFF9BB0C8), style = MaterialTheme.typography.bodySmall)
@@ -463,4 +474,5 @@ private fun containsInternalText(
 
 private fun containsWakeName(text: String, wakeName: String, assistantName: String): Boolean =
     VoiceWakeGate.addressed(text, listOf(wakeName, assistantName))
+
 

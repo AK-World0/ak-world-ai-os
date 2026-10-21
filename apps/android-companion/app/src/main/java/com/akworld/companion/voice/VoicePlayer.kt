@@ -11,6 +11,7 @@ object VoicePlayer {
     private val lock = Any()
     private var current: MediaPlayer? = null
     private var currentFile: File? = null
+    private var currentFinish: (() -> Unit)? = null
 
     suspend fun play(context: Context, base64: String) {
         if (base64.isBlank()) return
@@ -26,14 +27,14 @@ object VoicePlayer {
                 currentFile = file
             }
 
-            var finished = false
+            val finished = java.util.concurrent.atomic.AtomicBoolean()
             fun finish() {
-                if (finished) return
-                finished = true
+                if (!finished.compareAndSet(false, true)) return
                 synchronized(lock) {
                     if (current === player) {
                         runCatching { player.release() }
                         current = null
+                        currentFinish = null
                         currentFile?.delete()
                         currentFile = null
                     }
@@ -41,6 +42,7 @@ object VoicePlayer {
                 if (continuation.isActive) continuation.resume(Unit)
             }
 
+            synchronized(lock) { if (current === player) currentFinish = { finish() } }
             player.setOnCompletionListener { finish() }
             player.setOnErrorListener { _, _, _ -> finish(); true }
 
@@ -65,6 +67,8 @@ object VoicePlayer {
     }
 
     private fun stopLocked() {
+        val complete = currentFinish
+        currentFinish = null
         current?.let { player ->
             runCatching { player.stop() }
             runCatching { player.release() }
@@ -72,5 +76,7 @@ object VoicePlayer {
         current = null
         currentFile?.delete()
         currentFile = null
+        complete?.invoke()
     }
 }
+

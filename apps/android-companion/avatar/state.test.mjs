@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {avatarState} from './state.mjs';
+test('only installed families and valid animation state enter renderer',()=>{assert.equal(avatarState({family:'https://untrusted/model.vrm',state:'<script>'}).family,'female');assert.equal(avatarState({state:'<script>'}).state,'idle');});
+test('invalid scales and mouth weights cannot poison 3D matrices',()=>{const s=avatarState({scale:Infinity,level:NaN,viseme:{aa:Infinity,ou:2,ih:-1}});assert.equal(s.scale,100);assert.equal(s.level,0);assert.deepEqual(s.viseme,{aa:0,ih:0,ou:1,ee:0,oh:0});});

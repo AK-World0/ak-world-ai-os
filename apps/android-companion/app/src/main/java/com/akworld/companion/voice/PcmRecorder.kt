@@ -3,6 +3,8 @@ package com.akworld.companion.voice
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import java.io.ByteArrayOutputStream
 import java.util.ArrayDeque
 import kotlin.math.sqrt
@@ -21,12 +23,12 @@ class PcmRecorder {
         runCatching { recorder?.stop() }
     }
 
-    fun captureUtterance(valid: () -> Boolean = { true }): ByteArray = capture(null, null, valid).first
+    fun captureUtterance(valid: () -> Boolean = { true }): ByteArray = capture(null, null, valid, { false }).first
 
-    fun captureStreaming(onStart: () -> Unit, onFrame: (ByteArray) -> Unit, valid: () -> Boolean): Boolean =
-        capture(onStart, onFrame, valid).second
+    fun captureStreaming(onStart: () -> Unit, onFrame: (ByteArray) -> Unit, valid: () -> Boolean, playbackActive: () -> Boolean = { false }): Boolean =
+        capture(onStart, onFrame, valid, playbackActive).second
 
-    private fun capture(onStart: (() -> Unit)?, onFrame: ((ByteArray) -> Unit)?, valid: () -> Boolean): Pair<ByteArray, Boolean> {
+    private fun capture(onStart: (() -> Unit)?, onFrame: ((ByteArray) -> Unit)?, valid: () -> Boolean, playbackActive: () -> Boolean): Pair<ByteArray, Boolean> {
         val token = cancellation.get()
         cancelRequested = false
         if (!valid() || token != cancellation.get()) return Pair(ByteArray(0), false)
@@ -39,13 +41,19 @@ class PcmRecorder {
         require(min > 0) { "Microphone audio format is unavailable." }
 
         val active = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
             maxOf(min * 2, 4096),
         )
         recorder = active
+        val echo = runCatching {
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(active.audioSessionId)?.also { it.setEnabled(true) } else null
+        }.getOrNull()
+        val suppressor = runCatching {
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(active.audioSessionId)?.also { it.setEnabled(true) } else null
+        }.getOrNull()
 
         val buffer = ByteArray(maxOf(min, 2048))
         val output = ByteArrayOutputStream()
@@ -82,7 +90,8 @@ class PcmRecorder {
 
                 val now = System.currentTimeMillis()
                 val rms = rms(buffer, n)
-                val threshold = maxOf(MIN_THRESHOLD, noiseFloor * 2.8)
+                val playing = playbackActive()
+                val threshold = if (playing) maxOf(0.075, noiseFloor * 9) else maxOf(MIN_THRESHOLD, noiseFloor * 2.8)
                 val loud = rms > threshold
 
                 if (!speechStarted) {
@@ -93,7 +102,7 @@ class PcmRecorder {
                     while (preRoll.size > PRE_ROLL_BUFFERS) preRoll.removeFirst()
 
                     loudFrames = if (loud) loudFrames + 1 else 0
-                    if (loudFrames >= START_LOUD_FRAMES) {
+                    if (loudFrames >= (if (playing) 8 else START_LOUD_FRAMES)) {
                         speechStarted = true
                         speechStartedAt = now
                         lastLoudAt = now
@@ -119,6 +128,7 @@ class PcmRecorder {
             }
         } finally {
             runCatching { active.stop() }
+            runCatching { echo?.release() }; runCatching { suppressor?.release() }
             active.release()
             recorder = null
         }
@@ -145,7 +155,7 @@ class PcmRecorder {
 
     companion object {
         private const val SAMPLE_RATE = 16000
-        private const val PRE_ROLL_BUFFERS = 5
+        private const val PRE_ROLL_BUFFERS = 10
         private const val START_LOUD_FRAMES = 3
         private const val MIN_THRESHOLD = 0.018
         private const val MIN_SPEECH_MS = 350L
@@ -155,3 +165,4 @@ class PcmRecorder {
         private const val MAX_BYTES = 512_000
     }
 }
+

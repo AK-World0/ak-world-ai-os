@@ -120,12 +120,23 @@ jobs:
           Set-Location apps/windows-companion
           npm run smoke
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Real shared Android 3D renderer and phonetic mouth smoke
+        run: |
+          node --test apps/android-companion/avatar/state.test.mjs
+          node apps/android-companion/scripts/build-avatar.mjs
+          node apps/android-companion/scripts/avatar-smoke.cjs
   android-build:
     name: Android unit tests and unsigned release build
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node --test apps/android-companion/avatar/state.test.mjs
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -202,5 +213,6 @@ jobs:
           test "$ANDROID" = "success"
           test "$SPEECH" = "success"
           test "$RELAY" = "success"
+
 
 

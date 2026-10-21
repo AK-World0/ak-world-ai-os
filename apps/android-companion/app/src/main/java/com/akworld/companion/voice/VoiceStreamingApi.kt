@@ -45,27 +45,37 @@ internal class VoiceStreamingApi(
     private val lock = Any()
     private val sessions = mutableSetOf<VoiceWire>()
     private var epoch = 0L
+    private var playbackEpoch = 0L
     fun cancelAll() {
-        val current = synchronized(lock) { epoch++; sessions.toList().also { sessions.clear() } }
+        val current = synchronized(lock) { epoch++; playbackEpoch++; sessions.toList().also { sessions.clear() } }
         current.forEach { it.cancel() }
     }
-    private fun open(identity: StoredIdentity, secret: String, route: String, language: String? = null, token: Long): VoiceWire =
+    fun cancelPlayback() {
+        val current = synchronized(lock) {
+            playbackEpoch++
+            sessions.filter { !it.isRecognition }.also { sessions.removeAll(it.toSet()) }
+        }
+        current.forEach { it.cancel() }
+    }
+    private fun open(identity: StoredIdentity, secret: String, route: String, language: String? = null, token: Long, playbackToken: Long? = null): VoiceWire =
         synchronized(lock) {
-            check(token == epoch) { "Voice session cancelled." }
+            check(token == epoch && (playbackToken == null || playbackToken == playbackEpoch)) { "Voice session cancelled." }
             VoiceWire(voiceStreamRequest(identity.apiBaseUrl, secret, route, language),
                 sockets, route == "stream").also { sessions.add(it) }
         }
     fun recognize(recorder: PcmRecorder, identity: StoredIdentity, secret: String, language: String,
-                  valid: () -> Boolean): String {
+                  valid: () -> Boolean, onSpeechStart: () -> Unit = {}): String {
         val token = synchronized(lock) { epoch }
         var wire: VoiceWire? = null
         try {
             val detected = recorder.captureStreaming(
                 onStart = {
                     if (!valid()) throw IOException("Voice session cancelled.")
+                    onSpeechStart()
                     wire = open(identity, secret, "stream", language, token)
                 },
                 valid = valid,
+                playbackActive = { VoicePlaybackClock.isPlaying() },
                 onFrame = { frame ->
                     if (!valid()) throw IOException("Voice session cancelled.")
                     wire!!.pcm(frame)
@@ -89,7 +99,9 @@ internal class VoiceStreamingApi(
         require(text.isNotBlank() && text.length <= 3900)
         val token = synchronized(lock) { epoch }
         if (!valid()) return
-        val wire = open(identity, secret, "synthesize/stream", token = token)
+        val playbackToken = synchronized(lock) { playbackEpoch }
+        if (!valid()) return
+        val wire = open(identity, secret, "synthesize/stream", token = token, playbackToken = playbackToken)
         val sink = sinkFactory()
         wire.onCancel = { sink.cancel() }
         try {
@@ -105,7 +117,7 @@ internal class VoiceStreamingApi(
                         bytes += pcm.size
                         require(bytes <= 24000 * 2 * 120) { "Streaming playback budget exceeded." }
                         wire.credit() // At most one packet ahead of current playback.
-                        sink.write(pcm)
+                        sink.writeAligned(pcm, event.optJSONObject("alignment"))
                     }
                     "done" -> { sink.finish(); return }
                     else -> throw IOException("Unexpected speech response.")
@@ -121,6 +133,7 @@ internal class VoiceStreamingApi(
 
 /** Bounded transport state, separately testable without microphone or speaker hardware. */
 internal class VoiceWire(request: Request, factory: VoiceSocketFactory, private val recognition: Boolean) {
+    val isRecognition: Boolean get() = recognition
     private val lock = Any()
     private val budget = StreamPcmBudget()
     private val pending = ArrayDeque<ByteArray>()
@@ -260,3 +273,4 @@ internal class VoiceWire(request: Request, factory: VoiceSocketFactory, private 
         }
     }
 }
+

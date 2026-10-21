@@ -13,9 +13,11 @@ android {
         applicationId = "com.akworld.executivecompanion"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.4.3"
+        versionCode = 9
+        versionName = "0.4.4"
     }
+
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/avatarAssets"))
 
     buildFeatures {
         compose = true
@@ -70,3 +72,15 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
+
+
+// Produce the same rigged CC0 renderer used by Windows; never ship a PNG fallback as live presence.
+val buildCompanionAvatar by tasks.registering(Exec::class) {
+    workingDir(rootProject.projectDir.parentFile.parentFile)
+    commandLine("node", "apps/android-companion/scripts/build-avatar.mjs")
+    inputs.dir(rootProject.file("avatar"))
+    inputs.dir(rootProject.file("../windows-companion/src/renderer"))
+    inputs.file(rootProject.file("scripts/build-avatar.mjs"))
+    outputs.dir(layout.buildDirectory.dir("generated/avatarAssets"))
+}
+tasks.named("preBuild").configure { dependsOn(buildCompanionAvatar) }

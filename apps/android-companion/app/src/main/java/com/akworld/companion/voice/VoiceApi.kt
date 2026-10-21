@@ -93,6 +93,7 @@ class VoiceApi {
             get(identity, secret, "profile")
 
         return VoiceProfile(
+            avatarId = data.optString("avatar_id", "executive_female_1"),
             assistantName = data.optString(
                 "assistant_name",
                 "Executive Companion",
@@ -224,6 +225,7 @@ data class VoiceProfile(
     val personalityStyle: String,
     val movementLevel: String,
     val proactiveSpeech: Boolean,
+    val avatarId: String = "executive_female_1",
 )
 
 data class VoiceTurnResult(
@@ -234,3 +236,4 @@ data class VoiceTurnResult(
 
 
 data class VoiceStreamCapabilities(val enabled: Boolean, val asr: Boolean, val tts: Boolean)
+

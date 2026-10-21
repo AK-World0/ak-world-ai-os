@@ -7,6 +7,7 @@ import java.io.IOException
 
 internal interface PcmStreamSink {
     fun write(pcm: ByteArray)
+    fun writeAligned(pcm: ByteArray, alignment: org.json.JSONObject?) { write(pcm) }
     fun finish()
     fun cancel()
 }
@@ -17,6 +18,8 @@ internal class AndroidPcmStreamSink : PcmStreamSink {
     @Volatile private var cancelled = false
     private var track: AudioTrack? = null
     private var frames = 0L
+    private val mouth = PcmMouthTimeline()
+    private var clockToken = 0L
     private fun active(): AudioTrack = synchronized(lock) {
         if (cancelled) throw IOException("Playback cancelled.")
         track ?: AudioTrack.Builder()
@@ -28,9 +31,16 @@ internal class AndroidPcmStreamSink : PcmStreamSink {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setBufferSizeInBytes(maxOf(4096, AudioTrack.getMinBufferSize(24000,
                 AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT) * 2))
-            .setTransferMode(AudioTrack.MODE_STREAM).build().also { track = it; it.play() }
+            .setTransferMode(AudioTrack.MODE_STREAM).build().also { track = it
+                clockToken = VoicePlaybackClock.attach {
+                    val head = it.playbackHeadPosition.toLong() and 0xffffffffL
+                    mouth.sample(head)
+                }
+                it.play() }
     }
-    override fun write(pcm: ByteArray) {
+    override fun write(pcm: ByteArray) = writeAligned(pcm, null)
+    override fun writeAligned(pcm: ByteArray, alignment: org.json.JSONObject?) {
+        mouth.append(pcm, alignment)
         val output = active()
         var offset = 0
         while (offset < pcm.size && !cancelled) {
@@ -52,7 +62,9 @@ internal class AndroidPcmStreamSink : PcmStreamSink {
     }
     override fun cancel() {
         cancelled = true
+        VoicePlaybackClock.detach(clockToken)
         val output = synchronized(lock) { track.also { track = null } }
         output?.let { runCatching { it.pause() }; runCatching { it.flush() }; runCatching { it.release() } }
     }
 }
+

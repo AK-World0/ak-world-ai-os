@@ -198,4 +198,22 @@ class VoiceStreamProtocolTest {
         assertTrue(parts.all { it.length <= 256 && !Character.isHighSurrogate(it.last()) })
         assertThrows(IllegalArgumentException::class.java) { speechTextChunks("x".repeat(16001)) }
     }
+    @Test fun barge_in_closes_only_playback_and_rejects_stale_playback_epoch() {
+        val sockets = mutableListOf<Socket>()
+        val api = VoiceStreamingApi(VoiceSocketFactory { _, _ -> Socket().also { sockets.add(it) } })
+        val identity = com.akworld.companion.security.StoredIdentity("key", "device", "tenant", "prefix", "https://fixture.invalid/api/v1")
+        val open = VoiceStreamingApi::class.java.declaredMethods.single { it.name == "open" }
+        open.isAccessible = true
+        open.invoke(api, identity, "secret", "stream", "en-US", 0L, null)
+        open.invoke(api, identity, "secret", "synthesize/stream", null, 0L, 0L)
+        api.cancelPlayback()
+        assertFalse(sockets[0].cancelled)
+        assertTrue(sockets[1].cancelled)
+        val failure = assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+            open.invoke(api, identity, "secret", "synthesize/stream", null, 0L, 0L)
+        }
+        assertTrue(failure.cause is IllegalStateException)
+        api.cancelAll();assertTrue(sockets[0].cancelled)
+    }
 }
+
