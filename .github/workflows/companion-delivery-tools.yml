@@ -3,6 +3,8 @@ on:
   push:
     branches: [feature/executive-companion-completion-checkpoint-20261015]
     paths:
+      - scripts/companion_verified_delivery_launcher.py
+      - scripts/test_companion_verified_launcher.py
       - scripts/companion_finalization_manifest.json
       - scripts/companion_complete_delivery.py
       - scripts/companion_finalize_delivery.py
@@ -32,3 +34,4 @@ jobs:
           python -m unittest discover -s scripts -p 'test_companion_finalize_delivery.py' -v
           python -m unittest discover -s scripts -p 'test_companion_project_upgrade.py' -v
           python -m unittest discover -s scripts -p 'test_companion_streaming_upgrade.py' -v
+          python -m unittest discover -s scripts -p 'test_companion_verified_launcher.py' -v
