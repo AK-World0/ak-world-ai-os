@@ -41,7 +41,7 @@ jobs:
           tag="companion-consolidated-${GITHUB_SHA:0:12}"
           mkdir -p candidate
           git archive --format=tar.gz --prefix=ak-companion/ HEAD > candidate/AK-Companion-Staging-Source.tar.gz
-          printf '%s\n' "Source: $GITHUB_SHA" "Engineering gates: successful for this exact source." "Windows: installer is not Authenticode signed." "Android: unsigned release only; existing protected owner signer required." "Staging backend: owner-confirmed isolated source 58944e785ad688d934984e98e5d0c64ccc58d8af active on :8443; this client draft is not installed." "Product acceptance: remaining reference gaps are tracked; this draft is not final acceptance." "Physical acceptance: NOT TESTED." "Do not uninstall Android, reset pairing, or replace signing identity." > candidate/STATUS.txt
+          printf '%s\n' "Windows/package source: $GITHUB_SHA" "Engineering gates: successful for this exact source." "Windows: 0.5.17, installer is not Authenticode signed." "Android: existing-key signed 0.4.3 code 8, verified against unchanged runtime source 414f2f5eeb19a63a8e3a7be2e5a0951ad4861183." "Staging backend: owner-confirmed isolated application source 9e62adb8d389db037f1b7649f3ff0133f33b5da9 active on :8443; specialist recovery c2776b47c21e19ca807b2cb3d574e4df8d2f1f74 succeeded." "Five scoped specialists enabled for owner-requested work; recurring schedules disabled." "Package: PHYSICAL ACCEPTANCE CANDIDATE, not final product acceptance." "Physical acceptance and actual push display: NOT TESTED. Current phone version: NOT OBSERVED." "Do not uninstall Android, reset pairing, replace signing identity, or alter production." > candidate/STATUS.txt
           (cd candidate && sha256sum AK-Companion-Staging-Source.tar.gz STATUS.txt > STAGING-SHA256SUMS.txt)
           gh release create "$tag" candidate/* --target "$GITHUB_SHA" --draft --prerelease --title "AK World Companion — Consolidated Acceptance Candidate" --notes-file candidate/STATUS.txt
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -94,21 +96,45 @@ jobs:
         with:
           gradle-version: "8.13"
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
-      - name: Verify tests and build unsigned update
-        working-directory: apps/android-companion
+      - name: Verify unchanged runtime and reuse protected-key signed Android
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
-          gradle --no-daemon testDebugUnitTest assembleRelease
-          python3 scripts/check_voice_work_tests.py
-          python3 -m unittest discover -s scripts -p 'test_existing_android_signer.py'
-          mkdir -p release
-          cp app/build/outputs/apk/release/app-release-unsigned.apk release/AK-World-Companion-0.4.3-UNSIGNED-NOT-INSTALLABLE.apk
-          cp scripts/sign_existing_android.py release/
-          cp scripts/test_existing_android_signer.py release/
-          cd release
-          sha256sum *.apk *.py > ANDROID-SHA256SUMS.txt
-      - name: Attach unsigned package without accessing owner signing identity
+          reference=414f2f5eeb19a63a8e3a7be2e5a0951ad4861183
+          git diff --exit-code "$reference" HEAD -- apps/android-companion/app apps/android-companion/build.gradle.kts apps/android-companion/settings.gradle.kts apps/android-companion/gradle.properties
+          mkdir -p signed-android
+          gh release download companion-consolidated-414f2f5eeb19 --pattern AK-World-Companion-0.4.3-stable-signed.apk --dir signed-android
+          apk=signed-android/AK-World-Companion-0.4.3-stable-signed.apk
+          echo "f84c0482571fb01507a01e4ba92bf78db230f7bf3dd6247f3c67a1f3c56dd41e  $apk" | sha256sum -c -
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > signed-android/certificate-verification.txt
+          grep -Eiq 'Signer #1 certificate SHA-256 digest: a20128ef4d08c6ae79ca25e13eb1c332022e5a133f7f5988c98b990ed4dd84ed' signed-android/certificate-verification.txt
+          "$tools/aapt" dump badging "$apk" > signed-android/package-verification.txt
+          grep -Eq "^package: name='com.akworld.executivecompanion' versionCode='8' versionName='0.4.3'" signed-android/package-verification.txt
+          if grep -q '^application-debuggable' signed-android/package-verification.txt; then echo "Release must not be debuggable"; exit 1; fi
+          (cd signed-android && sha256sum *.apk > SIGNED-ANDROID-SHA256SUMS.txt)
+      - name: Attach verified signed Android update without accessing private key
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "$TAG" apps/android-companion/release/*
+        run: gh release upload "$TAG" signed-android/*
+  bundle:
+    needs: [prepare, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consolidate verified Windows and signed Android downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          gh release download "$TAG" --pattern '*.exe' --pattern '*stable-signed.apk' --pattern WINDOWS-SHA256SUMS.txt --pattern SIGNED-ANDROID-SHA256SUMS.txt --pattern STATUS.txt --dir bundle
+          (cd bundle && sha256sum -c WINDOWS-SHA256SUMS.txt && sha256sum -c SIGNED-ANDROID-SHA256SUMS.txt)
+          printf '%s\n' 'Windows: AK-World-Executive-Companion-0.5.17-x64.exe' 'Android: AK-World-Companion-0.4.3-stable-signed.apk' 'Existing pairing preserve karein. Android uninstall ya app data clear na karein.' 'Isolated endpoint: https://staging.akworldservice.com:8443' 'Dashboard pehle khulega; avatar ko explicitly Make Live karein.' 'Physical acceptance pending hai. STATUS.txt aur checksums included hain.' > bundle/READ-ME-FIRST.txt
+          python3 -c "from pathlib import Path; import zipfile; files=sorted(Path('bundle').iterdir()); z=zipfile.ZipFile('AK-World-Companion-Acceptance-Package.zip','w',compression=zipfile.ZIP_STORED); [z.write(p,p.name) for p in files]; z.close()"
+          sha256sum AK-World-Companion-Acceptance-Package.zip > PACKAGE-SHA256SUMS.txt
+          gh release upload "$TAG" AK-World-Companion-Acceptance-Package.zip PACKAGE-SHA256SUMS.txt
