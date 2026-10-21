@@ -80,6 +80,27 @@ def worker():
     companion_complete_delivery.main(SOURCE)
 
 
+def resume_failed_github_gate():
+    """Resume only the verified pre-rollout GitHub failure; retain its audit log."""
+    require_host()
+    manifest=checked_manifest((FOLDER/"manifest.private.json").read_bytes())
+    verify_context(manifest)
+    state=subprocess.run(["systemctl","is-active",UNIT],capture_output=True,text=True,timeout=15).stdout.strip()
+    if state in {"active","activating"}:
+        raise ValueError("Existing finalization is still active")
+    log=FOLDER/"delivery.safe.log"
+    expected="STOP=GitHub gate failed; VPS unchanged: Consolidated Companion Candidate"
+    if (log.is_symlink() or not log.is_file() or log.stat().st_uid!=0
+        or log.stat().st_mode&0o077 or log.read_text().strip()!=expected):
+        raise ValueError("Only the known pre-rollout packaging failure can be resumed")
+    archived=FOLDER/"delivery.github-gate-failed.safe.log"
+    if archived.exists() or archived.is_symlink():
+        raise ValueError("Recovery already attempted; inspect retained output")
+    log.rename(archived)
+    print("PRE_ROLLOUT_FAILURE_RETAINED=YES EXACT_SOURCE_GATES_STILL_REQUIRED=YES",flush=True)
+    main()
+
+
 def main():
     require_host();os.umask(0o077)
     git("fetch","origin","feature/executive-companion-completion-checkpoint-20261015")
@@ -139,6 +160,7 @@ def main():
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--worker"]:worker()
+        elif sys.argv[1:]==["--resume-github-retry"]:resume_failed_github_gate()
         elif not sys.argv[1:]:main()
         else:raise ValueError("Unsupported launcher arguments")
     except Exception as error:
