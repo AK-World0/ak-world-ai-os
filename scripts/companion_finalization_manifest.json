@@ -11,7 +11,7 @@
     },
     "companion_finalize_delivery.py": {
       "path": "scripts/companion_finalize_delivery.py",
-      "sha256": "378ffc412427dc89ec5ab45b2ca4c0e3c745a25c54eac42b6859b5edea758984"
+      "sha256": "088dbe194ec7dc371344566ab58e12fde241b81467da87f3b351de8437718654"
     },
     "companion_prepare_delivery_image.py": {
       "path": "scripts/companion_prepare_delivery_image.py",

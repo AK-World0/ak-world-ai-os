@@ -43,5 +43,24 @@ class FinalDeliveryTests(unittest.TestCase):
         with patch.object(delivery.transport,"request",return_value=json.dumps(latest).encode()):
             with self.assertRaises(ValueError):delivery.upload(Path("unused.apk"),{"id":1,"tag_name":"pinned-tag"},"fixture")
 
+    def test_private_draft_is_resolved_by_inventory_and_id_not_published_tag(self):
+        import json
+        source="a"*40
+        draft={"id":42,"draft":True,"tag_name":"companion-consolidated-"+source[:12],"target_commitish":source}
+        calls=[]
+        def request(url,*args,**kwargs):
+            calls.append(url)
+            return json.dumps([draft] if "?per_page=" in url else draft).encode()
+        with patch.object(delivery.transport,"request",side_effect=request):
+            self.assertEqual(delivery.private_build_release(source,"fixture"),draft)
+        self.assertEqual(len(calls),2)
+        self.assertTrue(calls[-1].endswith('/releases/42'))
+        self.assertFalse(any('/tags/' in url for url in calls))
+        for wrong in ({**draft,"draft":False},{**draft,"target_commitish":"b"*40},{**draft,"id":43}):
+            with patch.object(delivery.transport,"request",side_effect=[json.dumps([draft]).encode(),json.dumps(wrong).encode()]):
+                with self.assertRaises(ValueError):delivery.private_build_release(source,"fixture")
+        with patch.object(delivery.transport,"request",return_value=json.dumps([draft,draft]).encode()):
+            with self.assertRaises(ValueError):delivery.private_build_release(source,"fixture")
+
 
 if __name__=="__main__":unittest.main()

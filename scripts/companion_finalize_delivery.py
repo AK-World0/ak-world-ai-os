@@ -97,6 +97,29 @@ def upload(path, release, token):
     if require_digest(body)!=sha(path):raise ValueError("Private upload checksum verification failed")
 
 
+def private_build_release(source, token):
+    # Draft releases are absent from the published-release-by-tag endpoint.
+    tag="companion-consolidated-"+source[:12]
+    matches=[]
+    for page in range(1,11):
+        rows=json.loads(transport.request(
+            f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}",
+            token,limit=8*1024*1024))
+        if not isinstance(rows,list):raise ValueError("Unexpected release inventory")
+        matches.extend(row for row in rows if row.get("tag_name")==tag)
+        if len(rows)<100:break
+    else:
+        raise ValueError("Release inventory bound exceeded")
+    if len(matches)!=1:raise ValueError("Unique exact-source private build draft required")
+    release=json.loads(transport.request(
+        f"https://api.github.com/repos/{REPO}/releases/{int(matches[0]['id'])}",
+        token,limit=2*1024*1024))
+    if (release.get("draft") is not True or release.get("target_commitish")!=source
+        or release.get("tag_name")!=tag or release.get("id")!=matches[0]["id"]):
+        raise ValueError("Exact-source private build draft required")
+    return release
+
+
 def main(source):
     os.umask(0o077)
     if os.geteuid()!=0 or socket.gethostname()!="srv1909543" or not re.fullmatch(r"[0-9a-f]{40}",source):
@@ -116,9 +139,7 @@ def main(source):
     key_before={p:sha(p) for p in (transport.KEY,transport.CONFIG)}
     token=transport.credential()
     tag="companion-consolidated-"+source[:12]
-    release=json.loads(transport.request(f"https://api.github.com/repos/{REPO}/releases/tags/{tag}",token,limit=2*1024*1024))
-    if release.get("draft") is not True or release.get("target_commitish")!=source or release.get("tag_name")!=tag:
-        raise ValueError("Exact-source private build draft required")
+    release=private_build_release(source,token)
     assets={a["name"]:a for a in release.get("assets",[])}
     if not {UNSIGNED,WINDOWS,"SOURCE-COMMIT.txt"}<=assets.keys():raise ValueError("Build inputs are not complete")
     runs=json.loads(transport.request(f"https://api.github.com/repos/{REPO}/actions/runs?head_sha={source}&per_page=50",token,limit=4*1024*1024))["workflow_runs"]
