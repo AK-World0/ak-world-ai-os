@@ -2,7 +2,9 @@ const path=require('node:path');const fs=require('node:fs');
 if(!process.versions.electron){
   const {spawnSync}=require('node:child_process');
   const binary=require(path.resolve(__dirname,'../../..','node_modules/electron'));
-  const result=spawnSync(binary,[__filename],{stdio:'inherit',env:{...process.env,ELECTRON_RUN_AS_NODE:''}});
+  const childEnv={...process.env};
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  const result=spawnSync(binary,[__filename],{stdio:'inherit',env:childEnv});
   process.exit(result.status??1);
 } else {
   const {app,BrowserWindow}=require('electron');const http=require('node:http');
