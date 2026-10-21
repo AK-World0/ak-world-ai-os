@@ -8,8 +8,8 @@ import subprocess
 import sys
 import time
 
-SOURCE="776d5398bf7464775f8c55429c050622e10fab8c"
-MANIFEST_SHA="94ac64621cdf89d2b533b41debedda1637042af304565ca34a618d472ccdc801"
+SOURCE="6e2865ac4c04f299858368c4051986e2412eeb68"
+MANIFEST_SHA="90daab5cac83268805c56e832205cc6f86691f6a26cf2254235967fd0f7b6a56"
 NAMES=("Executive Companion Engineering Acceptance Gates","Consolidated Companion Candidate","Companion Delivery Tools")
 FOLDER=Path("/root/ak_companion_final_"+SOURCE[:7])
 UNIT="ak-companion-delivery-"+SOURCE[:7]
