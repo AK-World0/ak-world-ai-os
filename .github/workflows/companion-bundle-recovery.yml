@@ -1,0 +1,54 @@
+name: Verified Companion Bundle Recovery
+on:
+  push:
+    branches: [feature/executive-companion-completion-checkpoint-20261015]
+    paths: [.github/workflows/companion-bundle-recovery.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: companion-bundle-recovery-4cd7ce1505e0
+  cancel-in-progress: false
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Verify exact successful source and completed component builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/actions/runs/39568174959" --jq '{head_sha,conclusion}' > engineering.json
+          gh api "repos/$GH_REPO/actions/runs/39568174940/jobs?per_page=100" > jobs.json
+          gh api "repos/$GH_REPO/releases/419322949" > release.json
+          python3 - <<'PY'
+          import json
+          engineering=json.load(open('engineering.json'))
+          assert engineering=={'head_sha':'4cd7ce1505e0eb65b8f0389b696cf3c5102780d3','conclusion':'success'}
+          jobs={j['name']:j for j in json.load(open('jobs.json'))['jobs']}
+          assert all(jobs[n]['conclusion']=='success' for n in ('prepare','windows','android'))
+          release=json.load(open('release.json'))
+          assert release['draft'] and release['tag_name']=='companion-consolidated-4cd7ce1505e0'
+          assert release['target_commitish']=='4cd7ce1505e0eb65b8f0389b696cf3c5102780d3'
+          assert not any(a['name'] in {'AK-World-Companion-Acceptance-Package.zip','PACKAGE-SHA256SUMS.txt'} for a in release['assets'])
+          print('EXACT_SOURCE_AND_COMPONENT_BUILD_PROOFS=PASS')
+          PY
+      - name: Consolidate verified Windows and signed Android downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: companion-consolidated-4cd7ce1505e0
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bundle
+          gh release download "$TAG" --pattern '*.exe' --pattern '*stable-signed.apk' --pattern WINDOWS-SHA256SUMS.txt --pattern SIGNED-ANDROID-SHA256SUMS.txt --pattern STATUS.txt --dir bundle
+          (cd bundle && sha256sum -c WINDOWS-SHA256SUMS.txt && sha256sum -c SIGNED-ANDROID-SHA256SUMS.txt)
+          printf '%s\n' 'Windows: AK-World-Executive-Companion-0.5.17-x64.exe' 'Android: AK-World-Companion-0.4.3-stable-signed.apk' 'Existing pairing preserve karein. Android uninstall ya app data clear na karein.' 'Isolated endpoint: https://staging.akworldservice.com:8443' 'Dashboard pehle khulega; avatar ko explicitly Make Live karein.' 'Physical acceptance pending hai. STATUS.txt aur checksums included hain.' > bundle/READ-ME-FIRST.txt
+          python3 -c "from pathlib import Path; import zipfile; files=sorted(Path('bundle').iterdir()); z=zipfile.ZipFile('AK-World-Companion-Acceptance-Package.zip','w',compression=zipfile.ZIP_STORED); [z.write(p,p.name) for p in files]; z.close()"
+          sha256sum AK-World-Companion-Acceptance-Package.zip > PACKAGE-SHA256SUMS.txt
+          gh release upload "$TAG" AK-World-Companion-Acceptance-Package.zip PACKAGE-SHA256SUMS.txt
