@@ -1,3 +1,4 @@
+import { mountProjectConsole } from "./project-console.mjs";
 import { mountWorkConsole } from "./work-console.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { officeState } from "./office-state.mjs";
@@ -1163,6 +1164,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       voiceGender: item.voice_gender };
   };
 
+  mountProjectConsole(window.akCompanion, q("companion-work-console"));
   renderAvatarCards();
   Promise.all([window.akCompanion.getSnapshot(), window.akCompanion.localSettingsGet()])
     .then(async ([status, settings]) => {
@@ -1176,6 +1178,3 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     })
     .catch((error) => message(readableError(error), "error"));
 })();
-
-
-

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voiceProfile: () => ipcRenderer.invoke("companion:voice-profile"),
   voiceProfileUpdate: (payload: unknown) =>
     ipcRenderer.invoke("companion:voice-profile-update", payload),
+  projectWork: (action: string, payload?: unknown) => ipcRenderer.invoke("companion:project-work", action, payload),
   guiWorkflowHistory: () => ipcRenderer.invoke("companion:gui-workflow-history"),
   browserOpen: (url: string) => ipcRenderer.invoke("companion:browser-open", url),
   guiWindows: () => ipcRenderer.invoke("companion:gui-windows"),
@@ -87,6 +88,3 @@ contextBridge.exposeInMainWorld("akCompanion", {
     return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });
-
-
-

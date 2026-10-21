@@ -371,8 +371,8 @@ def evaluate_agent_spend_policy(
             select(JobRun)
             .where(
                 JobRun.tenant_id == tenant_id,
-                JobRun.handler_key
-                == "internal.agent_operational_review",
+                JobRun.handler_key.in_(("internal.agent_operational_review",
+                    "internal.companion_static_project")),
                 JobRun.created_at >= month_start,
             )
             .order_by(JobRun.created_at.desc())

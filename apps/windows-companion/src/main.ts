@@ -1,3 +1,5 @@
+import { runProjectWorkbenchSmoke } from "./runtime/project-smoke";
+import { ProjectWorkbench } from "./runtime/project-runtime";
 import { runControlledBrowserSmoke, configureBrowserOwner, openControlledBrowser, controlledBrowserInventory, closeControlledBrowsers } from "./runtime/browser-runtime";
 import { CompanionWorkClient } from "./runtime/work-api";
 import { StreamingTTS } from "./runtime/streaming-tts";
@@ -5,7 +7,7 @@ import { listGUIWindows } from "./runtime/gui-workflow";
 import { StreamingVoice } from "./runtime/streaming-voice";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   app,
@@ -102,6 +104,11 @@ configureBrowserOwner(browserOwnerKey);
 let realtime: RealtimeClient | null = null;
 let connectionChangePending = false;
 const executionGate = new CommandExecutionGate();
+const projectWorkbench = new ProjectWorkbench(async record => {
+  const folder=path.join(app.getPath("userData"),"project-receipts");
+  await mkdir(folder,{recursive:true,mode:0o700});
+  await appendFile(path.join(folder,"events.jsonl"),JSON.stringify({at:new Date().toISOString(),...record})+"\n",{mode:0o600});
+});
 let status: CompanionStatus = "unpaired";
 let lastError: string | undefined;
 let lastConnectedAt: string | undefined;
@@ -671,7 +678,7 @@ async function customAvatarPayload(slotValue?: unknown): Promise<
 async function takeCompanionOffline(emergency = false): Promise<void> {
   // Revoke before disk I/O so Stop cannot wait on a settings read.
   if (emergency) executionGate.setStopped(true);
-  closeControlledBrowsers();
+  closeControlledBrowsers(); projectWorkbench.clear();
   void cancelCompanionWork();
   currentLocalSettings = {
     ...currentLocalSettings, agent_enabled: false,
@@ -846,6 +853,7 @@ async function runSmokeCheck(): Promise<void> {
     console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);
   }
   await runControlledBrowserSmoke();
+  await runProjectWorkbenchSmoke();
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 
@@ -888,7 +896,7 @@ app.whenReady().then(async () => {
         await identityStore.saveIdentity(next);
         voiceRequests.cancelAll(); streamingVoice.cancelAll(); streamingTTS.cancelAll();
         realtime?.stop();
-        closeControlledBrowsers();
+        closeControlledBrowsers(); projectWorkbench.clear();
         identity = next;
         await startRealtime();
         publishSnapshot();
@@ -906,7 +914,7 @@ app.whenReady().then(async () => {
 
       const result = await claimPairing(identity, token);
       await identityStore.saveSecret(result.device_secret);
-      closeControlledBrowsers();
+      closeControlledBrowsers(); projectWorkbench.clear();
       identity = {
         ...identity,
         deviceId: result.device_id,
@@ -922,7 +930,7 @@ app.whenReady().then(async () => {
     ipcMain.handle("companion:disconnect", async () => {
       realtime?.stop();
       realtime = null;
-      closeControlledBrowsers();
+      closeControlledBrowsers(); projectWorkbench.clear();
       identity = await identityStore.clearPairing(identity);
       setStatus("unpaired");
       await destroyAvatarWindow();
@@ -974,6 +982,45 @@ app.whenReady().then(async () => {
       if(permission.window_discovery!==true||key!==browserOwnerKey()||currentLocalSettings.emergency_stop)throw Error("Browser scope permission unavailable.");
       return openControlledBrowser(url);
     });
+
+    ipcMain.handle("companion:project-work", async (event, action: unknown, payload: any = {}) => {
+      if (!mainWindow || event.sender.id !== mainWindow.webContents.id) throw Error("Use the owner dashboard for project work.");
+      if (action === "stop") {projectWorkbench.cancel();return {stopped:true,original_changed:false};}
+      const owner=browserOwnerKey();const ticket=executionGate.ticket();
+      const allowed=()=>Boolean(owner && owner===browserOwnerKey() && !connectionChangePending &&
+        !currentLocalSettings.emergency_stop && executionGate.allows(ticket));
+      if(!allowed())throw Error("Project work stopped or owner unavailable.");
+      const secret=await identityStore.loadSecret();
+      if(!secret||!allowed())throw Error("Pair the Companion first.");
+      const target={...identity};
+      const permissions=await deviceVoiceRequest(target,secret,"projects/permissions","GET");
+      if(!allowed()||permissions.read!==true)throw Error("Enable owner file-read permission for this paired Windows device.");
+      const provider=(body:Record<string,unknown>)=>deviceVoiceRequest(target,secret,"projects/propose","POST",body);
+      if(action==="select"){
+        const picked=await dialog.showOpenDialog(mainWindow,{title:"Choose a small HTML/CSS/JavaScript source folder",properties:["openDirectory"]});
+        if(picked.canceled)return null;
+        if(!allowed())throw Error("Project selection revoked.");
+        const fresh=await deviceVoiceRequest(target,secret,"projects/permissions","GET");
+        if(!allowed()||fresh.read!==true)throw Error("File-read permission revoked.");
+        return projectWorkbench.select(picked.filePaths[0],owner,allowed);
+      }
+      if(!payload||typeof payload!=="object"||typeof payload.id!=="string")throw Error("Select a workspace first.");
+      if(action==="propose")return projectWorkbench.propose(payload.id,owner,payload.objective,provider,allowed);
+      if(action==="run"){
+        if(permissions.browser!==true)throw Error("Enable browser-control permission for sandboxed project tests.");
+        return projectWorkbench.run(payload.id,owner,payload.approval_hash,payload.repairs===true,provider,allowed);
+      }
+      if(action==="export"){
+        if(permissions.write!==true)throw Error("Enable owner file-write permission before exporting.");
+        const picked=await dialog.showOpenDialog(mainWindow,{title:"Export passing project into a NEW subfolder; originals stay unchanged",properties:["openDirectory"]});
+        if(picked.canceled)return null;
+        const fresh=await deviceVoiceRequest(target,secret,"projects/permissions","GET");
+        if(!allowed()||fresh.write!==true)throw Error("File-write permission revoked.");
+        return projectWorkbench.export(payload.id,owner,picked.filePaths[0],allowed);
+      }
+      throw Error("Unknown project action.");
+    });
+
     ipcMain.handle("companion:gui-workflow-request", async (_event, payload: unknown) => {
       if (currentLocalSettings.emergency_stop) throw new Error("Emergency Stop is active.");
       const secret = await identityStore.loadSecret();
@@ -1184,7 +1231,7 @@ app.whenReady().then(async () => {
         schema_version: 1,
       };
 
-      if (next.emergency_stop) { closeControlledBrowsers(); executionGate.setStopped(true); void cancelCompanionWork(); }
+      if (next.emergency_stop) { closeControlledBrowsers(); projectWorkbench.clear(); executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1201,11 +1248,11 @@ app.whenReady().then(async () => {
     });
 
     ipcMain.handle("companion:set-agent-live", async (_event, enabled: unknown) => {
-      if (enabled===false) {closeControlledBrowsers();void cancelCompanionWork();}
+      if (enabled===false) {closeControlledBrowsers(); projectWorkbench.clear();void cancelCompanionWork();}
       if (typeof enabled !== "boolean") throw new Error("Invalid agent live state.");
       const current = await loadLocalSettings();
       const next = { ...current, agent_enabled: enabled, emergency_stop: enabled ? false : current.emergency_stop };
-      if (next.emergency_stop) { closeControlledBrowsers(); executionGate.setStopped(true); void cancelCompanionWork(); }
+      if (next.emergency_stop) { closeControlledBrowsers(); projectWorkbench.clear(); executionGate.setStopped(true); void cancelCompanionWork(); }
       await saveLocalSettings(next);
       currentLocalSettings = next;
       executionGate.setStopped(next.emergency_stop);
@@ -1324,7 +1371,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("will-quit", () => {
-  closeControlledBrowsers();
+  closeControlledBrowsers(); projectWorkbench.clear();
   voiceRequests.cancelAll();
   streamingVoice.cancelAll();
   streamingTTS.cancelAll();
@@ -1332,6 +1379,3 @@ app.on("will-quit", () => {
   realtime?.stop();
   if (avatarMoveTimer) clearInterval(avatarMoveTimer);
 });
-
-
-

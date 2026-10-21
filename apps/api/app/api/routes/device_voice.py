@@ -1681,3 +1681,47 @@ async def streaming_synthesize(websocket: WebSocket) -> None:
     finally:
         if owns_stream and device_id is not None:
             _active_tts_devices.discard(device_id)
+
+# Static website source proposals are separate from speech and device execution.
+from app.services.companion_project import ProjectRequest, execute_project_proposal
+
+
+def _project_permissions(db, source):
+    access = _gui_owner_access(db, source)
+    if source.platform != "windows" or source.trust_level != "paired":
+        raise HTTPException(status_code=403, detail="Paired Windows Companion required")
+    grants = db.scalars(select(DeviceCapabilityGrant).where(
+        DeviceCapabilityGrant.device_id == source.id,
+        DeviceCapabilityGrant.tenant_id == source.tenant_id,
+        DeviceCapabilityGrant.allowed.is_(True))).all()
+    codes = {g.capability for g in grants}
+    return access, {"read": "device.files.read" in codes,
+        "write": "device.files.write" in codes, "browser": "device.browser.control" in codes}
+
+
+@router.get("/projects/permissions")
+def project_permissions(db: DbSession, x_ak_device_secret: str | None = Header(default=None)):
+    source, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    _, permissions = _project_permissions(db, source)
+    return permissions
+
+
+@router.post("/projects/propose")
+def propose_static_project(payload: ProjectRequest, db: DbSession,
+                           x_ak_device_secret: str | None = Header(default=None)):
+    source, _ = _authenticate_device(db, device_secret=x_ak_device_secret)
+    if source.platform != "windows" or source.trust_level != "paired":
+        raise HTTPException(status_code=403, detail="Paired owner Windows Companion required")
+    access, permissions = _project_permissions(db, source)
+    if not permissions["read"]:
+        raise HTTPException(status_code=403, detail="Owner file-read permission required")
+    if not (access.user.is_platform_admin or "ai.execute" in access.permission_codes):
+        raise HTTPException(status_code=403, detail="AI execution permission required")
+    try:
+        return execute_project_proposal(db, tenant_id=source.tenant_id,
+            user_id=source.owner_user_id, device_id=source.id, request=payload)
+    except Exception:
+        db.rollback()
+        # Upstream errors may include account details. Keep them out of the renderer.
+        raise HTTPException(status_code=409,
+            detail="Project proposal unavailable or refused by validation/spend controls. No local files changed.") from None
