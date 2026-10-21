@@ -44,6 +44,7 @@ jobs:
           python3 scripts/check_voice_work_tests.py
 
   package:
+    needs: quality
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -65,16 +66,36 @@ jobs:
         with:
           gradle-version: "8.13"
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
-      - name: Build Android debug APK
+      - name: Build unsigned stable Android update
         working-directory: apps/android-companion
+        shell: bash
         run: |
-          gradle --no-daemon testDebugUnitTest assembleDebug
+          set -euo pipefail
+          gradle --no-daemon testDebugUnitTest assembleRelease
+          python3 scripts/check_voice_work_tests.py
           mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk \
-            release/AK-World-Executive-Companion-Android-0.1.0-debug.apk
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/aapt" dump badging "$apk" > release/package-verification.txt
+          grep -Eq "^package: name='com.akworld.executivecompanion' versionCode='9' versionName='0.4.4'" release/package-verification.txt
+          if grep -q '^application-debuggable' release/package-verification.txt; then echo "Debuggable APK refused"; exit 1; fi
+          if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then echo "Unexpected signer refused; existing protected VPS key required"; exit 1; fi
+          python3 - "$apk" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              names = archive.namelist()
+              assert "assets/avatar/index.html" in names
+              for family in ("CC0_HairSample_Female-", "CC0_HairSample_Male-", "GodotRobot-"):
+                  assert any(n.startswith("assets/avatar/assets/" + family) for n in names), family
+          print("BUNDLED_RIGGED_AVATAR_ASSETS=PASS")
+          PY
+          cp "$apk" release/AK-World-Companion-0.4.4-unsigned.apk
+          printf '%s\n' "$GITHUB_SHA" > release/SOURCE-COMMIT.txt
+          printf '%s\n' 'Unsigned build input only. Do not install. Existing protected signing key required.' > release/STATUS.txt
+          (cd release && sha256sum *.apk > UNSIGNED-ANDROID-SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: ak-world-executive-companion-android
-          path: apps/android-companion/release/*.apk
+          name: ak-world-companion-android-0.4.4-unsigned
+          path: apps/android-companion/release/*
           if-no-files-found: error
-
+          retention-days: 7
