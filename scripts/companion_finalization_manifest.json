@@ -23,7 +23,7 @@
     },
     "companion_project_qualification.py": {
       "path": "scripts/companion_project_qualification.py",
-      "sha256": "86b38a0b6c658023b9bc426919a4f744d445da1b2b9cbff880ad7640488e45dd"
+      "sha256": "a8d9331240ae28db6222b2837ed4ce312c7eaf9ea6b137c499c39bce2b39980d"
     },
     "companion_project_upgrade_policy.py": {
       "path": "scripts/companion_project_upgrade_policy.py",
@@ -31,7 +31,7 @@
     },
     "companion_rollout_projects.py": {
       "path": "scripts/companion_rollout_projects.py",
-      "sha256": "559e136463e2e2617cf68b78ef7e83ec5a51f5dd4b30f1987139ffd9aafe68fc"
+      "sha256": "eb87738e31663295948357671deac57c1f25beeedb9a2fe1e704a392bf470094"
     },
     "companion_runtime_policy.py": {
       "path": "scripts/companion_runtime_policy.py",

@@ -31,14 +31,25 @@ CREATED=False
 OLD_WORKER_STOPPED=False
 SUCCESS=False
 
-def main():
+def main(*, reuse_image=False):
     global CREATED, OLD_WORKER_STOPPED, SUCCESS, AGENTS_ACTIVATION_ATTEMPTED
     os.umask(0o077)
     if os.geteuid()!=0 or socket.gethostname()!="srv1909543":
         raise ValueError("Existing owner VPS required")
-    if build.WORK.exists():
-        raise ValueError("Streaming preparation exists; nothing overwritten")
-    build.main()
+    if reuse_image:
+        image_record=json.loads((build.WORK/"image-ready.private.json").read_text())
+        expected=hashlib.sha256(build.git("show",SOURCE+":apps/api/app/services/companion_project.py")).hexdigest()
+        current_image=build.inspect(build.IMAGE)
+        if (image_record.get("source_commit")!=SOURCE or image_record.get("image")!=build.IMAGE
+            or image_record.get("image_id")!=current_image["Id"]
+            or image_record.get("source_sha256")!=expected
+            or current_image["Config"].get("Labels",{}).get("ak.source")!=SOURCE):
+            raise ValueError("Previously verified image changed; reuse refused")
+        print("EXISTING_EXACT_SOURCE_IMAGE=VERIFIED REBUILD=NO",flush=True)
+    else:
+        if build.WORK.exists():
+            raise ValueError("Streaming preparation exists; nothing overwritten")
+        build.main()
     print('PROJECT_ROLLOUT=STARTING',flush=True)
     image=json.loads((build.WORK/"image-ready.private.json").read_text())
     old_api,old_worker=guard.inspect(build.API),guard.inspect(build.WORKER)
@@ -239,9 +250,9 @@ print('SCOPED_FALLBACK_POSTGRES_QUERY=PASS NO_PUSH_SENT=YES')
     print("PAIRING_RESET=NO SIGNING_KEY_CHANGED=NO DATABASE_MIGRATION=NO SECRET_PRINTED=NO")
     print("ACTUAL_PUSH_DISPLAY=NOT_TESTED PHYSICAL_ACCEPTANCE=NOT_TESTED FINAL_INSTALLER=NOT_RELEASED")
 
-def execute():
+def execute(*, reuse_image=False):
     try:
-        main()
+        main(reuse_image=reuse_image)
     except Exception as error:
         if CREATED and not SUCCESS:
             for name in (WORKER,API):

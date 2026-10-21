@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import SessionLocal
-from app.models import User,Tenant,ExecutiveDevice,DeviceCapabilityGrant
+from app.models import User,Tenant,ExecutiveDevice
 from app.services.access import get_membership_for_workspace
 from app.services.companion_project import ProjectRequest,execute_project_proposal
 scope=json.load(sys.stdin)
@@ -23,11 +23,8 @@ with SessionLocal() as db:
     devices=db.scalars(select(ExecutiveDevice).where(ExecutiveDevice.tenant_id==tenant.id,
         ExecutiveDevice.owner_user_id==owner.id,ExecutiveDevice.platform=='windows',ExecutiveDevice.trust_level=='paired')).all()
     if len(devices)!=1:raise ValueError('Unique paired owner Windows device required')
-    grants=db.scalars(select(DeviceCapabilityGrant).where(DeviceCapabilityGrant.device_id==devices[0].id,
-        DeviceCapabilityGrant.tenant_id==tenant.id,DeviceCapabilityGrant.allowed.is_(True))).all()
-    available={g.capability for g in grants}
-    if not {'device.files.read','device.files.write','device.browser.control'}<=available:
-        raise ValueError('Existing paired Windows file read/write and browser grants required')
+    # Synthetic text only: no local source read, file write, browser or device command.
+    # Real project routes retain their existing device-grant checks.
     request=ProjectRequest(objective='Change the h1 heading from Before to Ready. Return a complete local HTML page and an exact h1 DOM text postcondition for Ready. No external assets.',
         files=[{'path':'index.html','content':'<!doctype html><html><body><h1>Before</h1></body></html>'}],idempotency_key=str(uuid4()))
     result=execute_project_proposal(db,tenant_id=tenant.id,user_id=owner.id,device_id=devices[0].id,request=request)
