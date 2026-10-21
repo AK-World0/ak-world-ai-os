@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import zipfile
 from urllib.parse import quote
@@ -37,6 +38,19 @@ def private(path, *, directory=False):
     if (path.is_symlink() or not path.exists() or path.stat().st_uid!=0
         or path.stat().st_mode & 0o077 or (directory and not path.is_dir())):
         raise ValueError("Protected delivery file permissions changed")
+
+
+def secure_generated_apk(path):
+    # Docker's signing process can create a public-mode output despite the host umask.
+    # Only restrict the generated regular file; never chmod an input or signing key.
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid() or info.st_nlink!=1:
+            raise ValueError("Generated APK ownership, type or link count changed")
+        os.fchmod(fd,0o600)
+    finally:
+        os.close(fd)
 
 
 def apk_payload(path):
@@ -175,6 +189,7 @@ def main(source):
             if not signed.exists():
                 if signer.sign_update(unsigned,reference,signed,aapt=aapt,apksigner=apksigner,keystore=str(transport.KEY))!=9:
                     raise ValueError("Unexpected signed update version")
+            secure_generated_apk(signed)
             private(signed);signer.certificate(apksigner,signed)
             if signer.manifest(aapt,signed)!=9 or apk_payload(unsigned)!=apk_payload(signed):
                 raise ValueError("Signed APK payload/version differs from verified build input")

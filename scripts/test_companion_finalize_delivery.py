@@ -62,5 +62,20 @@ class FinalDeliveryTests(unittest.TestCase):
         with patch.object(delivery.transport,"request",return_value=json.dumps([draft,draft]).encode()):
             with self.assertRaises(ValueError):delivery.private_build_release(source,"fixture")
 
+    def test_docker_signed_output_is_private_without_changing_payload(self):
+        import os,stat
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/"signed.apk";p.write_bytes(b"signed payload");p.chmod(0o644)
+            delivery.secure_generated_apk(p)
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o600)
+            self.assertEqual(p.read_bytes(),b"signed payload")
+            p.chmod(0o644)
+            link=Path(folder)/"link.apk";link.symlink_to(p)
+            with self.assertRaises(OSError):delivery.secure_generated_apk(link)
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o644)
+            hard=Path(folder)/"hard.apk";os.link(p,hard)
+            with self.assertRaises(ValueError):delivery.secure_generated_apk(hard)
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode),0o644)
+
 
 if __name__=="__main__":unittest.main()
