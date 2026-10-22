@@ -190,6 +190,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
   function normalizeWords(value) {
     return String(value || "")
+      .normalize("NFKC")
+      .replace(/\p{M}/gu, "")
+      .replace(/[\u200c\u200d\u0640]/gu, "")
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s]/gu, " ")
       .replace(/\s+/g, " ")
@@ -210,7 +213,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       "ा":"a","ि":"i","ी":"i","ु":"u","ू":"u","े":"e","ै":"e","ो":"o","ौ":"o","्":"","ं":"n"
     };
 
-    const raw = String(value || "");
+    const raw = String(value || "").normalize("NFKC")
+      .replace(/[\u200c\u200d\u0640]/gu, "");
     let converted = "";
     for (const char of raw) converted += map[char] ?? char;
 
@@ -239,11 +243,22 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
     // Phonetic matching is only allowed near the start, never as an
     // arbitrary substring of unrelated ambient speech.
-    const opening = String(text || "").trim().split(/\s+/u).slice(0, 3);
+    const opening = normalized.split(/\s+/u).slice(0, 3);
     const spokenKeys = opening.map(phoneticWakeKey);
     return wakeCandidates().some((name) => {
       const nameKey = phoneticWakeKey(name);
-      return nameKey.length >= 3 && spokenKeys.some((token) => token === nameKey);
+      if (nameKey.length < 3) return false;
+      if (spokenKeys.some((token) => token === nameKey)) return true;
+      // Google may segment the short name as "As tra" / "آس ٹرا".
+      // Join only an exact chosen-name key; never join its looser variants.
+      for (let i = 0; i + 1 < spokenKeys.length; i++) {
+        if (spokenKeys[i] && spokenKeys[i + 1] &&
+            spokenKeys[i] + spokenKeys[i + 1] === nameKey) return true;
+      }
+      // Urdu final heh can represent Astra's final vowel. Restrict this
+      // variant to one token and to the chosen Astra name. In particular,
+      // ordinary Urdu "اس طرح" must not activate the assistant.
+      return nameKey === "str" && spokenKeys.some((token) => token === "strh");
     });
   }
 

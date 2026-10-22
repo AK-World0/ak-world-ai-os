@@ -42,10 +42,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $release = gh api repos/$env:GITHUB_REPOSITORY/releases/419599706 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $release.draft -ne $true -or $release.target_commitish -ne '6e2865ac4c04f299858368c4051986e2412eeb68') { throw 'Existing private backend draft identity changed' }
-          $exe = 'apps/windows-companion/release/AK-World-Executive-Companion-0.5.20-x64.exe'
+          $exe = 'apps/windows-companion/release/AK-World-Executive-Companion-0.5.21-x64.exe'
           if (!(Test-Path $exe)) { throw 'Expected update installer missing' }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  AK-World-Executive-Companion-0.5.20-x64.exe" | Out-File -Encoding ascii HOTFIX-WINDOWS-0.5.20-SHA256SUMS.txt
-          @{windows_source=$env:GITHUB_SHA; backend_source='6e2865ac4c04f299858368c4051986e2412eeb68'; windows_version='0.5.20'; physical_acceptance='NOT_TESTED'; microphone_hardware='NOT_TESTED'; authenticode_signed=$false; android_update_required=$false; checks='Windows quality, startup lifecycle, PCM worklet and multi-state rig projections'} | ConvertTo-Json | Out-File -Encoding utf8 HOTFIX-WINDOWS-0.5.20-STATUS.json
-          gh release upload $release.tag_name $exe HOTFIX-WINDOWS-0.5.20-SHA256SUMS.txt HOTFIX-WINDOWS-0.5.20-STATUS.json
+          "$hash  AK-World-Executive-Companion-0.5.21-x64.exe" | Out-File -Encoding ascii HOTFIX-WINDOWS-0.5.21-SHA256SUMS.txt
+          @{windows_source=$env:GITHUB_SHA; backend_source='6e2865ac4c04f299858368c4051986e2412eeb68'; windows_version='0.5.21'; physical_acceptance='NOT_TESTED'; microphone_hardware='NOT_TESTED'; authenticode_signed=$false; android_update_required=$false; checks='Windows quality, startup lifecycle, PCM worklet and multi-state rig projections'} | ConvertTo-Json | Out-File -Encoding utf8 HOTFIX-WINDOWS-0.5.21-STATUS.json
+          gh release upload $release.tag_name $exe HOTFIX-WINDOWS-0.5.21-SHA256SUMS.txt HOTFIX-WINDOWS-0.5.21-STATUS.json
           if ($LASTEXITCODE -ne 0) { throw 'Private update upload failed; no publication performed' }
