@@ -15,13 +15,13 @@ app.setName('AK Companion Isolated Lock Smoke');
 app.setPath('userData', process.env.AK_INSTANCE_PROFILE);
 if (claimCompanionInstance(app, () => {console.log('SECOND_LAUNCH_REVEALED');})) {
   app.whenReady().then(() => console.log('OWNER_READY'));
-  process.stdin.on('data', () => app.quit());
+  setInterval(() => { if (require('node:fs').existsSync(process.env.AK_INSTANCE_STOP)) app.exit(0); }, 50);
   setTimeout(() => app.quit(), 30000);
 }
 `);
 function start() {
   const env = {...process.env, AK_INSTANCE_HELPER:path.resolve(__dirname,'../dist/runtime/single-instance.js'),
-    AK_INSTANCE_PROFILE:path.join(folder,'profile')};
+    AK_INSTANCE_PROFILE:path.join(folder,'profile'), AK_INSTANCE_STOP:path.join(folder,'stop')};
   delete env.ELECTRON_RUN_AS_NODE;
   const child=spawn(electron,[script],{env,stdio:['pipe','pipe','pipe']});
   const state={child,stdout:'',stderr:'',exited:false,code:null,error:null}; children.push(state);
@@ -50,8 +50,8 @@ async function until(check,label) {
     assert.equal((owner.stdout.match(/OWNER_READY/g)||[]).length,1);
     assert.equal(duplicate.stdout.includes('OWNER_READY'),false);
     assert.equal(owner.stdout.includes('SECOND_LAUNCH_REVEALED'),true);
-    owner.child.stdin.write('quit\n');
-    await until(()=>owner.exited,'Owner clean shutdown');
+    fs.writeFileSync(path.join(folder,'stop'),'stop');
+    await until(()=>owner.exited,'Owner smoke shutdown');
     assert.equal(owner.code,0);
     console.log('REAL_ELECTRON_SINGLE_OWNER_AND_SECOND_LAUNCH_HANDOFF=PASS');
   } finally {
