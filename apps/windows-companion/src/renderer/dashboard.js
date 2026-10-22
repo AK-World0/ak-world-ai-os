@@ -1002,6 +1002,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }, 20000);
 
   const VOICE_DIAG_LABELS = Object.freeze({
+    "app-session-started": "Companion app session started",
     "renderer-ready": "Desktop avatar voice renderer started",
     "mic-starting": "Requesting microphone permission and capture",
     "mic-acquired": "Windows supplied a microphone stream",
@@ -1039,7 +1040,9 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       for (const entry of events.slice(-12).reverse()) {
         const el = document.createElement("div");
         const date = new Date(entry.at);
-        el.textContent = `${Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString()} · ${VOICE_DIAG_LABELS[entry.code] || "Voice event"}`;
+        const session = entry.code === "app-session-started" && typeof entry.appVersion === "string" && Number.isInteger(entry.processId)
+          ? ` · version ${entry.appVersion} · process ${entry.processId}` : "";
+        el.textContent = `${Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString()} · ${VOICE_DIAG_LABELS[entry.code] || "Voice event"}${session}`;
         output.appendChild(el);
       }
     } catch (error) { output.textContent = readableError(error); }

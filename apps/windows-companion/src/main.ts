@@ -1,3 +1,4 @@
+import { claimCompanionInstance } from "./runtime/single-instance";
 import { runProjectWorkbenchSmoke } from "./runtime/project-smoke";
 import { ProjectWorkbench } from "./runtime/project-runtime";
 import { runControlledBrowserSmoke, configureBrowserOwner, openControlledBrowser, controlledBrowserInventory, closeControlledBrowsers } from "./runtime/browser-runtime";
@@ -862,7 +863,14 @@ async function runSmokeCheck(): Promise<void> {
   console.log("AK_RUNTIME_SMOKE=PASS");
 }
 
-app.whenReady().then(async () => {
+const ownsCompanionSession = SMOKE_MODE || claimCompanionInstance(app, () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+if (ownsCompanionSession) app.whenReady().then(async () => {
   try {
     app.setName(APP_NAME);
     if (process.platform === "win32") {
@@ -1131,7 +1139,9 @@ app.whenReady().then(async () => {
       "brain-request", "response-filtered", "request-failed", "playback-failed",
       "reply-ready", "playback-started", "job-queued", "job-completed", "job-unconfirmed",
     ]);
-    const voiceDiagnosticHistory: { code: string; at: string }[] = [];
+    const voiceDiagnosticHistory: { code: string; at: string; appVersion?: string; processId?: number }[] = [
+      {code:"app-session-started", at:new Date().toISOString(), appVersion:app.getVersion(), processId:process.pid},
+    ];
     ipcMain.handle("companion:voice-diagnostic-event", (event, code: unknown) => {
       if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
       if (typeof code !== "string" || !voiceDiagnosticCodes.has(code)) return false;

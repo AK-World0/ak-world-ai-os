@@ -12,3 +12,9 @@ Windows 0.5.19 changes:
 - Actual renderer startup tests cover blocked cloud capability response and permission denial. Existing real Electron smoke now samples female/male hand projections in idle/greeting/speaking states.
 
 Geometric projection checks do not prove pixel-level visibility, natural gesture quality, microphone hardware capture, wake recognition or physical command execution. Those remain NOT_TESTED until the owner retests the update. The existing combined ZIP still contains 0.5.18; the new 0.5.19 EXE is a separately labelled private update using the same 6e2865a backend and existing Android APK. No VPS rollout, signing identity/pairing changes or production modifications are included.
+
+## Owner 0.5.19 retest: still blocked
+
+Owner confirms 0.5.19 installation and no voice activity. Read-only Windows process audit found two main processes (PID 8008 and 376), both version 0.5.19.0; HKCU/HKLM microphone consent both Allow. Multiple instances are confirmed; they may explain separate dashboard/avatar event histories, but physical microphone root cause is not yet proven.
+
+0.5.20 acquires the Electron single-instance lock before initialization. A losing launch quits before registering IPC, opening identity/voice sessions or creating windows. Subsequent launches reveal the existing owner dashboard. Diagnostics now always include the main app version and process ID even before avatar activation. Existing 0.5.19 processes must be closed once because they did not participate in the new lock. No user-data removal, pairing reset or microphone registry edits.
