@@ -1002,6 +1002,10 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
   }, 20000);
 
   const VOICE_DIAG_LABELS = Object.freeze({
+    "renderer-ready": "Desktop avatar voice renderer started",
+    "mic-starting": "Requesting microphone permission and capture",
+    "mic-acquired": "Windows supplied a microphone stream",
+    "mic-start-timeout": "Microphone startup timed out; check Windows microphone privacy and selected input",
     "mic-ready": "Microphone permission granted and capture armed",
     "mic-failed": "Microphone permission/capture failed",
     "speech-captured": "Utterance captured as a complete WebM segment",

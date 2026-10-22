@@ -4,6 +4,7 @@ import { WorkFollowupTracker, workFollowupText } from "./work-followup.mjs";
 import { playbackRateForVoice } from "./voice-pace.mjs";
 import { streamPlayback } from "./streaming-playback.mjs";
 import { mouthTrack } from "./viseme-track.mjs";
+import { startupDeadline, connectCaptureAnalyser } from "./media-startup.mjs";
 import { StreamingCapture } from "./streaming-capture.mjs";
 import { avatarById } from "./avatar-catalog.js";
 import { HumanAvatarRuntime } from "./avatar-runtime.js";
@@ -1123,8 +1124,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     microphoneStarting = true;
     const stillAllowed = () => captureEpoch === microphoneEpoch && snapshot?.paired &&
       localSettings.agent_enabled && !localSettings.mic_muted && !localSettings.emergency_stop;
+    voiceDiagnostic("mic-starting");
     try {
-      const acquired = await navigator.mediaDevices.getUserMedia({
+      const acquired = await startupDeadline(navigator.mediaDevices.getUserMedia({
         audio: {
           channelCount: 1,
           echoCancellation: true,
@@ -1132,22 +1134,34 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
           autoGainControl: true,
         },
         video: false,
-      });
+      }), 10000, "Microphone permission did not complete. Check Windows microphone privacy settings.",
+        late => late.getTracks().forEach(track => track.stop()));
 
       if (!stillAllowed()) { acquired.getTracks().forEach(track => track.stop()); return; }
       stream = acquired;
+      voiceDiagnostic("mic-acquired");
       const captureContext = new AudioContext({ sampleRate: 48000 });
       audioContext = captureContext;
-      await captureContext.resume();
+      await startupDeadline(captureContext.resume(), 4000, "Microphone audio processing did not start.");
       if (!stillAllowed()) return;
       if (captureContext.state !== "running") throw new Error("Microphone audio processing is suspended.");
       const source = captureContext.createMediaStreamSource(stream);
       analyser = audioContext.createAnalyser();
       analyser.fftSize = 1024;
       analyser.smoothingTimeConstant = 0.12;
-      source.connect(analyser);
+      connectCaptureAnalyser(captureContext, source, analyser);
+      recorder = null;
+      chunks = [];
+      armBufferedRecorder();
+      if (monitorTimer) clearInterval(monitorTimer);
+      monitorTimer = setInterval(monitorVoice, 50);
+      setState("idle");
+      human.status("", "ready");
+      voiceDiagnostic("mic-ready");
+      // Local buffered capture is ready before waiting on a network capability check.
       try {
-        const capabilities = await window.akCompanion.voiceCapabilities();
+        const capabilities = await startupDeadline(window.akCompanion.voiceCapabilities(),
+          4000, "Voice capability check timed out; buffered capture remains active.");
         if (!stillAllowed()) return;
         streamingASR = capabilities.streaming_asr === true;
         streamingTTS = capabilities.streaming_tts === true;
@@ -1167,19 +1181,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       } catch { streamingASR = false; }
       if (!stillAllowed()) return;
 
-      recorder = null;
-      chunks = [];
-      armBufferedRecorder();
-
-      if (monitorTimer) clearInterval(monitorTimer);
-      monitorTimer = setInterval(monitorVoice, 50);
-      setState("idle");
-      human.status("", "ready");
-      voiceDiagnostic("mic-ready");
     } catch (error) {
       if (captureEpoch !== microphoneEpoch) return;
       stopMicrophone();
-      voiceDiagnostic("mic-failed");
+      voiceDiagnostic(error?.name === "MediaStartupTimeout" ? "mic-start-timeout" : "mic-failed");
       human.status(`Microphone unavailable · ${safeError(error)}`, "warning");
       showBubble("Hands-free microphone could not start. Check microphone permission and try Make Live again.", 6000);
     } finally {
@@ -1302,7 +1307,15 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     human.setSpeechLevel(0.63);
     human.setSpeechViseme({aa:0.95});
     await new Promise((resolve) => setTimeout(resolve, 650));
-    const result = {...human.diagnostics(), allScalesFullyVisible};
+    let handsClearAcrossStates = true;
+    for (const pose of ["idle", "greeting", "speaking"]) {
+      setState(pose);
+      for (let frame = 0; frame < 6; frame += 1) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        handsClearAcrossStates = handsClearAcrossStates && human.diagnostics().handsClearOfTorso === true;
+      }
+    }
+    const result = {...human.diagnostics(), allScalesFullyVisible, handsClearAcrossStates};
     human.setSpeechLevel(0);
     human.setSpeechViseme(null);
     return result;
@@ -1354,6 +1367,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     });
   }
 
+  voiceDiagnostic("renderer-ready");
   Promise.all([
     window.akCompanion.localSettingsGet(),
     window.akCompanion.getSnapshot(),

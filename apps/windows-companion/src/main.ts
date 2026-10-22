@@ -844,7 +844,7 @@ async function runSmokeCheck(): Promise<void> {
       `window.__akAvatarSmokeHuman("${gender}")`, true,
     ) as Record<string, unknown>;
     if (humanResult?.loaded !== true || humanResult?.vrm !== true ||
-        humanResult?.inView !== true || humanResult?.allScalesFullyVisible !== true || Number(humanResult?.bones || 0) < 10 ||
+        humanResult?.inView !== true || humanResult?.allScalesFullyVisible !== true || humanResult?.handsClearAcrossStates !== true || Number(humanResult?.bones || 0) < 10 ||
         Number(humanResult?.texturedMaterials || 0) < 1 ||
         Number(humanResult?.skinnedMeshes || 0) < 1 ||
         Number(humanResult?.phoneticMouthWeight || 0) < 0.8) {
@@ -1120,6 +1120,7 @@ app.whenReady().then(async () => {
     });
 
     const voiceDiagnosticCodes = new Set([
+      "renderer-ready", "mic-starting", "mic-acquired", "mic-start-timeout",
       "mic-ready", "mic-failed", "speech-captured", "transcript-received",
       "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
       "brain-request", "response-filtered", "request-failed", "playback-failed",

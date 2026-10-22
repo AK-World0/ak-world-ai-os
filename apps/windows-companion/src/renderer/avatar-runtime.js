@@ -46,10 +46,10 @@ const THEMES = {
 const REST_POSE = Object.freeze({
   leftShoulder: [0.0, 0.0, 0.05],
   rightShoulder: [0.0, 0.0, -0.05],
-  leftUpperArm: [0.06, 0.0, 1.35],
-  rightUpperArm: [0.06, 0.0, -1.35],
-  leftLowerArm: [-0.10, 0.0, -0.10],
-  rightLowerArm: [-0.10, 0.0, 0.10],
+  leftUpperArm: [0.06, 0.0, 1.10],
+  rightUpperArm: [0.06, 0.0, -1.10],
+  leftLowerArm: [0.10, 0.0, -0.10],
+  rightLowerArm: [0.10, 0.0, 0.10],
   leftHand: [0.0, 0.0, -0.03],
   rightHand: [0.0, 0.0, 0.03],
 });
@@ -722,7 +722,11 @@ export class HumanAvatarRuntime {
     let materials = 0;
     let texturedMaterials = 0;
     root.traverse((node) => {
-      if (node.isSkinnedMesh && node.skeleton?.bones?.length > 8) skinnedMeshes += 1;
+      if (node.isSkinnedMesh) {
+        // Bind-pose bounds can hide animated sleeves/hands in separate skinned meshes.
+        node.frustumCulled = false;
+        if (node.skeleton?.bones?.length > 8) skinnedMeshes += 1;
+      }
       if (!node.isMesh && !node.isSkinnedMesh) return;
       const list = Array.isArray(node.material) ? node.material : [node.material];
       for (const material of list) {
@@ -967,11 +971,11 @@ export class HumanAvatarRuntime {
       const amplitude=this.conversationTone==="calm"?.55:this.conversationTone==="concern"?.65:this.conversationTone==="celebrate"?1.15:1;
       const beat = (0.12 + Math.sin(t*3.7)*0.04 + gesture*0.025)*amplitude;
       set("head",-this.lookY*.025+Math.sin(t*1.4)*.018*amplitude,this.lookX*.035+sway*.18,this.conversationTone==="concern"?.025:sway*.08);
-      set("rightUpperArm", -0.16, 0.05, -0.18 + beat * 0.3);
-      set("rightLowerArm", -0.34 - beat * 0.45, 0, -0.06);
+      set("rightUpperArm", 0.06, 0.02, 0.08 + beat * 0.3);
+      set("rightLowerArm", 0.18 + beat * 0.25, 0, -0.04);
     } else if (this.state === "greeting") {
-      set("rightUpperArm", -0.24, 0.08, -0.42);
-      set("rightLowerArm", -0.52, 0, -0.18 + Math.sin(t * 8) * 0.16);
+      set("rightUpperArm", 0.10, 0.04, 0.50);
+      set("rightLowerArm", 0.25, 0, -0.12 + Math.sin(t * 8) * 0.10);
     } else if (this.state === "walking") {
       set("leftUpperLeg", walk * 0.38, 0, 0);
       set("rightUpperLeg", -walk * 0.38, 0, 0);
@@ -1177,8 +1181,26 @@ export class HumanAvatarRuntime {
           frustum.containsPoint(new THREE.Vector3(x, y, z)))));
     }
 
+    let handsClearOfTorso = null;
+    if (this.vrm?.humanoid) {
+      const projected = name => {
+        const bone = this.vrm.humanoid.getRawBoneNode(name);
+        return bone ? bone.getWorldPosition(new THREE.Vector3()).project(this.camera) : null;
+      };
+      const chest = projected("chest") || projected("spine");
+      const left = projected("leftUpperArm"), right = projected("rightUpperArm");
+      const wrists = [projected("leftHand"), projected("rightHand")];
+      if (chest && left && right && wrists.every(Boolean)) {
+        const shoulderSpan = Math.abs(left.x - right.x);
+        handsClearOfTorso = shoulderSpan > 0.001 && wrists.every(wrist =>
+          Number.isFinite(wrist.x) && Number.isFinite(wrist.y) &&
+          Math.abs(wrist.x) < 1 && Math.abs(wrist.y) < 1 &&
+          Math.abs(wrist.x - chest.x) > shoulderSpan * 0.28);
+      }
+    }
     return {
       ...this.lastDiagnostics,
+      handsClearOfTorso,
       state: this.state,
       phoneticMouthWeight: Number(this.vrm?.expressionManager?.getValue?.("aa") || 0),
       currentKey: this.currentKey,
