@@ -13,16 +13,17 @@ const {app} = require('electron');
 const {claimCompanionInstance} = require(process.env.AK_INSTANCE_HELPER);
 app.setName('AK Companion Isolated Lock Smoke');
 app.setPath('userData', process.env.AK_INSTANCE_PROFILE);
-if (claimCompanionInstance(app, () => {console.log('SECOND_LAUNCH_REVEALED'); app.quit();})) {
+if (claimCompanionInstance(app, () => {console.log('SECOND_LAUNCH_REVEALED');})) {
   app.whenReady().then(() => console.log('OWNER_READY'));
-  setTimeout(() => app.quit(), 12000);
+  process.stdin.on('data', () => app.quit());
+  setTimeout(() => app.quit(), 30000);
 }
 `);
 function start() {
   const env = {...process.env, AK_INSTANCE_HELPER:path.resolve(__dirname,'../dist/runtime/single-instance.js'),
     AK_INSTANCE_PROFILE:path.join(folder,'profile')};
   delete env.ELECTRON_RUN_AS_NODE;
-  const child=spawn(electron,[script],{env,stdio:['ignore','pipe','pipe']});
+  const child=spawn(electron,[script],{env,stdio:['pipe','pipe','pipe']});
   const state={child,stdout:'',stderr:'',exited:false,code:null,error:null}; children.push(state);
   child.stdout.on('data',d=>state.stdout+=d);
   child.stderr.on('data',d=>state.stderr+=d);
@@ -43,11 +44,15 @@ async function until(check,label) {
     const owner=start();
     await until(()=>owner.stdout.includes('OWNER_READY'),'First owner');
     const duplicate=start();
-    await until(()=>owner.exited&&duplicate.exited,'Duplicate handoff');
-    assert.equal(owner.code,0);assert.equal(duplicate.code,0);
+    await until(()=>duplicate.exited && owner.stdout.includes('SECOND_LAUNCH_REVEALED'),'Duplicate handoff');
+    assert.equal(owner.exited,false, 'Owner stays alive while rejecting duplicate');
+    assert.equal(duplicate.code,0);
     assert.equal((owner.stdout.match(/OWNER_READY/g)||[]).length,1);
     assert.equal(duplicate.stdout.includes('OWNER_READY'),false);
     assert.equal(owner.stdout.includes('SECOND_LAUNCH_REVEALED'),true);
+    owner.child.stdin.write('quit\n');
+    await until(()=>owner.exited,'Owner clean shutdown');
+    assert.equal(owner.code,0);
     console.log('REAL_ELECTRON_SINGLE_OWNER_AND_SECOND_LAUNCH_HANDOFF=PASS');
   } finally {
     for(const s of children) if(!s.exited) s.child.kill();
