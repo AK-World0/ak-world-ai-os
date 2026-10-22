@@ -27,6 +27,9 @@ jobs:
       - run: npm ci
       - run: npm run windows:quality
       - run: npm --workspace @ak-world/windows-companion run build
+      - name: Real Electron duplicate-process handoff in isolated profile
+        working-directory: apps/windows-companion
+        run: node scripts/single-instance-smoke.cjs
       - name: Real packaged renderer, PCM worklet and female/male multi-state hand projections
         working-directory: apps/windows-companion
         run: npm run smoke
