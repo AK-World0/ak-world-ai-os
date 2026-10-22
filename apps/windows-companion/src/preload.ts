@@ -53,6 +53,10 @@ contextBridge.exposeInMainWorld("akCompanion", {
   internalWorkRequest: (payload: unknown) => ipcRenderer.invoke("companion:internal-work-request", payload),
   reportVoiceDiagnostic: (code: string) => ipcRenderer.invoke("companion:voice-diagnostic-event", code),
   voiceDiagnostics: () => ipcRenderer.invoke("companion:voice-diagnostics"),
+  voicePreviewArm: () => ipcRenderer.invoke("companion:voice-preview-arm"),
+  voicePreviewRead: () => ipcRenderer.invoke("companion:voice-preview-read"),
+  voicePreviewClear: () => ipcRenderer.invoke("companion:voice-preview-clear"),
+  voicePreviewIntercept: (text: string, matched: boolean) => ipcRenderer.invoke("companion:voice-preview-intercept", text, matched),
 
   localSettingsGet: () => ipcRenderer.invoke("companion:local-settings-get"),
   localSettingsUpdate: (payload: unknown) =>
@@ -88,3 +92,4 @@ contextBridge.exposeInMainWorld("akCompanion", {
     return () => ipcRenderer.removeListener("companion:executive-notification", handler);
   },
 });
+

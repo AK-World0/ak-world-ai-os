@@ -1026,6 +1026,26 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     "job-unconfirmed": "Requested job failed, stopped or completion was not verified",
   });
   let voiceDiagnosticsReading = false;
+  async function refreshRecognitionPreview() {
+    const output = q("voice-recognition-preview");
+    if (!output) return;
+    try {
+      const state = await window.akCompanion.voicePreviewRead();
+      output.textContent = state.status === "waiting"
+        ? "Agli phrase ka intezar (60 seconds). Make Live rehne dein aur apni ek command bolein. Preview koi command nahi chalayega."
+        : state.status === "ready"
+          ? `Saved wake name: ${state.expectedName}. Google heard: “${state.phrase}”. Wake matched: ${state.wakeMatched ? "YES" : "NO"}. Is phrase se koi command nahi chalayi. Yeh preview 30 seconds mein mit jayega.`
+          : "Preview off. Sirf aapke click par agli phrase yahan 30 seconds ke liye dikhayega; event history ya file mein save nahi karega.";
+    } catch { output.textContent = "Recognition preview unavailable."; }
+  }
+  q("voice-preview-start")?.addEventListener("click", async () => {
+    const state = await window.akCompanion.voicePreviewArm();
+    if (state.status === "off") { q("voice-recognition-preview").textContent = "Pehle Make Live karein; mic unmuted aur Emergency Stop off hona chahiye."; return; }
+    await refreshRecognitionPreview();
+  });
+  q("voice-preview-clear")?.addEventListener("click", async () => {
+    await window.akCompanion.voicePreviewClear(); await refreshRecognitionPreview();
+  });
   async function refreshVoiceDiagnostics() {
     const output = q("voice-diagnostic-list");
     if (!output || voiceDiagnosticsReading) return;
@@ -1049,6 +1069,11 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     finally { voiceDiagnosticsReading = false; }
   }
   setInterval(() => {
+    if (document.hidden || !document.querySelector('.panel-page[data-page="voice"]')?.classList.contains("active")) {
+      const preview = q("voice-recognition-preview"); if (preview) preview.textContent = "Preview hidden.";
+      return;
+    }
+    void refreshRecognitionPreview();
     if (!document.hidden && document.querySelector('.panel-page[data-page="voice"]')?.classList.contains("active")) void refreshVoiceDiagnostics();
   }, 2000);
   q("voice-diagnostic-refresh")?.addEventListener("click", () => void refreshVoiceDiagnostics());

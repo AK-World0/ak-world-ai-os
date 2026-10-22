@@ -1,4 +1,5 @@
 import { claimCompanionInstance } from "./runtime/single-instance";
+import { VoiceRecognitionPreview } from "./runtime/voice-recognition-preview";
 import { runProjectWorkbenchSmoke } from "./runtime/project-smoke";
 import { ProjectWorkbench } from "./runtime/project-runtime";
 import { runControlledBrowserSmoke, configureBrowserOwner, openControlledBrowser, controlledBrowserInventory, closeControlledBrowsers } from "./runtime/browser-runtime";
@@ -1150,6 +1151,29 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
       return true;
     });
     ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
+
+    const recognitionPreview = new VoiceRecognitionPreview();
+    const previewScope = () => `${identity.apiBaseUrl}:${identity.tenantId}:${identity.deviceId}`;
+    const previewAllowed = () => !!identity.deviceId && avatarShouldBeVisible() &&
+      !currentLocalSettings.emergency_stop && !currentLocalSettings.mic_muted;
+    const isDashboard = (sender: number) => !!mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents.id;
+    ipcMain.handle("companion:voice-preview-arm", (event) => {
+      if (!isDashboard(event.sender.id) || !previewAllowed()) return {status:"off"};
+      recognitionPreview.arm(previewScope(), currentLocalSettings.wake_name || currentLocalSettings.assistant_name || "Astra");
+      return recognitionPreview.read(previewScope(), previewAllowed());
+    });
+    ipcMain.handle("companion:voice-preview-read", (event) => isDashboard(event.sender.id)
+      ? recognitionPreview.read(previewScope(), previewAllowed()) : {status:"off"});
+    ipcMain.handle("companion:voice-preview-clear", (event) => {
+      if (!isDashboard(event.sender.id)) return false;
+      recognitionPreview.clear(); return true;
+    });
+    ipcMain.handle("companion:voice-preview-intercept", (event, text: unknown, matched: unknown) => {
+      if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
+      return recognitionPreview.intercept(previewScope(), previewAllowed(), text, matched);
+    });
+    const previewExpiryTimer = setInterval(() => recognitionPreview.read(previewScope(), previewAllowed()), 1000);
+    previewExpiryTimer.unref();
 
     const workClient = new CompanionWorkClient(async () => {
       const target={...identity};const secret=await identityStore.loadSecret();

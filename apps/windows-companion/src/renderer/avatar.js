@@ -296,6 +296,12 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
   function applyProfile(next) {
     profile = { ...profile, ...(next || {}) };
+    // A background cloud refresh must not rename this PC's chosen assistant.
+    // Use the same saved identity before and after every profile refresh.
+    for (const key of ["assistant_name", "wake_name"]) {
+      const saved = localSettings[key];
+      if (typeof saved === "string" && saved.trim()) profile[key] = saved.trim();
+    }
     preferredLanguage = String(profile.preferred_language || "roman_ur");
     human.setScale(localSettings.avatar_scale || profile.avatar_scale || 70);
     human.setMovement(profile.movement_level || "subtle");
@@ -305,8 +311,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   function applyLocalSettings(next) {
     const wasLive = localSettings.agent_enabled === true && localSettings.emergency_stop !== true;
     localSettings = { ...localSettings, ...(next || {}) };
-    // Local voice identity survives transient backend outages; server profile
-    // still takes precedence when a verified profile is available.
+    // The owner's saved local identity takes precedence over cloud refreshes.
     if (typeof localSettings.assistant_name === "string" && localSettings.assistant_name.trim()) {
       profile.assistant_name = localSettings.assistant_name.trim();
     }
@@ -909,6 +914,15 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
         return;
       }
       voiceDiagnostic("transcript-received");
+
+      // Owner-opted, one-use preview is consumed before any wake/command path.
+      // Main keeps this out of event history, files and developer logs.
+      if (typeof window.akCompanion.voicePreviewIntercept === "function" &&
+          await window.akCompanion.voicePreviewIntercept(text, hasWakeName(text))) {
+        if (sessionValid()) { showBubble("Recognition preview dashboard mein tayyar hai. Is phrase se koi command nahi chalayi."); setState("idle"); }
+        return;
+      }
+      if (!sessionValid()) return;
 
       // Do not log raw owner speech to developer consoles.
       human.status("", "ready");
