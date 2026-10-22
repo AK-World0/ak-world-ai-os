@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import vm from "node:vm";
+import { startupDeadline, connectCaptureAnalyser } from "../src/renderer/media-startup.mjs";
 
 const source = fs.readFileSync(new URL("../src/renderer/avatar.js", import.meta.url), "utf8");
 const start = source.indexOf("  async function startMicrophone() {");
@@ -15,9 +16,12 @@ function fixture() {
     state = "suspended";
     async resume() { events.push("resume"); this.state = "running"; }
     createMediaStreamSource() {return {connect() {}};}
-    createAnalyser() {return {};}
+    createAnalyser() {return {connect() {}};}
+    createGain() {return {gain: {value: 1}, connect() {}};}
+    destination = {};
   }
   const context = {
+    startupDeadline, connectCaptureAnalyser,
     microphoneEpoch: 0, microphoneStarting: false, stream: null, audioContext: null, analyser: null,
     snapshot: {paired: true}, localSettings: {agent_enabled: true, mic_muted: false, emergency_stop: false},
     navigator: {mediaDevices: {getUserMedia: () => capture}}, AudioContext,

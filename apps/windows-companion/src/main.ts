@@ -851,6 +851,11 @@ async function runSmokeCheck(): Promise<void> {
       throw new Error(`Bundled ${gender} CC0 VRM smoke failed: ${JSON.stringify(humanResult)}`);
     }
     console.log(`AK_BUNDLED_CC0_${gender.toUpperCase()}=PASS`);
+    if (gender === "female") {
+      // Offline smoke avatar only: no owner desktop, documents, speech or credentials.
+      const preview = await avatarWindow.webContents.capturePage();
+      console.log("AK_HUMAN_POSE_PREVIEW=" + preview.resize({width:300}).toJPEG(75).toString("base64"));
+    }
   }
   await runControlledBrowserSmoke();
   await runProjectWorkbenchSmoke();
