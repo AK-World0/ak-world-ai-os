@@ -10,7 +10,7 @@ permissions:
   contents: write
 concurrency:
   group: companion-windows-acceptance-fix
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   verified-windows-update:
     runs-on: windows-latest
