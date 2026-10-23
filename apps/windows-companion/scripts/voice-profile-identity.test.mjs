@@ -37,7 +37,7 @@ test("actual utterance handler previews one phrase without running a command", a
   const events=[];
   const c={speechEpoch:0, snapshot:{paired:true},
     localSettings:{agent_enabled:true,mic_muted:false,emergency_stop:false},
-    voiceDiagnostic:code=>events.push(code),hasWakeName:()=>false,
+    voiceDiagnostic:code=>events.push(code),hasWakeName:()=>false,retryMisheardWakeName:async text=>text,
     window:{akCompanion:{voicePreviewIntercept:async(text,matched)=>{assert.equal(text,"اس طرح کیلکولیٹر کھولو");assert.equal(matched,false);return true;}}},
     showBubble:()=>events.push("preview"),setState:()=>{},
     handleLocalCompanionControl:()=>{throw new Error("Preview must never execute");},

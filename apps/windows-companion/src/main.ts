@@ -1137,6 +1137,7 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
       "renderer-ready", "mic-starting", "mic-acquired", "mic-start-timeout",
       "mic-ready", "mic-failed", "speech-captured", "transcript-received",
       "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
+      "wake-recognition-retry", "wake-retry-matched", "wake-retry-unmatched",
       "brain-request", "response-filtered", "request-failed", "playback-failed",
       "reply-ready", "playback-started", "job-queued", "job-completed", "job-unconfirmed",
     ]);

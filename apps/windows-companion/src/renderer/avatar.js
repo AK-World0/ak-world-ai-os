@@ -70,6 +70,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   let utteranceActive = false;
   let utteranceStartedAt = 0;
   let lastLoudAt = 0;
+  let lastWakeRetryAt = -Infinity;
   let loudFrames = 0;
   let bargeInFrames = 0;
   let noiseFloor = 0.008;
@@ -649,7 +650,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     }
   }
 
-  async function transcribe(blob) {
+  async function transcribe(blob, explicitLanguage = null) {
     const audio_base64 = await blobBase64(blob);
     const measuredRate = Math.round(Number(audioContext?.sampleRate || 48000));
     const allowedRates = new Set([8000, 12000, 16000, 24000, 48000]);
@@ -659,11 +660,11 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       audio_base64,
       encoding: "WEBM_OPUS",
       sample_rate_hertz: sampleRate,
-      language_code: speechCode(preferredLanguage),
+      language_code: explicitLanguage || speechCode(preferredLanguage),
     });
 
     let text = String(result?.transcript || "").trim();
-    if (!text) {
+    if (!text && !explicitLanguage) {
       result = await window.akCompanion.voiceTranscribe({
         audio_base64,
         encoding: "WEBM_OPUS",
@@ -895,6 +896,27 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     return false;
   }
 
+  async function retryMisheardWakeName(text, blob, sessionValid) {
+    // The owner's preview showed Urdu ASR replacing Astra with ordinary "ایسا".
+    // Never accept that common word as an address. Re-recognize the SAME audio
+    // once in English and require the existing wake gate on that new result.
+    if (!sessionValid() || hasWakeName(text) || conversationIsActive() || preferredLanguage === "en" ||
+        !wakeCandidates().includes("astra") || !/^(?:ایسا|aisa)(?:\s|$)/u.test(normalizeWords(text)) ||
+        Date.now() - lastWakeRetryAt < 15000) return text;
+    lastWakeRetryAt = Date.now();
+    voiceDiagnostic("wake-recognition-retry");
+    try {
+      const alternate = await transcribe(blob, "en-US");
+      if (!sessionValid()) return "";
+      if (hasWakeName(alternate)) {
+        voiceDiagnostic("wake-retry-matched"); return alternate;
+      }
+      voiceDiagnostic("wake-retry-unmatched"); return text;
+    } catch {
+      voiceDiagnostic("wake-retry-unmatched"); return sessionValid() ? text : "";
+    }
+  }
+
   async function handleUtterance(blob, releaseCapture, streamingResult = null) {
     if (!blob || blob.size < 900 || localSettings.emergency_stop ||
         !localSettings.agent_enabled || !snapshot?.paired) return;
@@ -909,7 +931,8 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     try {
       const streamed = streamingResult ? await streamingResult : null;
       if (!sessionValid()) { releaseCapture(); return; }
-      const text = streamed === null ? await transcribe(blob) : String(streamed);
+      let text = streamed === null ? await transcribe(blob) : String(streamed);
+      if (sessionValid()) text = await retryMisheardWakeName(text, blob, sessionValid);
       releaseCapture();
       if (!sessionValid()) return;
       if (!text) {

@@ -17,7 +17,7 @@ function fixture() {
     localSettings: { agent_enabled: true, emergency_stop: false, mic_muted: false },
     snapshot: {paired: true}, conversation: new ConversationSession(),
     human: {status() {}}, voiceDiagnostic() {}, setState() {}, preferredLanguage: "en",
-    transcribe: async blob => blob.text,
+    transcribe: async blob => blob.text, retryMisheardWakeName: async text => text,
     hasWakeName: text => text.startsWith("Astra"), conversationIsActive: () => false,
     activateConversation() {}, inferLanguage: () => "en", containsInternalText: () => false,
     handleLocalCompanionControl: async () => false,
@@ -67,3 +67,4 @@ test("Stop while streaming finalization is pending suppresses batch audio re-upl
   stream.resolve(null);await turn;
   assert.equal(uploads,0);assert.equal(f.started.length,0);
 });
+
