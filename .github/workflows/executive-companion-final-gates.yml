@@ -3,7 +3,6 @@ on:
   push:
     branches:
       - feature/executive-companion-videos-rebuild-20261009
-      - feature/executive-companion-completion-checkpoint-20261015
     paths:
       - docs/executive-companion/PREVIEW_TRIGGER.txt
       - ".github/workflows/executive-companion-final-gates.yml"
@@ -32,6 +31,8 @@ on:
       - "apps/api/tests/test_companion_gui_contract.py"
       - "apps/windows-companion/**"
       - "apps/android-companion/**"
+  # Completion hotfixes use the scoped Windows workflow. Run these full gates
+  # explicitly before consolidated acceptance, rather than on every hotfix push.
   workflow_dispatch:
 permissions:
   contents: read

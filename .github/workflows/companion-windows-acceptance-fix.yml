@@ -33,7 +33,9 @@ jobs:
       - name: Real packaged renderer, PCM worklet and female/male multi-state hand projections
         working-directory: apps/windows-companion
         run: npm run smoke
-      - run: npm run windows:dist
+      - name: Package the already built and smoke-tested app (no duplicate compile)
+        working-directory: apps/windows-companion
+        run: npx --no-install electron-builder --win nsis --x64 --publish never
       - name: Attach owner acceptance update to existing private draft
         shell: pwsh
         env:

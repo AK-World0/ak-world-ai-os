@@ -21,11 +21,14 @@ function fixture(send){
 test('actual startup greeting runs without transcript or command-confirmation variables',async()=>{
  const spoken=[];let briefing=0;
  const c={greetedThisPresence:false,localSettings:{agent_enabled:true,owner_name:'Boss'},quietNow:()=>false,
+  window:{akCompanion:{voicePreviewListening:async()=>false}},
   preferredLanguage:'en',refreshAvatar:async()=>{},human:{setPosture:()=>{}},
   speakText:async text=>spoken.push(text),maybeStartupBriefing:async()=>{briefing++;},conversationActiveUntil:100};
  const start=source.indexOf('  async function greetOnActivation('),end=source.indexOf('  async function maybeStartupBriefing(',start);
  vm.runInNewContext(source.slice(start,end)+'\nthis.greet=greetOnActivation;',c);
  await c.greet();await c.greet();assert.equal(spoken.length,1);assert.equal(briefing,1);assert.equal(c.conversationActiveUntil,0);
+ c.greetedThisPresence=false;c.window.akCompanion.voicePreviewListening=async()=>true;
+ await c.greet();assert.equal(spoken.length,1);assert.equal(briefing,1);
  c.greetedThisPresence=false;c.quietNow=()=>true;await c.greet();assert.equal(spoken.length,1);
 });
 test('spoken reminder requires confirmation; response loss preserves exact retry identity',async()=>{
