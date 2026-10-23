@@ -613,6 +613,10 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
   async function greetOnActivation() {
     if (greetedThisPresence || !localSettings.agent_enabled || localSettings.emergency_stop || quietNow()) return;
     greetedThisPresence = true;
+    // The owner requested a quiet one-phrase microphone check. Do not capture
+    // a new renderer's own greeting instead of the owner's test phrase.
+    if (typeof window.akCompanion.voicePreviewListening === "function" &&
+        await window.akCompanion.voicePreviewListening()) return;
     const owner = String(localSettings.owner_name || "Boss").trim() || "Boss";
     const greeting = preferredLanguage === "en"
       ? `Hello ${owner}. I'm ready. What would you like me to do?`

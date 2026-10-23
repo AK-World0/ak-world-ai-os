@@ -1032,7 +1032,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     try {
       const state = await window.akCompanion.voicePreviewRead();
       output.textContent = state.status === "waiting"
-        ? "Agli phrase ka intezar (60 seconds). Make Live rehne dein aur apni ek command bolein. Preview koi command nahi chalayega."
+        ? "Agli phrase ka intezar (60 seconds). Dashboard minimize ho gaya hai: ek command bolein; result aane par yeh khud khul jayega. Preview koi command nahi chalayega."
         : state.status === "ready"
           ? `Saved wake name: ${state.expectedName}. Google heard: “${state.phrase}”. Wake matched: ${state.wakeMatched ? "YES" : "NO"}. Is phrase se koi command nahi chalayi. Yeh preview 30 seconds mein mit jayega.`
           : "Preview off. Sirf aapke click par agli phrase yahan 30 seconds ke liye dikhayega; event history ya file mein save nahi karega.";

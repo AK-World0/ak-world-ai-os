@@ -56,6 +56,7 @@ contextBridge.exposeInMainWorld("akCompanion", {
   voicePreviewArm: () => ipcRenderer.invoke("companion:voice-preview-arm"),
   voicePreviewRead: () => ipcRenderer.invoke("companion:voice-preview-read"),
   voicePreviewClear: () => ipcRenderer.invoke("companion:voice-preview-clear"),
+  voicePreviewListening: () => ipcRenderer.invoke("companion:voice-preview-listening"),
   voicePreviewIntercept: (text: string, matched: boolean) => ipcRenderer.invoke("companion:voice-preview-intercept", text, matched),
 
   localSettingsGet: () => ipcRenderer.invoke("companion:local-settings-get"),

@@ -1154,12 +1154,15 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
 
     const recognitionPreview = new VoiceRecognitionPreview();
     const previewScope = () => `${identity.apiBaseUrl}:${identity.tenantId}:${identity.deviceId}`;
-    const previewAllowed = () => !!identity.deviceId && avatarShouldBeVisible() &&
+    // Arming happens on the visible dashboard, which intentionally hides the
+    // avatar. Consent/state, not current window visibility, gates this preview.
+    const previewAllowed = () => isPaired() && currentLocalSettings.agent_enabled &&
       !currentLocalSettings.emergency_stop && !currentLocalSettings.mic_muted;
     const isDashboard = (sender: number) => !!mainWindow && !mainWindow.isDestroyed() && sender === mainWindow.webContents.id;
     ipcMain.handle("companion:voice-preview-arm", (event) => {
       if (!isDashboard(event.sender.id) || !previewAllowed()) return {status:"off"};
       recognitionPreview.arm(previewScope(), currentLocalSettings.wake_name || currentLocalSettings.assistant_name || "Astra");
+      mainWindow!.minimize();
       return recognitionPreview.read(previewScope(), previewAllowed());
     });
     ipcMain.handle("companion:voice-preview-read", (event) => isDashboard(event.sender.id)
@@ -1170,7 +1173,17 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
     });
     ipcMain.handle("companion:voice-preview-intercept", (event, text: unknown, matched: unknown) => {
       if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
-      return recognitionPreview.intercept(previewScope(), previewAllowed(), text, matched);
+      const intercepted = recognitionPreview.intercept(previewScope(), previewAllowed(), text, matched);
+      if (intercepted) setTimeout(() => {
+        if (recognitionPreview.read(previewScope(), previewAllowed()).status !== "ready" || !mainWindow || mainWindow.isDestroyed()) return;
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show(); mainWindow.focus();
+      }, 100);
+      return intercepted;
+    });
+    ipcMain.handle("companion:voice-preview-listening", (event) => {
+      if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
+      return recognitionPreview.read(previewScope(), previewAllowed()).status === "waiting";
     });
     const previewExpiryTimer = setInterval(() => recognitionPreview.read(previewScope(), previewAllowed()), 1000);
     previewExpiryTimer.unref();
