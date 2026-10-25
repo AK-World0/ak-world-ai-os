@@ -870,8 +870,15 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
     if (launchIntent) {
       for (const command of appCommands) {
         if (hasAny(command.words)) {
-          const receipt = await window.akCompanion.localAppLaunch(command.alias);
-          if (receipt?.ok !== true) throw new Error(`${command.alias} could not be launched.`);
+          voiceDiagnostic("local-action-started");
+          try {
+            const receipt = await window.akCompanion.localAppLaunch(command.alias);
+            if (receipt?.ok !== true) throw new Error(`${command.alias} could not be launched.`);
+            voiceDiagnostic("local-action-launched");
+          } catch (error) {
+            voiceDiagnostic("local-action-failed");
+            throw error;
+          }
           await confirm(`${owner}, ${command.reply}`);
           return true;
         }
@@ -929,12 +936,13 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
 
     let ticket = null;
     try {
+      voiceDiagnostic("recognition-started");
       const streamed = streamingResult ? await streamingResult : null;
-      if (!sessionValid()) { releaseCapture(); return; }
+      if (!sessionValid()) { voiceDiagnostic("voice-session-cancelled"); releaseCapture(); return; }
       let text = streamed === null ? await transcribe(blob) : String(streamed);
       if (sessionValid()) text = await retryMisheardWakeName(text, blob, sessionValid);
       releaseCapture();
-      if (!sessionValid()) return;
+      if (!sessionValid()) { voiceDiagnostic("voice-session-cancelled"); return; }
       if (!text) {
         voiceDiagnostic("transcript-empty");
         if (!speaking && !busyGenerating) setState("idle");
@@ -946,10 +954,11 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       // Main keeps this out of event history, files and developer logs.
       if (typeof window.akCompanion.voicePreviewIntercept === "function" &&
           await window.akCompanion.voicePreviewIntercept(text, hasWakeName(text))) {
+        voiceDiagnostic("preview-consumed");
         if (sessionValid()) { showBubble("Recognition preview dashboard mein tayyar hai. Is phrase se koi command nahi chalayi."); setState("idle"); }
         return;
       }
-      if (!sessionValid()) return;
+      if (!sessionValid()) { voiceDiagnostic("voice-session-cancelled"); return; }
 
       // Do not log raw owner speech to developer consoles.
       human.status("", "ready");
@@ -991,6 +1000,7 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       // Revoked pairing, Take Offline, Emergency Stop or owner interruption
       // invalidates an in-flight cloud answer before it can reach the speaker.
       if (!sessionValid() || !conversation.current(ticket)) {
+        voiceDiagnostic("voice-session-cancelled");
         if (conversation.current(ticket)) busyGenerating = false;
         return;
       }
@@ -1012,7 +1022,9 @@ import { ConversationSession, briefingSummary } from "./conversation-session.mjs
       activateConversation();
       if (!busyGenerating) setState("attentive");
     } catch (error) {
-      if ((ticket !== null && !conversation.current(ticket)) || !sessionValid()) return;
+      if ((ticket !== null && !conversation.current(ticket)) || !sessionValid()) {
+        voiceDiagnostic("voice-session-cancelled"); return;
+      }
       voiceDiagnostic("request-failed");
       busyGenerating = false;
       setState("idle");

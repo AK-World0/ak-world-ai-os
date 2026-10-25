@@ -46,5 +46,5 @@ test("actual utterance handler previews one phrase without running a command", a
   const b=source.indexOf("  // Entire WebM segment",a);
   vm.runInNewContext(source.slice(a,b)+"\nthis.handle=handleUtterance;",c);
   await c.handle({size:1000},()=>events.push("released"),Promise.resolve("اس طرح کیلکولیٹر کھولو"));
-  assert.deepEqual(events,["released","transcript-received","preview"]);
+  assert.deepEqual(events,["recognition-started","released","transcript-received","preview-consumed","preview"]);
 });

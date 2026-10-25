@@ -11,12 +11,12 @@ const end = source.indexOf("  // Entire WebM", start);
 assert.ok(start >= 0 && end > start);
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return {promise, resolve}; }
 function fixture() {
-  const first = deferred(), second = deferred(), started = [], spoken = [];
+  const first = deferred(), second = deferred(), started = [], spoken = [], events = [];
   const context = {
     busyGenerating: false, speaking: false, transcribing: true, speechEpoch: 0,
     localSettings: { agent_enabled: true, emergency_stop: false, mic_muted: false },
     snapshot: {paired: true}, conversation: new ConversationSession(),
-    human: {status() {}}, voiceDiagnostic() {}, setState() {}, preferredLanguage: "en",
+    human: {status() {}}, voiceDiagnostic(code) { events.push(code); }, setState() {}, preferredLanguage: "en",
     transcribe: async blob => blob.text, retryMisheardWakeName: async text => text,
     hasWakeName: text => text.startsWith("Astra"), conversationIsActive: () => false,
     activateConversation() {}, inferLanguage: () => "en", containsInternalText: () => false,
@@ -29,7 +29,7 @@ function fixture() {
   };
   context.stopCurrentAudio = () => { context.speechEpoch++; context.conversation.cancel(); context.busyGenerating = false; };
   vm.runInNewContext(source.slice(start, end) + "\nglobalThis.turn = handleUtterance;", context);
-  return {context, first, second, started, spoken};
+  return {context, first, second, started, spoken, events};
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -57,6 +57,7 @@ test("Emergency Stop rejects the in-flight renderer response before playback", a
   await tick(); f.context.localSettings.emergency_stop = true; f.context.stopCurrentAudio();
   f.first.resolve({response_text: "late answer"}); await one;
   assert.deepEqual(f.spoken, []);
+  assert.ok(f.events.includes("voice-session-cancelled"));
 });
 
 test("Stop while streaming finalization is pending suppresses batch audio re-upload", async () => {
@@ -66,5 +67,6 @@ test("Stop while streaming finalization is pending suppresses batch audio re-upl
   f.context.localSettings.emergency_stop=true;f.context.stopCurrentAudio();
   stream.resolve(null);await turn;
   assert.equal(uploads,0);assert.equal(f.started.length,0);
+  assert.ok(f.events.includes("voice-session-cancelled"));
 });
 

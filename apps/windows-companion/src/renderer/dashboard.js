@@ -815,7 +815,7 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
       ? `Companion is enabled locally, but cloud voice settings could not sync: ${cloudWarning}. Cloud conversation and selected voice may be unavailable until reconnected.`
       : pendingHumanVisual
         ? "Female/Male voice identity selected. AK Nova is the temporary visual until a licensed realistic human avatar is imported. Minimize this dashboard to continue."
-        : "Executive Agent is live. Minimize or hide this dashboard to bring the selected companion onto the desktop.", cloudWarning ? "warning" : "info");
+        : "Executive Agent is live. Minimize to start the desktop companion. After activation, listening continues when you reopen this dashboard; use microphone mute or Take offline to stop it.", cloudWarning ? "warning" : "info");
   }
 
   q("avatar-scale").addEventListener("input", () => { q("avatar-scale-value").textContent = `${q("avatar-scale").value}%`; });
@@ -1012,6 +1012,12 @@ import { HumanAvatarRuntime } from "./avatar-runtime.js";
     "speech-captured": "Utterance captured as a complete WebM segment",
     "transcript-received": "Google speech recognized a phrase",
     "transcript-empty": "Google speech returned no phrase",
+    "recognition-started": "Captured speech entered recognition; result pending",
+    "voice-session-cancelled": "Voice attempt ended because its live session changed or was stopped",
+    "preview-consumed": "Recognition preview consumed this phrase; no command was executed",
+    "local-action-started": "Recognized command dispatched to the local app launcher",
+    "local-action-launched": "Windows process launch acknowledged; app-window visibility is not yet verified",
+    "local-action-failed": "Local app launch failed; no success was claimed",
     "wake-matched": "Chosen wake name recognized",
     "wake-missed": "Speech ignored: wake name was not recognized",
     "wake-recognition-retry": "Possible Urdu name mistranscription: checking the same audio once in English",

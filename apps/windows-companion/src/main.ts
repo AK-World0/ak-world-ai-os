@@ -192,11 +192,13 @@ function dashboardOccupiesScreen(): boolean {
   );
 }
 
+function companionRuntimeAllowed(settings: LocalAgentSettings = currentLocalSettings): boolean {
+  return isPaired() && settings.agent_enabled && !settings.emergency_stop;
+}
+
 function avatarShouldBeVisible(settings: LocalAgentSettings = currentLocalSettings): boolean {
   return (
-    isPaired() &&
-    settings.agent_enabled &&
-    !settings.emergency_stop &&
+    companionRuntimeAllowed(settings) &&
     !dashboardOccupiesScreen()
   );
 }
@@ -230,24 +232,28 @@ async function syncAvatarPresence(
 ): Promise<void> {
   currentLocalSettings = settings;
 
-  if (!avatarShouldBeVisible(settings)) {
+  if (!companionRuntimeAllowed(settings)) {
     await destroyAvatarWindow();
     return;
   }
 
-  const expectedEpoch = ++avatarPresenceEpoch;
-
   if (!avatarWindow || avatarWindow.isDestroyed()) {
+    // Dashboard-first: create the runtime only when the owner reveals the
+    // live desktop presence. Subsequent dashboard inspection merely hides it.
+    if (!avatarShouldBeVisible(settings)) return;
+    const expectedEpoch = ++avatarPresenceEpoch;
     await loadAvatarWindow(settings, expectedEpoch);
     return;
   }
 
-  if (expectedEpoch !== avatarPresenceEpoch || !avatarShouldBeVisible(currentLocalSettings)) {
-    return;
-  }
-
   avatarWindow.webContents.send("companion:local-settings", settings);
-  if (!avatarWindow.isVisible()) avatarWindow.showInactive();
+  if (avatarShouldBeVisible(settings)) {
+    if (!avatarWindow.isVisible()) avatarWindow.showInactive();
+  } else if (avatarWindow.isVisible()) {
+    // Keep the explicitly activated microphone/session alive while the owner
+    // reads activity. Offline and Emergency Stop still destroy the runtime.
+    avatarWindow.hide();
+  }
 }
 
 function publishSnapshot(): void {
@@ -420,7 +426,7 @@ async function loadAvatarWindow(
   const stillCurrent =
     avatarWindow === createdWindow &&
     expectedEpoch === avatarPresenceEpoch &&
-    avatarShouldBeVisible(currentLocalSettings);
+    companionRuntimeAllowed(currentLocalSettings);
 
   if (!stillCurrent) {
     try { createdWindow.hide(); } catch {}
@@ -430,7 +436,7 @@ async function loadAvatarWindow(
   }
 
   createdWindow.webContents.send("companion:local-settings", currentLocalSettings);
-  createdWindow.showInactive();
+  if (avatarShouldBeVisible(currentLocalSettings)) createdWindow.showInactive();
 }
 
 function configureAvatarMicrophonePermission(): void {
@@ -1137,6 +1143,8 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
       "renderer-ready", "mic-starting", "mic-acquired", "mic-start-timeout",
       "mic-ready", "mic-failed", "speech-captured", "transcript-received",
       "transcript-empty", "wake-matched", "wake-missed", "action-confirmed",
+      "recognition-started", "voice-session-cancelled", "preview-consumed",
+      "local-action-started", "local-action-launched", "local-action-failed",
       "wake-recognition-retry", "wake-retry-matched", "wake-retry-unmatched",
       "brain-request", "response-filtered", "request-failed", "playback-failed",
       "reply-ready", "playback-started", "job-queued", "job-completed", "job-unconfirmed",
@@ -1148,7 +1156,7 @@ if (ownsCompanionSession) app.whenReady().then(async () => {
       if (!avatarWindow || avatarWindow.isDestroyed() || event.sender.id !== avatarWindow.webContents.id) return false;
       if (typeof code !== "string" || !voiceDiagnosticCodes.has(code)) return false;
       voiceDiagnosticHistory.push({ code, at: new Date().toISOString() });
-      if (voiceDiagnosticHistory.length > 32) voiceDiagnosticHistory.shift();
+      if (voiceDiagnosticHistory.length > 128) voiceDiagnosticHistory.shift();
       return true;
     });
     ipcMain.handle("companion:voice-diagnostics", () => voiceDiagnosticHistory.slice());
